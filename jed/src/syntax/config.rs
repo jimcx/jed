@@ -341,6 +341,16 @@ static GO: LanguageConfig = LanguageConfig {
     ..C_LIKE
 };
 
+/// VS Code's `go.mod` / `go.work` configuration: `//`, brackets `()` only, `(` and `"` (not in strings)
+/// auto-closed; indented with tabs as Go (`gofmt` formats both files with tabs).
+static GO_MOD: LanguageConfig = LanguageConfig {
+    insert_spaces: Some(false),
+    pairs: &[BRACKETS[2], pair('"', '"', true, false)],
+    brackets: &[('(', ')')],
+    surround: &[('(', ')'), ('"', '"')],
+    ..C_LIKE
+};
+
 /// VS Code's `makefile`: `#`, `'` not in strings or comments, `"` not in strings; indented with
 /// tabs (its `[makefile] editor.insertSpaces: false` default: a recipe line must start with one).
 static MAKEFILE: LanguageConfig = LanguageConfig {
@@ -394,6 +404,7 @@ impl Language {
             Language::C | Language::Cpp | Language::ObjC | Language::ObjCpp => &C_LIKE,
             Language::Swift => &SWIFT,
             Language::Go => &GO,
+            Language::GoMod | Language::GoWork => &GO_MOD,
             Language::JavaScript | Language::JavaScriptReact | Language::TypeScript | Language::TypeScriptReact => {
                 &JAVASCRIPT
             }
@@ -499,6 +510,17 @@ mod tests {
             );
         }
         assert!(go.surround.contains(&('`', '`')) && go.surround.contains(&('\'', '\'')));
+        // go.mod / go.work: `//`, tabs, `(` and `"` only.
+        for l in [GoMod, GoWork] {
+            assert_eq!(comment(l), Some("//"));
+            let c = l.config();
+            assert_eq!(c.insert_spaces, Some(false));
+            assert_eq!(c.brackets, &[('(', ')')]);
+            assert!(c.pair_opened_by('{').is_none() && c.pair_opened_by('\'').is_none());
+            let q = c.pair_opened_by('"').unwrap();
+            assert_eq!((q.close, q.not_in_string, q.not_in_comment), ('"', true, false));
+            assert_eq!(c.pair_opened_by('(').map(|p| p.close), Some(')'));
+        }
         // Swift: `//`, brackets and `"` (not in strings), no `'`.
         assert_eq!(comment(Swift), Some("//"));
         let swift = Swift.config();
@@ -555,7 +577,11 @@ mod tests {
             // Every bracket's opener is typed through the pairs path (auto-close or wrap).
             assert!(c.brackets().all(|(o, _)| c.is_pair_char(o)), "{l:?}");
             assert_eq!(c.tree_tokens, l != Markdown, "{l:?}");
-            assert_eq!(c.insert_spaces, matches!(l, Makefile | Go).then_some(false), "{l:?}");
+            assert_eq!(
+                c.insert_spaces,
+                matches!(l, Makefile | Go | GoMod | GoWork).then_some(false),
+                "{l:?}"
+            );
         }
         assert!(Rust.config().pair_opened_by('\'').is_none());
         assert!(

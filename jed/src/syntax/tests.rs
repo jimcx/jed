@@ -563,6 +563,13 @@ fn scopes_in_every_language() {
             "s := `a|b|`; r := 'x|'; t := \"a|\\n|\" // c|\n/* d| */\n",
             &[String, String, String, String, String, Comment, Comment],
         ),
+        // go.mod: `//` comments (with `// indirect`); a quoted path lexes as an identifier (the grammar's
+        // `_identifier` regex outlasts the string token), so it is code, not a string.
+        (
+            GoMod,
+            "require (\n\t\"a|b\" v1.0.0| // indirect|\n\tc|d v1.0.0\n)\n",
+            &[Code, Code, Comment, Code],
+        ),
         (Python, "f'a{b|}c|'  # d|\n", &[Code, String, Comment]),
         (
             JavaScript,

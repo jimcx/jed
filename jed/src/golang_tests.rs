@@ -1,6 +1,9 @@
 //! End-to-end tests for the Go task (`golang`). golang-a: a `.go` file opens as Go (status-bar name
 //! "Go", parsed), comments with `//`, backtick and quotes auto-close, and Enter after
 //! `{` indents with a tab even though the user's default is spaces; `go.sum` stays plain text.
+//! golang-b: `go.mod` / `go.work` open as "Go Module File" / "Go Work File", parsed and coloured
+//! (go.work's `use` lines too), comment with `//`, `(` and `"` auto-close, Enter in `require (`
+//! indents with a tab.
 
 use crossterm::event::{KeyCode as K, KeyModifiers as M};
 
@@ -113,5 +116,86 @@ async fn golang_tabs_beat_the_settings_but_not_a_chosen_indentation_and_quote_st
     app.press(K::Enter, M::NONE);
     app.type_text("b");
     assert!(text(&app).contains("func f() {\n    b\n\ta\n"), "{}", text(&app));
+    app.shutdown_servers().await;
+}
+
+/// `go.mod` and `go.work` open with their names, parsed and coloured (directives, paths, versions,
+/// go.work's `use` lines), comment with `//`, auto-close `(` and `"`, and indent with a tab.
+#[tokio::test(flavor = "multi_thread")]
+async fn golang_mod_and_work_files_open_coloured_and_edit_by_the_go_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(
+        dir.path(),
+        &[
+            (
+                "go.mod",
+                "module example.com/alice/project\n\ngo 1.22\n\nrequire (\n\texample.com/a v1.2.3 // indirect\n)\nrequire \n",
+            ),
+            ("go.work", "go 1.22\n\nuse (\n\t./a\n)\nuse ./b\n"),
+        ],
+    );
+    let fake = FakeLauncher::new(FakeOptions {
+        utf8: true,
+        ..Default::default()
+    });
+    let mut app = open_app(&root, fake.clone());
+    let colours = |app: &mut crate::app::App| -> Vec<(String, &'static str)> {
+        let (buf, _) = app.active_mut().unwrap();
+        let rope = buf.rope.clone();
+        let src = rope.to_string();
+        buf.syntax
+            .spans(&rope, 0..crate::buffer::pos::line_count(&rope))
+            .iter()
+            .map(|s| (src[s.start.0..s.end.0].to_string(), s.highlight.key()))
+            .collect()
+    };
+
+    open(&mut app, &root.join("go.mod"));
+    let lang = app.active_buffer().unwrap().syntax.language();
+    assert_eq!((lang, lang.name()), (Language::GoMod, "Go Module File"));
+    assert!(app.settle(parsed).await);
+    let c = colours(&mut app);
+    for want in [
+        ("module", "keyword"),
+        ("example.com/alice/project", "string"),
+        ("v1.2.3", "number"),
+        ("// indirect", "comment"),
+    ] {
+        assert!(c.iter().any(|(t, k)| (t.as_str(), *k) == want), "{want:?} in {c:?}");
+    }
+    // Enter after `require (` indents with a tab (the default is spaces).
+    for _ in 0..4 {
+        app.press(K::Down, M::NONE);
+    }
+    app.press(K::End, M::NONE);
+    app.press(K::Enter, M::NONE);
+    app.type_text("x");
+    assert!(text(&app).contains("require (\n\tx\n\texample.com/a"), "{}", text(&app));
+    // `(` and `"` close; `{` does not.
+    for _ in 0..3 {
+        app.press(K::Down, M::NONE);
+    }
+    app.press(K::End, M::NONE);
+    app.type_text("(\"{");
+    assert!(text(&app).contains("require (\"{\")\n"), "{}", text(&app));
+    app.test_execute(Command::CommentLine);
+    assert!(text(&app).contains("// require (\"{\")"), "{}", text(&app));
+
+    open(&mut app, &root.join("go.work"));
+    let lang = app.active_buffer().unwrap().syntax.language();
+    assert_eq!((lang, lang.name()), (Language::GoWork, "Go Work File"));
+    assert!(app.settle(parsed).await);
+    let c = colours(&mut app);
+    for want in [
+        ("go", "keyword"),
+        ("1.22", "number"),
+        ("use", "keyword"),
+        ("./a", "string"),
+        ("./b", "string"),
+    ] {
+        assert!(c.iter().any(|(t, k)| (t.as_str(), *k) == want), "{want:?} in {c:?}");
+    }
+    app.test_execute(Command::CommentLine);
+    assert!(text(&app).starts_with("// go 1.22\n"), "{}", text(&app));
     app.shutdown_servers().await;
 }

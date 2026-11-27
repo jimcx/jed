@@ -269,6 +269,9 @@ pub fn compute_in(
     if language == Language::GitRebase {
         git_rebase_lines(rope, start, end, &mut paint);
     }
+    if language == Language::GoWork {
+        gowork_use_lines(rope, start, end, &mut paint);
+    }
     let mut spans = Vec::new();
     let mut i = 0;
     while i < paint.len() {
@@ -495,6 +498,56 @@ fn ini_lines(rope: &Rope, start: ByteIdx, end: ByteIdx, paint: &mut [u8]) {
                 }
                 i += n;
             }
+        }
+    }
+}
+
+/// The most lines of a `go.work` the `use` pass scans from the top (the files are a few lines).
+const GOWORK_MAX_LINES: usize = 4000;
+
+/// The line pass for `go.work`'s `use` directive, painted over the query's colours: the gomod
+/// grammar has no `use`, so its lines are `ERROR` nodes the query cannot match (the other
+/// directives parse). Paints `use` as a keyword, the directory paths after it (or one per line in
+/// `use ( ... )`) as strings and a trailing `//` comment, tracking from the top of the file whether
+/// a line is inside a `use` block. O(lines up to `end`).
+fn gowork_use_lines(rope: &Rope, start: ByteIdx, end: ByteIdx, paint: &mut [u8]) {
+    let key = |k: &str| highlight_for(k).expect("key in KEYS").0;
+    let (comment, keyword, string) = (key("comment"), key("keyword"), key("string"));
+    let mut put = |from: usize, to: usize, h: u8| {
+        let (from, to) = (from.max(start.0), to.min(end.0));
+        if from < to {
+            paint[from - start.0..to - start.0].fill(h);
+        }
+    };
+    let mut in_use = false;
+    for line in 0..pos::line_count(rope).min(GOWORK_MAX_LINES) {
+        let (ls, le, _) = pos::line_bounds(rope, line);
+        if ls >= end {
+            break;
+        }
+        let le = floor(rope, le.0.min(ls.0 + INI_LINE_MAX));
+        let text = rope.slice(ls.0..le.0).to_string();
+        let code = &text[..text.find("//").unwrap_or(text.len())];
+        let mut words = code
+            .split_whitespace()
+            .map(|w| (w.as_ptr() as usize - code.as_ptr() as usize, w))
+            .peekable();
+        let is_use = !in_use && words.peek().is_some_and(|&(_, w)| w == "use");
+        if !is_use && !in_use {
+            continue;
+        }
+        for (from, word) in words {
+            match word {
+                "use" if is_use && from == code.len() - code.trim_start().len() => {
+                    put(ls.0 + from, ls.0 + from + 3, keyword)
+                }
+                "(" if is_use => in_use = true,
+                ")" if in_use => in_use = false,
+                _ => put(ls.0 + from, ls.0 + from + word.len(), string),
+            }
+        }
+        if code.len() < text.len() {
+            put(ls.0 + code.len(), le.0, comment);
         }
     }
 }
@@ -1616,6 +1669,91 @@ index 1..2 100644
                 ("@dec", "function"),
                 ("// c", "comment"),
                 ("/** doc */", "comment"),
+            ],
+        );
+    }
+
+    #[test]
+    fn gomod_spans() {
+        let text = "module example.com/alice/project\n\ngo 1.22.1\n\ntoolchain go1.22.3\n\nrequire (\n\texample.com/a/b v1.2.3\n\texample.com/c/d v0.0.0-20240101000000-abcdef123456 // indirect\n)\n\nrequire \"example.com/q\" v2.0.0+incompatible\n\nreplace example.com/a/b v1.2.3 => ../b\nreplace example.com/c/d => example.com/e/f v1.0.0\n\nexclude example.com/x v1.0.0\nretract [v1.0.0, v1.1.0]\ngodebug default=go1.21\n";
+        assert_has(
+            Language::GoMod,
+            text,
+            &[
+                ("module", "keyword"),
+                ("example.com/alice/project", "string"),
+                ("go", "keyword"),
+                ("1.22.1", "number"),
+                ("toolchain", "keyword"),
+                ("require", "keyword"),
+                ("example.com/a/b", "string"),
+                ("v1.2.3", "number"),
+                ("example.com/c/d", "string"),
+                ("v0.0.0-20240101000000-abcdef123456", "number"),
+                ("// indirect", "comment"),
+                ("require", "keyword"),
+                ("\"example.com/q\"", "string"),
+                ("v2.0.0+incompatible", "number"),
+                ("replace", "keyword"),
+                ("../b", "string"),
+                ("=>", "operator"),
+                ("exclude", "keyword"),
+                ("retract", "keyword"),
+                ("v1.1.0", "number"),
+                ("godebug", "keyword"),
+                ("default", "property"),
+                ("go1.21", "string"),
+            ],
+        );
+    }
+
+    #[test]
+    fn gowork_spans() {
+        let text = "use ./z\ngo 1.22\n\ntoolchain go1.22.3\n\nuse (\n\t./a\n\t./b // c\n)\nuse ./c\n\nreplace example.com/x v1.0.0 => ../x\ngodebug default=go1.21\n";
+        assert_has(
+            Language::GoWork,
+            text,
+            &[
+                ("use", "keyword"),
+                ("./z", "string"),
+                ("go", "keyword"),
+                ("1.22", "number"),
+                ("toolchain", "keyword"),
+                ("use", "keyword"),
+                ("./a", "string"),
+                ("./b", "string"),
+                ("// c", "comment"),
+                ("use", "keyword"),
+                ("./c", "string"),
+                ("replace", "keyword"),
+                ("=>", "operator"),
+                ("godebug", "keyword"),
+            ],
+        );
+    }
+
+    #[test]
+    fn gowork_use_edge_cases() {
+        // `use` in a comment is a comment; a one-line block closes; CRLF; an open block runs on.
+        let text = "// use ./x
+use ( ./a )
+use ./b // c
+go 1.22
+use (
+	./d
+";
+        assert_has(
+            Language::GoWork,
+            text,
+            &[
+                ("// use ./x", "comment"),
+                ("use", "keyword"),
+                ("./a", "string"),
+                ("./b", "string"),
+                ("// c", "comment"),
+                ("go", "keyword"),
+                ("1.22", "number"),
+                ("./d", "string"),
             ],
         );
     }

@@ -316,6 +316,15 @@ pub struct Manager {
     pub logs: crate::logs::Logs,
 }
 
+/// A language id as a TOML key: a dotted id (`go.mod`) must be quoted (`[lsp."go.mod"]`).
+fn toml_key(id: &str) -> String {
+    if id.contains('.') {
+        format!("\"{id}\"")
+    } else {
+        id.to_string()
+    }
+}
+
 impl Manager {
     pub fn new(launcher: Option<Arc<dyn Launcher>>) -> Self {
         Self {
@@ -916,7 +925,7 @@ impl Manager {
             Event::Failed { error: e, .. } => {
                 s.state = State::Failed;
                 s.progress.clear();
-                let section = s.languages.first().map_or("…", |l| l.id());
+                let section = s.languages.first().map_or("…".to_string(), |l| toml_key(l.id()));
                 error(match e {
                     StartError::NotFound if s.config.from_workspace => format!(
                         "Language server not found: {} (.workspace [lsp.{section}])",
@@ -1017,6 +1026,12 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dotted_language_ids_are_quoted_toml_keys() {
+        assert_eq!(toml_key("go.mod"), "\"go.mod\"");
+        assert_eq!(toml_key("python"), "python");
+    }
+
     use super::fake::{FakeLauncher, FakeOptions};
     use super::*;
     use serde_json::json;

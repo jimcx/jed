@@ -23,6 +23,10 @@ pub enum Language {
     Swift,
     /// Go (`.go`): tree-sitter-go.
     Go,
+    /// Go module file (`go.mod`): tree-sitter-gomod-orchard.
+    GoMod,
+    /// Go workspace file (`go.work`): the same grammar (it has no `use`: its lines are errors the query colours).
+    GoWork,
     /// JavaScript (`.js`, `.mjs`, `.cjs`, `.es6`): tree-sitter-javascript.
     JavaScript,
     /// JavaScript JSX (`.jsx`): tree-sitter-javascript, which parses JSX.
@@ -58,7 +62,7 @@ pub enum Language {
 
 impl Language {
     /// The languages compiled in (plugins are in the registry: `all()`).
-    pub const BUILT_IN: [Language; 26] = [
+    pub const BUILT_IN: [Language; 28] = [
         Language::PlainText,
         Language::C,
         Language::Cpp,
@@ -66,6 +70,8 @@ impl Language {
         Language::ObjCpp,
         Language::Swift,
         Language::Go,
+        Language::GoMod,
+        Language::GoWork,
         Language::JavaScript,
         Language::JavaScriptReact,
         Language::TypeScript,
@@ -115,6 +121,8 @@ impl Language {
             Language::ObjCpp => "objective-cpp",
             Language::Swift => "swift",
             Language::Go => "go",
+            Language::GoMod => "go.mod",
+            Language::GoWork => "go.work",
             Language::JavaScript => "javascript",
             Language::JavaScriptReact => "javascriptreact",
             Language::TypeScript => "typescript",
@@ -148,6 +156,8 @@ impl Language {
             Language::ObjCpp => "Objective-C++",
             Language::Swift => "Swift",
             Language::Go => "Go",
+            Language::GoMod => "Go Module File",
+            Language::GoWork => "Go Work File",
             Language::JavaScript => "JavaScript",
             Language::JavaScriptReact => "JavaScript JSX",
             Language::TypeScript => "TypeScript",
@@ -188,6 +198,7 @@ impl Language {
             Language::ObjC | Language::ObjCpp => tree_sitter_objc::LANGUAGE.into(),
             Language::Swift => tree_sitter_swift::LANGUAGE.into(),
             Language::Go => tree_sitter_go::LANGUAGE.into(),
+            Language::GoMod | Language::GoWork => tree_sitter_gomod_orchard::LANGUAGE.into(),
             Language::JavaScript | Language::JavaScriptReact => tree_sitter_javascript::LANGUAGE.into(),
             Language::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Language::TypeScriptReact => tree_sitter_typescript::LANGUAGE_TSX.into(),
@@ -222,6 +233,7 @@ impl Language {
         const OBJC: &str = include_str!("queries/objc.scm");
         const SWIFT: &str = include_str!("queries/swift.scm");
         const GO: &str = include_str!("queries/go.scm");
+        const GOMOD: &str = include_str!("queries/gomod.scm");
         const JAVASCRIPT: &str = include_str!("queries/javascript.scm");
         const JAVASCRIPT_ONLY: &str = include_str!("queries/javascript-only.scm");
         const JSX: &str = include_str!("queries/jsx.scm");
@@ -254,6 +266,8 @@ impl Language {
             ],
             Language::Swift => &[tree_sitter_swift::HIGHLIGHTS_QUERY, SWIFT],
             Language::Go => &[tree_sitter_go::HIGHLIGHTS_QUERY, GO],
+            Language::GoMod => &[GOMOD],
+            Language::GoWork => &[GOMOD],
             Language::JavaScript => &[tree_sitter_javascript::HIGHLIGHT_QUERY, JAVASCRIPT, JAVASCRIPT_ONLY],
             Language::JavaScriptReact => &[
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
@@ -379,6 +393,8 @@ fn built_in_named(path: &Path, name: &str) -> Option<Language> {
         "SConstruct" | "SConscript" | "Sconstruct" | "sconstruct" => Some(Python),
         "Makefile" | "makefile" | "GNUmakefile" | "OCamlMakefile" => Some(Makefile),
         "CMakeLists.txt" => Some(CMake),
+        "go.mod" => Some(GoMod),
+        "go.work" => Some(GoWork),
         "Dockerfile" | "Containerfile" => Some(Dockerfile),
         "COMMIT_EDITMSG" | "MERGE_MSG" | "SQUASH_MSG" | "TAG_EDITMSG" | "EDIT_DESCRIPTION" | "NOTES_EDITMSG" => {
             Some(GitCommit)
@@ -599,6 +615,21 @@ mod tests {
         assert_eq!(Language::Go.id(), "go");
         assert_eq!(Language::Go.name(), "Go");
         assert_eq!(Language::from_id("go"), Some(Language::Go));
+        // `go.mod` / `go.work` by exact name (a longer or different name is not one).
+        assert_eq!(detect_plain("/ws/go.mod", ""), Language::GoMod);
+        assert_eq!(detect_plain("/ws/sub/go.work", ""), Language::GoWork);
+        assert_eq!(detect_plain("/ws/x.go.mod", ""), Language::PlainText);
+        assert_eq!(detect_plain("/ws/go.mod.bak", ""), Language::PlainText);
+        assert_eq!(
+            (Language::GoMod.id(), Language::GoMod.name()),
+            ("go.mod", "Go Module File")
+        );
+        assert_eq!(
+            (Language::GoWork.id(), Language::GoWork.name()),
+            ("go.work", "Go Work File")
+        );
+        assert_eq!(Language::from_id("go.mod"), Some(Language::GoMod));
+        assert_eq!(Language::from_id("go.work"), Some(Language::GoWork));
         assert_eq!(Language::ObjC.id(), "objective-c");
         assert_eq!(Language::ObjCpp.id(), "objective-cpp");
         assert_eq!(Language::ObjC.name(), "Objective-C");
@@ -814,6 +845,8 @@ mod tests {
             ("*.swift".to_string(), "swift".to_string()),
             ("*.m".to_string(), "swift".to_string()),
             ("*.gox".to_string(), "go".to_string()),
+            ("*.gomod".to_string(), "go.mod".to_string()),
+            ("go.*.work".to_string(), "go.work".to_string()),
             ("vendor/**/*.inc".to_string(), "cpp".to_string()),
             ("*.x".to_string(), "cobol".to_string()),
             ("*.conf".to_string(), "shellscript".to_string()),
@@ -827,6 +860,8 @@ mod tests {
         assert_eq!(d("/ws/a.inc2"), Language::ObjC);
         assert_eq!(d("/ws/sub/b.m"), Language::Swift);
         assert_eq!(d("/ws/sub/b.gox"), Language::Go);
+        assert_eq!(d("/ws/sub/a.gomod"), Language::GoMod);
+        assert_eq!(d("/ws/go.dev.work"), Language::GoWork);
         assert_eq!(d("/ws/vendor/x/y.inc"), Language::Cpp);
         assert_eq!(d("/ws/other/y.inc"), Language::PlainText);
         assert_eq!(d("/ws/a.x"), Language::PlainText);
