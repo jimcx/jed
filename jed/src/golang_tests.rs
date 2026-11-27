@@ -493,6 +493,13 @@ async fn golang_real_server_completion_adds_the_import() {
         text(&app),
         app.message.as_ref().map(|m| &m.text)
     );
+    // One undo takes back both the insert and the import.
+    app.test_execute(Command::Undo);
+    let undone = text(&app);
+    assert!(
+        !undone.contains("import") && undone.contains("_ = strings.To\n"),
+        "{undone}"
+    );
     app.shutdown_servers().await;
     if let Some(n) = children_settled(SERVER_NAME, 0) {
         assert_eq!(n, 0, "no {SERVER_NAME} left");

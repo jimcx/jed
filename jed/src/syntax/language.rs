@@ -25,7 +25,7 @@ pub enum Language {
     Go,
     /// Go module file (`go.mod`): tree-sitter-gomod-orchard.
     GoMod,
-    /// Go workspace file (`go.work`): the same grammar (it has no `use`: its lines are errors the query colours).
+    /// Go workspace file (`go.work`): the same grammar (it has no `use`: those lines are ERROR nodes, painted by `highlight::gowork_use_lines`).
     GoWork,
     /// JavaScript (`.js`, `.mjs`, `.cjs`, `.es6`): tree-sitter-javascript.
     JavaScript,

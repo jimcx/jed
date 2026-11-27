@@ -59,7 +59,7 @@ pub struct Builtins {
     pub sourcekit_lsp: ServerConfig,
     pub typescript_language_server: ServerConfig,
     pub gopls: ServerConfig,
-    /// The user's `settings.toml` `[lsp.<id>]` servers by language id: they beat the four above.
+    /// The user's `settings.toml` `[lsp.<id>]` servers by language id: they beat the built-ins above.
     pub user: BTreeMap<String, ServerConfig>,
 }
 
