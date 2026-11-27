@@ -557,6 +557,12 @@ fn scopes_in_every_language() {
             "let r = #\"a|\\#(b|)c|\"#\nlet q = \"\\(f(\"x|\"))\"\n/* a /* b */ c| */ d|\nlet k = #keyPath(A.b|)\nlet z = \"\\(| b)\"\n",
             &[String, Code, String, String, Comment, Code, Code, Code],
         ),
+        // Raw strings, runes, escapes and `//go:` directives.
+        (
+            Go,
+            "s := `a|b|`; r := 'x|'; t := \"a|\\n|\" // c|\n/* d| */\n",
+            &[String, String, String, String, String, Comment, Comment],
+        ),
         (Python, "f'a{b|}c|'  # d|\n", &[Code, String, Comment]),
         (
             JavaScript,

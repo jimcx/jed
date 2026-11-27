@@ -21,6 +21,8 @@ pub enum Language {
     ObjCpp,
     /// Swift (`.swift`): tree-sitter-swift.
     Swift,
+    /// Go (`.go`): tree-sitter-go.
+    Go,
     /// JavaScript (`.js`, `.mjs`, `.cjs`, `.es6`): tree-sitter-javascript.
     JavaScript,
     /// JavaScript JSX (`.jsx`): tree-sitter-javascript, which parses JSX.
@@ -56,13 +58,14 @@ pub enum Language {
 
 impl Language {
     /// The languages compiled in (plugins are in the registry: `all()`).
-    pub const BUILT_IN: [Language; 25] = [
+    pub const BUILT_IN: [Language; 26] = [
         Language::PlainText,
         Language::C,
         Language::Cpp,
         Language::ObjC,
         Language::ObjCpp,
         Language::Swift,
+        Language::Go,
         Language::JavaScript,
         Language::JavaScriptReact,
         Language::TypeScript,
@@ -111,6 +114,7 @@ impl Language {
             Language::ObjC => "objective-c",
             Language::ObjCpp => "objective-cpp",
             Language::Swift => "swift",
+            Language::Go => "go",
             Language::JavaScript => "javascript",
             Language::JavaScriptReact => "javascriptreact",
             Language::TypeScript => "typescript",
@@ -143,6 +147,7 @@ impl Language {
             Language::ObjC => "Objective-C",
             Language::ObjCpp => "Objective-C++",
             Language::Swift => "Swift",
+            Language::Go => "Go",
             Language::JavaScript => "JavaScript",
             Language::JavaScriptReact => "JavaScript JSX",
             Language::TypeScript => "TypeScript",
@@ -182,6 +187,7 @@ impl Language {
             Language::Cpp => tree_sitter_cpp::LANGUAGE.into(),
             Language::ObjC | Language::ObjCpp => tree_sitter_objc::LANGUAGE.into(),
             Language::Swift => tree_sitter_swift::LANGUAGE.into(),
+            Language::Go => tree_sitter_go::LANGUAGE.into(),
             Language::JavaScript | Language::JavaScriptReact => tree_sitter_javascript::LANGUAGE.into(),
             Language::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Language::TypeScriptReact => tree_sitter_typescript::LANGUAGE_TSX.into(),
@@ -215,6 +221,7 @@ impl Language {
         const CPP: &str = include_str!("queries/cpp.scm");
         const OBJC: &str = include_str!("queries/objc.scm");
         const SWIFT: &str = include_str!("queries/swift.scm");
+        const GO: &str = include_str!("queries/go.scm");
         const JAVASCRIPT: &str = include_str!("queries/javascript.scm");
         const JAVASCRIPT_ONLY: &str = include_str!("queries/javascript-only.scm");
         const JSX: &str = include_str!("queries/jsx.scm");
@@ -246,6 +253,7 @@ impl Language {
                 OBJC,
             ],
             Language::Swift => &[tree_sitter_swift::HIGHLIGHTS_QUERY, SWIFT],
+            Language::Go => &[tree_sitter_go::HIGHLIGHTS_QUERY, GO],
             Language::JavaScript => &[tree_sitter_javascript::HIGHLIGHT_QUERY, JAVASCRIPT, JAVASCRIPT_ONLY],
             Language::JavaScriptReact => &[
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
@@ -458,6 +466,7 @@ fn built_in_extension(path: &Path, lower: &str) -> Option<Language> {
         "m" => ObjC,
         "mm" => ObjCpp,
         "swift" => Swift,
+        "go" => Go,
         "js" | "mjs" | "cjs" | "es6" => JavaScript,
         "jsx" => JavaScriptReact,
         "ts" | "mts" | "cts" => TypeScript,
@@ -582,6 +591,14 @@ mod tests {
         assert_eq!(Language::Swift.id(), "swift");
         assert_eq!(Language::Swift.name(), "Swift");
         assert_eq!(Language::from_id("swift"), Some(Language::Swift));
+        // Go: `.go` (case-insensitive); `go.sum` and `go.work.sum` stay plain text.
+        assert_eq!(detect_plain("/ws/a.go", ""), Language::Go);
+        assert_eq!(detect_plain("/ws/A.GO", ""), Language::Go);
+        assert_eq!(detect_plain("/ws/go.sum", ""), Language::PlainText);
+        assert_eq!(detect_plain("/ws/go.work.sum", ""), Language::PlainText);
+        assert_eq!(Language::Go.id(), "go");
+        assert_eq!(Language::Go.name(), "Go");
+        assert_eq!(Language::from_id("go"), Some(Language::Go));
         assert_eq!(Language::ObjC.id(), "objective-c");
         assert_eq!(Language::ObjCpp.id(), "objective-cpp");
         assert_eq!(Language::ObjC.name(), "Objective-C");
@@ -796,6 +813,7 @@ mod tests {
             ("*.inc2".to_string(), "objective-c".to_string()),
             ("*.swift".to_string(), "swift".to_string()),
             ("*.m".to_string(), "swift".to_string()),
+            ("*.gox".to_string(), "go".to_string()),
             ("vendor/**/*.inc".to_string(), "cpp".to_string()),
             ("*.x".to_string(), "cobol".to_string()),
             ("*.conf".to_string(), "shellscript".to_string()),
@@ -808,6 +826,7 @@ mod tests {
         assert_eq!(d("/ws/a.h"), Language::C);
         assert_eq!(d("/ws/a.inc2"), Language::ObjC);
         assert_eq!(d("/ws/sub/b.m"), Language::Swift);
+        assert_eq!(d("/ws/sub/b.gox"), Language::Go);
         assert_eq!(d("/ws/vendor/x/y.inc"), Language::Cpp);
         assert_eq!(d("/ws/other/y.inc"), Language::PlainText);
         assert_eq!(d("/ws/a.x"), Language::PlainText);

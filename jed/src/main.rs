@@ -68,6 +68,8 @@ mod git_history_tests;
 #[cfg(test)]
 mod git_marks_tests;
 mod git_show;
+#[cfg(test)]
+mod golang_tests;
 mod group;
 mod grouped;
 mod hex;

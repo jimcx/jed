@@ -476,6 +476,7 @@ pub fn scope_of(kind: &str) -> Option<Scope> {
             return Some(Scope::Code);
         }
         "char_literal"
+        | "rune_literal" // Go's `'a'`.
         | "regex" // JavaScript's `/…/g`: a string for `notIn`, as VS Code's tokens do.
         | "regex_pattern"
         | "regex_flags"

@@ -323,6 +323,24 @@ static CMAKE: LanguageConfig = config(
     &[('{', '}'), ('[', ']'), ('(', ')'), ('"', '"')],
 );
 
+/// VS Code's `go` configuration: `//`, brackets, `'` and `` ` `` not in strings or comments, `"`
+/// not in strings; indented with tabs (gofmt; VS Code's `[go] editor.insertSpaces: false`, so as
+/// for Makefiles a user's general setting and `detect_indentation` do not apply, an explicit
+/// per-buffer choice does).
+static GO: LanguageConfig = LanguageConfig {
+    insert_spaces: Some(false),
+    pairs: &[
+        BRACKETS[0],
+        BRACKETS[1],
+        BRACKETS[2],
+        pair('\'', '\'', true, true),
+        pair('"', '"', true, false),
+        pair('`', '`', true, true),
+    ],
+    surround: &[('{', '}'), ('[', ']'), ('(', ')'), ('"', '"'), ('\'', '\''), ('`', '`')],
+    ..C_LIKE
+};
+
 /// VS Code's `makefile`: `#`, `'` not in strings or comments, `"` not in strings; indented with
 /// tabs (its `[makefile] editor.insertSpaces: false` default: a recipe line must start with one).
 static MAKEFILE: LanguageConfig = LanguageConfig {
@@ -375,6 +393,7 @@ impl Language {
             Language::PlainText => &PLAIN_TEXT,
             Language::C | Language::Cpp | Language::ObjC | Language::ObjCpp => &C_LIKE,
             Language::Swift => &SWIFT,
+            Language::Go => &GO,
             Language::JavaScript | Language::JavaScriptReact | Language::TypeScript | Language::TypeScriptReact => {
                 &JAVASCRIPT
             }
@@ -461,6 +480,25 @@ mod tests {
                 "{l:?}"
             );
         }
+        // Go: `//`, tabs, `'` and backtick not in strings or comments, `"` not in strings.
+        assert_eq!(comment(Go), Some("//"));
+        let go = Go.config();
+        assert_eq!(go.insert_spaces, Some(false));
+        assert_eq!(go.brackets, Cpp.config().brackets);
+        for (open, close, not_in_string, not_in_comment) in [
+            ('(', ')', false, false),
+            ('\'', '\'', true, true),
+            ('`', '`', true, true),
+            ('"', '"', true, false),
+        ] {
+            let p = go.pair_opened_by(open).unwrap_or_else(|| panic!("{open}"));
+            assert_eq!(
+                (p.close, p.not_in_string, p.not_in_comment),
+                (close, not_in_string, not_in_comment),
+                "{open}"
+            );
+        }
+        assert!(go.surround.contains(&('`', '`')) && go.surround.contains(&('\'', '\'')));
         // Swift: `//`, brackets and `"` (not in strings), no `'`.
         assert_eq!(comment(Swift), Some("//"));
         let swift = Swift.config();
@@ -517,7 +555,7 @@ mod tests {
             // Every bracket's opener is typed through the pairs path (auto-close or wrap).
             assert!(c.brackets().all(|(o, _)| c.is_pair_char(o)), "{l:?}");
             assert_eq!(c.tree_tokens, l != Markdown, "{l:?}");
-            assert_eq!(c.insert_spaces, (l == Makefile).then_some(false), "{l:?}");
+            assert_eq!(c.insert_spaces, matches!(l, Makefile | Go).then_some(false), "{l:?}");
         }
         assert!(Rust.config().pair_opened_by('\'').is_none());
         assert!(

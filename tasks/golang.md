@@ -2,7 +2,7 @@
 id: golang
 name: Go
 summary: Go files get syntax colours, comment / pair / indent behaviour (tabs, as gofmt) and a language server (`gopls`); `go.mod` / `go.work` get colours too
-status: open
+status: in-progress
 priority: 0
 dependencies: []
 ---
@@ -19,6 +19,10 @@ See [Syntax highlighting](../PLAN.md#syntax-highlighting), [LSP](../PLAN.md#lsp)
   - Needs: `syntax::Language` and its queries, `LanguageConfig.insert_spaces`, `lsp::config` `Builtins`, `Launcher::locate` (the `xcrun` fallback), the real-server test helpers (`REAL_SERVERS`, `children_named`, `real_references_and_rename`), generic `$/progress` handling
   - Done when: `.go`, `go.mod` and `go.work` files open coloured with the right status-bar name, comment toggling, auto-closed pairs and tab indentation; with `gopls` installed a module's Go files show diagnostics, hover, go to definition across files and packages, completion (adding imports), rename, format and organize imports; `go.mod` shows gopls's diagnostics; the tests above pass
   - Subtasks (one agent and one commit each):
-    - golang-a: Go highlighting: `Language::Go`, detection, the `tree-sitter-go` crate, `queries/go.scm`, `scope_of` kinds, `LanguageConfig` (tabs and the `detect_indentation` / user-setting decision); unit tests; docs (`jed/src/syntax/CLAUDE.md`'s language lists, `docs/dev/syntax.md`)
+    - ✅ golang-a: Go highlighting: `Language::Go`, detection, the `tree-sitter-go` crate, `queries/go.scm`, `scope_of` kinds, `LanguageConfig` (tabs and the `detect_indentation` / user-setting decision); unit tests; docs (`jed/src/syntax/CLAUDE.md`'s language lists, `docs/dev/syntax.md`)
+      - Built: `tree-sitter-go` 0.25.0 (MIT, `tree-sitter-language` 0.1, 1.5 MB `parser.c`) with `queries/go.scm` after the crate's query: control keywords and `import` as `keyword.control`, predeclared types `type.builtin`, type parameters `type`, `package_identifier` `namespace`, parameters / receivers `variable.parameter`, labels; the crate's function / method / call patterns are restated last (its catch-all `(identifier) @variable` would otherwise win under jed's later-wins rule). `GO` config: `//`, `'` and backtick not in strings or comments, `"` not in strings, `insert_spaces: Some(false)`. `scope_of` gains `rune_literal`. Tests: `by_extension`, `associations_win`, `languages_configs`, `go_spans`, `scopes_in_every_language`, `jed/src/golang_tests.rs` (`golang_*`).
+      - Decision (tabs): jed has no per-language user settings, so Go follows Makefile: its tabs win over the user's general `insert_spaces` and over `detect_indentation`'s guess; an explicit per-buffer choice (Indent Using Spaces) still wins.
+      - Decision: `//go:build` / `//go:generate` stay plain comments (VS Code's Go grammar gives them no scope of their own); `fmt` in `fmt.Println` stays a variable (the grammar can't tell a package from a value there).
+      - Deferred: `.tmpl` / `.gotmpl` (Go templates); no Go shebang.
     - golang-b: `go.mod` / `go.work`: `Language::GoMod` / `GoWork`, file-name detection, the `tree-sitter-gomod` crate (or the decision not to use it), queries, `scope_of` kinds, config; unit tests; docs
     - golang-c: the server: the `gopls` built-in for Go / Go Module / Go Work (language ids, root, the GOPATH-bin fallback), progress, the fake-server tests, the real-server tests (skipped without the binary), `docs/gopls.md`; hand checks (a module, a lone `.go` file; rename, format, organize imports, quick fixes, completion adding an import); marks the task done

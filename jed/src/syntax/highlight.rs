@@ -1621,6 +1621,70 @@ index 1..2 100644
     }
 
     #[test]
+    fn go_spans() {
+        let text = "//go:build linux\npackage main\n\nimport (\n\t\"fmt\"\n\tio \"os\"\n)\n\ntype S struct {\n\tX int `json:\"x\"`\n}\n\nfunc Map[T, U any](xs []T, f func(T) U) []U {\n\treturn nil\n}\n\nfunc (s *S) M(n int) error {\n\tch := make(chan int)\n\tgo func() { ch <- len(\"a\\n\") }()\n\tdefer close(ch)\n\tselect {\n\tcase v := <-ch:\n\t\tfmt.Println(v, 'a', '\\n', `raw`, iota, true, min(1, 2))\n\t}\n\treturn nil\n}\n\ntype N interface{ ~int | ~string }\nvar _ *io.Reader\nouter:\n\tfor range 3 { break outer }\n";
+        assert_has(
+            Language::Go,
+            text,
+            &[
+                ("//go:build linux", "comment"),
+                ("package", "keyword"),
+                ("main", "type"),
+                ("import", "keyword.control"),
+                ("\"fmt\"", "string"),
+                ("io", "type"),
+                ("type", "keyword"),
+                ("S", "type"),
+                ("struct", "keyword"),
+                ("X", "property"),
+                ("int", "type.builtin"),
+                ("`json:\"x\"`", "string"),
+                ("func", "keyword"),
+                ("Map", "function"),
+                ("T", "type"),
+                ("U", "type"),
+                ("any", "type.builtin"),
+                ("xs", "variable.parameter"),
+                ("U", "type"),
+                ("return", "keyword.control"),
+                ("nil", "constant.builtin"),
+                ("func", "keyword"),
+                ("s", "variable.parameter"),
+                ("S", "type"),
+                ("M", "function"),
+                ("error", "type.builtin"),
+                ("make", "function"),
+                ("chan", "keyword"),
+                ("go", "keyword.control"),
+                ("<-", "operator"),
+                ("len", "function"),
+                ("\\n", "escape"),
+                ("defer", "keyword.control"),
+                ("close", "function"),
+                ("select", "keyword.control"),
+                ("case", "keyword.control"),
+                ("<-", "operator"),
+                ("Println", "function"),
+                ("'a'", "string"),
+                ("'\\n'", "string"),
+                ("`raw`", "string"),
+                ("iota", "constant.builtin"),
+                ("true", "constant.builtin"),
+                ("min", "function"),
+                ("interface", "keyword"),
+                ("~", "operator"),
+                ("string", "type.builtin"),
+                ("io", "type"),
+                ("Reader", "type"),
+                ("outer", "label"),
+                ("range", "keyword.control"),
+                ("break", "keyword.control"),
+                ("outer", "label"),
+            ],
+        );
+    }
+
+    #[test]
     fn jsx_spans() {
         let text = "const e = <Box id=\"x\" onClick={go}>hi {name}</Box>;\nconst d = <div/>;\n";
         assert_has(
