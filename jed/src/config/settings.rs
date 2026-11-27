@@ -372,7 +372,11 @@ fn config(table: toml::Table) -> UserSettings {
                         Ok(server) => {
                             lsp.insert(id, server);
                         }
-                        Err(e) => errors.push(format!("{FILE_NAME}: [lsp.{id}]: {}", e.message().trim_end())),
+                        Err(e) => errors.push(format!(
+                            "{FILE_NAME}: [lsp.{}]: {}",
+                            crate::lsp::toml_key(&id),
+                            e.message().trim_end()
+                        )),
                     }
                 }
             }

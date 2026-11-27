@@ -27,7 +27,7 @@ fully supported. Not modal, nothing like vim. Written in Rust (ratatui, crosster
   workspace-wide search and replace with include / exclude filters, split editor groups, back / forward
 - **Syntax highlighting** (tree-sitter): C, C++, Python, Rust, Markdown, YAML, JSON / JSONC, XML, TOML, shell,
   CMake, Makefile, Dockerfile
-- **Language servers:** clangd, ty, rust-analyzer and sourcekit-lsp out of the box (others configurable) — diagnostics,
+- **Language servers:** clangd, ty, rust-analyzer, sourcekit-lsp, typescript-language-server and gopls out of the box (others configurable) — diagnostics,
   completion, hover, go to definition, references, rename, formatting, code actions
 - **Git** (view and stage): Source Control view, gutter markers, side-by-side diffs, stage / unstage hunks, inline
   blame, file and commit history
@@ -83,6 +83,7 @@ Language servers:
 - [docs/ty.md](docs/ty.md) — Python with ty (including SCons projects)
 - [docs/sourcekit-lsp.md](docs/sourcekit-lsp.md) — Swift with sourcekit-lsp
 - [docs/typescript-language-server.md](docs/typescript-language-server.md) — JavaScript and TypeScript with typescript-language-server
+- [docs/gopls.md](docs/gopls.md) — Go, `go.mod` and `go.work` with gopls
 
 ## Keybindings
 
@@ -100,7 +101,7 @@ For users:
 - [docs/git-editor.md](docs/git-editor.md) — jed as git's `core.editor`
 - [docs/claude.md](docs/claude.md) — Claude Code in a jed terminal: the plugin, its tools and code review
 - [docs/syntax-plugins.md](docs/syntax-plugins.md) — adding languages with tree-sitter grammars
-- [docs/clangd.md](docs/clangd.md), [docs/ty.md](docs/ty.md), [docs/sourcekit-lsp.md](docs/sourcekit-lsp.md), [docs/typescript-language-server.md](docs/typescript-language-server.md) — language servers
+- [docs/clangd.md](docs/clangd.md), [docs/ty.md](docs/ty.md), [docs/sourcekit-lsp.md](docs/sourcekit-lsp.md), [docs/typescript-language-server.md](docs/typescript-language-server.md), [docs/gopls.md](docs/gopls.md) — language servers
 
 For contributors:
 

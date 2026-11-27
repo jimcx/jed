@@ -317,7 +317,7 @@ pub struct Manager {
 }
 
 /// A language id as a TOML key: a dotted id (`go.mod`) must be quoted (`[lsp."go.mod"]`).
-fn toml_key(id: &str) -> String {
+pub(crate) fn toml_key(id: &str) -> String {
     if id.contains('.') {
         format!("\"{id}\"")
     } else {

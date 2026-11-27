@@ -1325,6 +1325,9 @@ mod tests {
     // FLAKE: 2026-11-14, answered `the language server failed: fake doesn't know textDocument/definition`
     // instead of the retried definition (once in three full runs). Suspect: the 50 ms retry fires between
     // `unfail` and `respond`, when the fake has neither a failure nor an answer for the method.
+    // FLAKE: 2026-11-28, the final assertion (the request count, 2) saw 1 (once in a full run, no code
+    // change; the answer's count was 1). Suspect: the fake answered the first request from the
+    // `respond` registered after `unfail`, so no retry was needed; the dump shows the requests sent.
     #[tokio::test(flavor = "multi_thread")]
     async fn content_modified_is_asked_again() {
         let (_d, mut app, fake, root) = project().await;
@@ -1353,7 +1356,23 @@ mod tests {
             );
         }
         assert_eq!(data(&r)["count"], 1);
-        assert_eq!(fake.requests("textDocument/definition").len(), 2);
+        let sent = fake.requests("textDocument/definition");
+        if sent.len() != 2 {
+            eprintln!(
+                "FLAKE content_modified_is_asked_again: {} definition requests instead of 2: {sent:?}; \
+                 answer {:?}; respond() registered {responding_after:?} after unfail(); retry {:?}; \
+                 waiting {}",
+                sent.len(),
+                r.error,
+                app.claude_lsp.retry,
+                app.claude_lsp.waiting.len()
+            );
+        }
+        assert_eq!(
+            sent.len(),
+            2,
+            "FLAKE content_modified_is_asked_again: requests {sent:?}, respond() registered {responding_after:?} after unfail()"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

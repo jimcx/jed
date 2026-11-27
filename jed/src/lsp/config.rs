@@ -49,7 +49,8 @@ fn command_name(command: &str) -> String {
 /// root itself, and checks with `cargo check` on save), `sourcekit-lsp` for Swift (no arguments: it
 /// reads `Package.swift` / `compile_commands.json` / `buildServer.json` under the root; off `PATH` on
 /// macOS it is found with `xcrun --find`, see `server.rs`), and `typescript-language-server --stdio` for JavaScript,
-/// JSX, TypeScript and TSX (one shared server; the workspace's `node_modules` copy is preferred, see `typescript.rs`).
+/// JSX, TypeScript and TSX (one shared server; the workspace's `node_modules` copy is preferred, see `typescript.rs`), and `gopls` for Go, Go Module and Go Work (one shared server; off `PATH` it is found in the Go bin
+/// directories, see `server.rs`).
 #[derive(Debug, Clone)]
 pub struct Builtins {
     pub clangd: ServerConfig,
@@ -57,6 +58,7 @@ pub struct Builtins {
     pub rust_analyzer: ServerConfig,
     pub sourcekit_lsp: ServerConfig,
     pub typescript_language_server: ServerConfig,
+    pub gopls: ServerConfig,
     /// The user's `settings.toml` `[lsp.<id>]` servers by language id: they beat the four above.
     pub user: BTreeMap<String, ServerConfig>,
 }
@@ -69,6 +71,7 @@ impl Default for Builtins {
             rust_analyzer: ServerConfig::new("rust-analyzer", &[]),
             sourcekit_lsp: ServerConfig::new("sourcekit-lsp", &[]),
             typescript_language_server: ServerConfig::new("typescript-language-server", &["--stdio"]),
+            gopls: ServerConfig::new("gopls", &[]),
             user: BTreeMap::new(),
         }
     }
@@ -87,6 +90,7 @@ impl Builtins {
             Language::JavaScript | Language::JavaScriptReact | Language::TypeScript | Language::TypeScriptReact => {
                 Some(&self.typescript_language_server)
             }
+            Language::Go | Language::GoMod | Language::GoWork => Some(&self.gopls),
             _ => None,
         }
     }
@@ -120,7 +124,10 @@ pub fn user_servers(entries: &BTreeMap<String, LspServer>) -> (BTreeMap<String, 
         if Language::from_id(id).is_some() {
             servers.insert(id.clone(), server_config(entry, false));
         } else {
-            errors.push(format!("settings.toml: [lsp.{id}]: unknown language \"{id}\""));
+            errors.push(format!(
+                "settings.toml: [lsp.{}]: unknown language \"{id}\"",
+                super::toml_key(id)
+            ));
         }
     }
     (servers, errors)
@@ -344,5 +351,42 @@ init_options = { python = { venv = ".venv" } }
             panic!()
         };
         assert_eq!((s.name.as_str(), s.from_workspace), ("mysk", false));
+    }
+
+    #[test]
+    fn gopls_is_built_in_for_go_go_mod_and_go_work() {
+        let mut b = Builtins::default();
+        let none = WorkspaceConfig::default();
+        for lang in [Language::Go, Language::GoMod, Language::GoWork] {
+            let Resolved::Server(s) = resolve(lang, &none, Trust::NotNeeded, &b) else {
+                panic!("{lang:?}")
+            };
+            assert_eq!(s, b.gopls);
+            assert_eq!((s.name.as_str(), s.command.as_str()), ("gopls", "gopls"));
+            assert!(s.args.is_empty() && s.init_options.is_none() && !s.from_workspace);
+        }
+        // `[lsp.go]` applies to Go only; the dotted ids need quotes.
+        let ws =
+            WorkspaceConfig::parse("[lsp.go]\ncommand = \"mygopls\"\n[lsp.\"go.mod\"]\ncommand = \"mymod\"\n").unwrap();
+        let command = |l, ws: &WorkspaceConfig, b: &Builtins| match resolve(l, ws, Trust::Trusted, b) {
+            Resolved::Server(s) => s.command,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(command(Language::Go, &ws, &b), "mygopls");
+        assert_eq!(command(Language::GoMod, &ws, &b), "mymod");
+        assert_eq!(command(Language::GoWork, &ws, &b), "gopls");
+        assert_eq!(
+            resolve(Language::Go, &ws, Trust::Restricted, &b),
+            Resolved::Server(b.gopls.clone())
+        );
+        // The user's settings.toml: `[lsp."go.mod"]` resolves for GoMod, `[lsp.go]` not for it.
+        let user: BTreeMap<String, LspServer> =
+            toml::from_str("[go]\ncommand = \"ugo\"\n[\"go.work\"]\ncommand = \"uwork\"\n").unwrap();
+        let (servers, errors) = user_servers(&user);
+        assert!(errors.is_empty(), "{errors:?}");
+        b.user = servers;
+        assert_eq!(command(Language::Go, &none, &b), "ugo");
+        assert_eq!(command(Language::GoMod, &none, &b), "gopls");
+        assert_eq!(command(Language::GoWork, &none, &b), "uwork");
     }
 }

@@ -272,7 +272,11 @@ impl<'de> Deserialize<'de> for LspConfig {
                 }
             } else {
                 let server = value.try_into().map_err(|e: toml::de::Error| {
-                    D::Error::custom(format!("[lsp.{key}]: {}", e.message().trim_end()))
+                    D::Error::custom(format!(
+                        "[lsp.{}]: {}",
+                        crate::lsp::toml_key(&key),
+                        e.message().trim_end()
+                    ))
                 })?;
                 config.servers.insert(key, server);
             }

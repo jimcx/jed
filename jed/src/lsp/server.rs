@@ -54,8 +54,8 @@ pub struct Transport {
 pub trait Launcher: Send + Sync {
     fn launch(&self, config: &ServerConfig, root: &Path) -> std::io::Result<Transport>;
 
-    /// Where to find `sourcekit-lsp` (`XCRUN_TOOL`) when it isn't on `PATH`, if anywhere: an
-    /// absolute path to launch instead. Blocking: call from spawn_blocking.
+    /// Where to find `sourcekit-lsp` (`XCRUN_TOOL`) or `gopls` (`GOPLS_TOOL`) when it isn't on
+    /// `PATH`, if anywhere: an absolute path to launch instead. Blocking: call from spawn_blocking.
     fn locate(&self, _command: &str) -> Option<String> {
         None
     }
@@ -87,7 +87,18 @@ impl Launcher for ProcessLauncher {
     }
 
     fn locate(&self, command: &str) -> Option<String> {
-        xcrun_fallback(command, cfg!(target_os = "macos"), on_path, xcrun_find)
+        xcrun_fallback(command, cfg!(target_os = "macos"), on_path, xcrun_find).or_else(|| {
+            let var = |k: &str| std::env::var_os(k);
+            go_bin_fallback(
+                command,
+                on_path,
+                var("GOBIN").as_deref(),
+                var("GOPATH").as_deref(),
+                var("HOME").as_deref().map(Path::new),
+                |p| p.is_file(),
+            )
+            .map(|p| p.to_string_lossy().into_owned())
+        })
     }
 }
 
@@ -116,6 +127,32 @@ fn xcrun_fallback(
         return None;
     }
     xcrun(command)
+}
+
+/// The built-in server that `go install` puts in a Go bin directory, usually not on `PATH`.
+pub(crate) const GOPLS_TOOL: &str = "gopls";
+
+/// Where to run `gopls` when it isn't on `PATH`: `$GOBIN/gopls`, then `bin/gopls` of each `$GOPATH`
+/// entry, then `~/go/bin/gopls` (Go's default `GOPATH`); the first that `is_file`. No `go env`
+/// (a process spawn). `None` for another command or when `gopls` is on `PATH`.
+fn go_bin_fallback(
+    command: &str,
+    on_path: impl FnOnce(&str) -> bool,
+    gobin: Option<&std::ffi::OsStr>,
+    gopath: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if command != GOPLS_TOOL || on_path(command) {
+        return None;
+    }
+    let gobin = gobin.filter(|g| !g.is_empty()).map(PathBuf::from);
+    let gopath = gopath.map(std::env::split_paths).into_iter().flatten();
+    let dirs = gobin
+        .into_iter()
+        .chain(gopath.filter(|d| !d.as_os_str().is_empty()).map(|d| d.join("bin")))
+        .chain(home.map(|h| h.join("go").join("bin")));
+    dirs.map(|d| d.join(command)).find(|p| p.is_absolute() && is_file(p))
 }
 
 fn on_path(name: &str) -> bool {
@@ -253,11 +290,16 @@ impl Task {
         if let Some(command) = launch_command {
             launch_config.command = command;
         }
-        if launch_config.command == XCRUN_TOOL {
+        if launch_config.command == XCRUN_TOOL || launch_config.command == GOPLS_TOOL {
             let launcher = self.launcher.clone();
-            let found = tokio::task::spawn_blocking(move || launcher.locate(XCRUN_TOOL)).await;
+            let tool = launch_config.command.clone();
+            let found = tokio::task::spawn_blocking(move || launcher.locate(&tool)).await;
             if let Ok(Some(path)) = found {
-                log.info(&format!("Not on PATH: using {path} (from xcrun)"));
+                if launch_config.command == XCRUN_TOOL {
+                    log.info(&format!("Not on PATH: using {path} (from xcrun)"));
+                } else {
+                    log.info(&format!("Not on PATH: using {path}"));
+                }
                 launch_config.command = path;
             }
         }
@@ -962,6 +1004,60 @@ mod tests {
             None,
             "xcrun can't find it"
         );
+    }
+
+    #[test]
+    fn gopls_is_looked_for_in_the_go_bin_directories_when_not_on_path() {
+        use std::ffi::OsStr;
+        let home = Path::new("/home/alice");
+        let find = |cmd: &str, path: bool, gobin: Option<&str>, gopath: Option<&str>, files: &[&str]| {
+            let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+            go_bin_fallback(
+                cmd,
+                |_| path,
+                gobin.map(OsStr::new),
+                gopath.map(OsStr::new),
+                Some(home),
+                |p| files.iter().any(|f| f == p),
+            )
+        };
+        let all = [
+            "/gobin/gopls",
+            "/gp1/bin/gopls",
+            "/gp2/bin/gopls",
+            "/home/alice/go/bin/gopls",
+        ];
+        assert_eq!(
+            find("gopls", false, Some("/gobin"), Some("/gp1:/gp2"), &all),
+            Some("/gobin/gopls".into())
+        );
+        assert_eq!(
+            find("gopls", false, None, Some("/gp1:/gp2"), &all[2..]),
+            Some("/gp2/bin/gopls".into())
+        );
+        assert_eq!(
+            find("gopls", false, Some(""), None, &all[3..]),
+            Some("/home/alice/go/bin/gopls".into())
+        );
+        assert_eq!(
+            find("gopls", false, Some("/gobin"), None, &all[1..2]),
+            None,
+            "GOBIN set but empty of gopls"
+        );
+        assert_eq!(find("gopls", true, None, None, &all), None, "on PATH: run as named");
+        assert_eq!(find("clangd", false, None, None, &all), None, "other servers");
+        assert_eq!(
+            find(
+                "gopls",
+                false,
+                Some("bin"),
+                Some("rel"),
+                &["bin/gopls", "rel/bin/gopls"]
+            ),
+            None,
+            "relative"
+        );
+        assert_eq!(find("gopls", false, None, None, &[]), None, "nowhere");
     }
 
     #[test]
