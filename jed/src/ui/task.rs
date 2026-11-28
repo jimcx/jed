@@ -46,7 +46,7 @@ pub fn render(f: &mut Frame, panel: Rect, info: Rect, app: &mut App, id: RunId) 
         .set_style(below_tabs, base.patch(theme.get("terminal.background")));
 
     let search = app.term_search.as_ref().filter(|s| s.run == id);
-    let back = draw_screen(f, content, run, theme, focused, search);
+    let back = draw_screen(f, content, run, theme, focused, search).back;
     // The scroll bar in the panel's last column (`task_area` kept it), over the terminal's
     // background.
     let look = super::scrollbar::look(app, ScrollTarget::Panel(PanelTab::Task(id)));

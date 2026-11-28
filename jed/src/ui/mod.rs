@@ -112,6 +112,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
         terminal_height,
     );
     regions.title = title_bar.then_some(Rect { height: 1, ..screen });
+    // Set again below by the focused terminal whose cursor this frame shows.
+    app.terminal_cursor = None;
     let terminal_strip = (!app.ui.terminal_visible)
         .then(|| {
             layout::compute_with(
@@ -423,7 +425,11 @@ pub fn render(f: &mut Frame, app: &mut App) {
         if let Some(shell) = group.active_shell() {
             shell.run.resize(editor_area.height, editor_area.width);
             text = editor_area;
-            task::render_shell(f, editor_area, shell, &app.theme, focused, app.term_search.as_ref());
+            if let Some(shape) =
+                task::render_shell(f, editor_area, shell, &app.theme, focused, app.term_search.as_ref())
+            {
+                app.terminal_cursor = Some(shape);
+            }
             if let Some(bar) = bar {
                 let base = app.theme.get("editor").patch(app.theme.get("terminal.background"));
                 scroll_hit = Some(scrollbar::render(

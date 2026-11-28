@@ -75,6 +75,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let (cells, dividers) = app.groups.layout(body(area.height, area.width, &app.side, app.touch));
     let mut hit = HitMap::default();
+    // Set below by the focused terminal whose cursor this frame shows.
+    app.terminal_cursor = None;
     let target = match &app.drag {
         Some(Drag::Tab(t)) => t.target,
         _ => None,
@@ -103,14 +105,16 @@ pub fn render(f: &mut Frame, app: &mut App) {
             // tabs keep their last size.
             shell.run.resize(text.height, text.width);
             let search = app.search.as_ref().filter(|s| s.run == shell.run.id);
-            jterm::draw::render_shell(
+            if let Some(shape) = jterm::draw::render_shell(
                 f,
                 text,
                 shell,
                 &app.theme,
                 focused && app.confirm.is_none() && !app.side.focused,
                 search,
-            );
+            ) {
+                app.terminal_cursor = Some(shape);
+            }
             if let Some(track) = track {
                 let base = app.theme.get("editor").patch(app.theme.get("terminal.background"));
                 let look = if scrolling == Some(id) {

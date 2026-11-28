@@ -403,6 +403,10 @@ pub struct App {
     /// The cursor shape the terminal has (`terminal::enter` sent the settings'; `run` sends a
     /// new one through `sync_cursor_shape` when a `.workspace` reload changes it).
     cursor_shape: crate::terminal::CursorShape,
+    /// Render-time: the cursor shape (DECSCUSR) the program of the terminal whose cursor the
+    /// last frame showed asked for; `None` (none asked, `CSI 0 q`, no terminal cursor) is the
+    /// settings' shape. `sync_cursor_shape` sends it.
+    pub(crate) terminal_cursor: Option<crate::terminal::CursorShape>,
     /// The window's identity (`terminal::enter` sent `start`; `main` replaces this with its own,
     /// which knows single file mode's file). `sync_window_title` re-sends its title after a
     /// `.workspace` reload changes `[window] title`.
@@ -587,6 +591,7 @@ impl App {
             trust: trust_store.evaluate(&root, &workspace.config),
             trust_store,
             cursor_shape: crate::terminal::cursor_shape(&settings),
+            terminal_cursor: None,
             identity,
             title_dirty: false,
             settings,
@@ -1097,9 +1102,12 @@ impl App {
         Some((buf, &mut tab.view))
     }
 
-    /// Sends the settings' cursor shape (DECSCUSR) to `out` when it isn't the one sent last.
+    /// Sends the cursor shape (DECSCUSR) to `out` when it isn't the one sent last: the focused
+    /// terminal program's (`terminal_cursor`), else the settings'.
     pub fn sync_cursor_shape(&mut self, out: &mut impl std::io::Write) -> std::io::Result<()> {
-        let shape = crate::terminal::cursor_shape(&self.settings);
+        let shape = self
+            .terminal_cursor
+            .unwrap_or_else(|| crate::terminal::cursor_shape(&self.settings));
         if shape != self.cursor_shape {
             crate::terminal::set_cursor_shape(out, shape)?;
             self.cursor_shape = shape;

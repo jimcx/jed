@@ -2020,6 +2020,37 @@ async fn jmux_layout_d_a_programs_pointer_shape_shows_over_its_terminal() {
     h.settle("the reset", |h| last(h, "text")).await;
 }
 
+/// A program's DECSCUSR cursor shape reaches the client while its terminal has the cursor; the
+/// focus elsewhere or the program's reset (`CSI 0 q`) gives back `cursor_style`'s (a blinking
+/// block by default).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_programs_cursor_shape_reaches_the_client_while_it_has_the_cursor() {
+    let mut h = Harness::new(12, 80).await;
+    // The DECSCUSR sequences sent so far, in order.
+    let shapes = |h: &Harness| -> Vec<String> {
+        let raw = String::from_utf8_lossy(&h.raw).into_owned();
+        raw.split("\x1b[")
+            .skip(1)
+            .filter_map(|p| {
+                p.split_once(" q")
+                    .filter(|(n, _)| n.len() == 1)
+                    .map(|(n, _)| n.to_string())
+            })
+            .collect()
+    };
+    let last = |h: &Harness, want: &str| shapes(h).last().is_some_and(|s| s == want);
+    assert!(shapes(&h).is_empty(), "the client's own shape until a program asks");
+    h.app.type_text("printf '\\033[4 q'\n");
+    h.settle("the program's steady underline", |h| last(h, "4")).await;
+    h.app.run(Command::SplitRight);
+    h.settle("the new group's shell: the setting's", |h| last(h, "1")).await;
+    h.app.run(Command::FocusSide(Side::Left));
+    h.settle("the program's again", |h| last(h, "4")).await;
+    h.app.type_text("printf '\\033[0 q'\n");
+    h.settle("reset: the setting's", |h| last(h, "1")).await;
+    assert_eq!(shapes(&h), ["4", "1", "4", "1"], "each change sent once");
+}
+
 /// A press reported to a program keeps the mouse until the release: a drag out of the terminal
 /// (onto the tab bar) still reaches it, clamped to its edge, and so does the release there.
 #[tokio::test(flavor = "multi_thread")]

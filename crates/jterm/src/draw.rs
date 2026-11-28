@@ -1,6 +1,7 @@
 //! Drawing a terminal screen into a ratatui buffer: the `vt100` cells with their look (`draw_cells`,
 //! each colour mapped through `Theme::terminal_cell`), the mouse selection in `editor.selection`'s
-//! background, the search's matches and bar (`draw_search`), and the terminal cursor (`draw_screen`);
+//! background, the search's matches and bar (`draw_search`), and the terminal cursor with its program's
+//! DECSCUSR shape (`draw_screen`, `program_cursor`);
 //! `render_shell` draws a shell tab's screen in an area. The app draws its own frame (tab strip,
 //! info line, scroll bar) and calls these. The colours come from the theme's keys in `KEYS`: an
 //! app's theme must define them (`terminal.*` and the widget keys are in `jtui::theme::widget_entries`).
@@ -99,6 +100,31 @@ fn set_cell_symbol(out: &mut ratatui::buffer::Cell, text: &str, wide: bool) {
     }
 }
 
+/// The cursor shape `screen`'s program asked for with DECSCUSR (`CSI n q`); `None` while it
+/// hasn't, or reset it (`CSI 0 q`): the app's own shape then.
+pub fn program_cursor(screen: &vt100::Screen) -> Option<jtui::terminal::CursorShape> {
+    use jtui::terminal::{CursorShape, CursorStyle};
+    use vt100::CursorStyle as Vt;
+    let (style, blinking) = match screen.cursor_style() {
+        Vt::Default => return None,
+        Vt::BlinkBlock => (CursorStyle::Block, true),
+        Vt::SteadyBlock => (CursorStyle::Block, false),
+        Vt::BlinkUnderline => (CursorStyle::Underline, true),
+        Vt::SteadyUnderline => (CursorStyle::Underline, false),
+        Vt::BlinkVerticalBar => (CursorStyle::Line, true),
+        Vt::SteadyVerticalBar => (CursorStyle::Line, false),
+    };
+    Some(CursorShape { style, blinking })
+}
+
+/// What `draw_screen` drew: the scrollback (0 = the live screen) and, when it placed the
+/// terminal cursor, the shape the program asked for (`program_cursor`), for the app to send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawnScreen {
+    pub back: usize,
+    pub cursor_shape: Option<jtui::terminal::CursorShape>,
+}
+
 /// The terminal cursor's `(row, col)` in an area drawn from row `top` of `screen`.
 pub fn cursor_in(screen: &vt100::Screen, top: u16) -> (u16, u16) {
     let (row, col) = screen.cursor_position();
@@ -108,7 +134,7 @@ pub fn cursor_in(screen: &vt100::Screen, top: u16) -> (u16, u16) {
 /// Draws `run`'s screen in `area` (the caller fills its background): the cells from `top_row`
 /// (`draw_cells`), every cell through `theme.terminal_cell`, the
 /// mouse selection (`select`) in `editor.selection`'s background, and the terminal cursor
-/// while `focused`, running, live and not hidden. Returns the scrollback (0 = the live screen).
+/// while `focused`, running, live and not hidden, with the program's shape (`DrawnScreen`).
 /// `status()` is read before `screen()`: the spawn holds the state lock while it takes the
 /// screen's (the reverse order deadlocks on a run that is still starting).
 pub fn draw_screen(
@@ -118,7 +144,7 @@ pub fn draw_screen(
     theme: &jtui::theme::Theme,
     focused: bool,
     search: Option<&TermSearch>,
-) -> usize {
+) -> DrawnScreen {
     let running = run.status().is_running();
     let parser = run.screen();
     let top = top_row(parser.screen(), area.height);
@@ -155,6 +181,7 @@ pub fn draw_screen(
     if let Some(search) = search {
         draw_search(f, area, parser.screen(), top, search, theme, focused);
     }
+    let mut cursor_shape = None;
     if focused && search.is_none() && running && back == 0 && !parser.screen().hide_cursor() {
         let (row, col) = cursor_in(parser.screen(), top);
         if row < area.height && col < area.width {
@@ -162,9 +189,10 @@ pub fn draw_screen(
                 x: area.x + col,
                 y: area.y + row,
             });
+            cursor_shape = program_cursor(parser.screen());
         }
     }
-    back
+    DrawnScreen { back, cursor_shape }
 }
 
 /// The search bar's width at most (`" query  Aa  12 of 345 "`).
@@ -237,7 +265,7 @@ pub fn draw_search(
 /// Draws a shell tab's screen in `area` (the editor area less its scroll bar column: no tab
 /// strip or info line). The caller resizes the run to `area` each frame and draws the bar;
 /// `focused` shows the terminal cursor only on the live screen, as a task tab does. No `App`: the
-/// caller still holds the group mutably.
+/// caller still holds the group mutably. Returns `DrawnScreen::cursor_shape`.
 pub fn render_shell(
     f: &mut Frame,
     area: Rect,
@@ -245,9 +273,9 @@ pub fn render_shell(
     theme: &jtui::theme::Theme,
     focused: bool,
     search: Option<&TermSearch>,
-) {
+) -> Option<jtui::terminal::CursorShape> {
     if area.width == 0 || area.height == 0 {
-        return;
+        return None;
     }
     f.buffer_mut()
         .set_style(area, theme.get("editor").patch(theme.get("terminal.background")));
@@ -258,7 +286,8 @@ pub fn render_shell(
         theme,
         focused,
         search.filter(|s| s.run == shell.run.id),
-    );
+    )
+    .cursor_shape
 }
 
 #[cfg(test)]
@@ -393,8 +422,10 @@ mod tests {
         shell.run.screen().process(b"a\r\nb\r\nc\r\nd\r\ne");
         let draw = |height: u16| {
             let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, height)).unwrap();
-            term.draw(|f| render_shell(f, Rect::new(0, 0, 20, height), &shell, &theme, false, None))
-                .unwrap();
+            term.draw(|f| {
+                render_shell(f, Rect::new(0, 0, 20, height), &shell, &theme, false, None);
+            })
+            .unwrap();
             term.backend().buffer().clone()
         };
         let row = |from: u16, to: u16| -> Vec<Color> {
@@ -440,8 +471,10 @@ mod tests {
         let drawn = |shell: &ShellTab, focused: bool| {
             let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 5)).unwrap();
             term.set_cursor_position(known).unwrap();
-            term.draw(|f| render_shell(f, Rect::new(0, 0, 20, 5), shell, &theme, focused, None))
-                .unwrap();
+            term.draw(|f| {
+                render_shell(f, Rect::new(0, 0, 20, 5), shell, &theme, focused, None);
+            })
+            .unwrap();
             term.get_cursor_position().unwrap()
         };
         let (live, _dir) = shell("/bin/cat", 5, 100).await;
@@ -463,6 +496,66 @@ mod tests {
         let (ended, _dir2) = shell("/bin/true", 5, 0).await;
         assert!(!ended.run.status().is_running());
         assert_eq!(drawn(&ended, true), known, "not running");
+    }
+
+    /// Each DECSCUSR shape maps to its `CursorShape`; none set or `CSI 0 q` is `None`.
+    #[test]
+    fn program_cursor_maps_each_decscusr() {
+        use jtui::terminal::{CursorShape, CursorStyle};
+        let mut p = crate::select::test_parser(5, 20, 0);
+        assert_eq!(program_cursor(p.screen()), None, "never set");
+        for (n, style, blinking) in [
+            (1, CursorStyle::Block, true),
+            (2, CursorStyle::Block, false),
+            (3, CursorStyle::Underline, true),
+            (4, CursorStyle::Underline, false),
+            (5, CursorStyle::Line, true),
+            (6, CursorStyle::Line, false),
+        ] {
+            p.process(format!("\x1b[{n} q").as_bytes());
+            assert_eq!(
+                program_cursor(p.screen()),
+                Some(CursorShape { style, blinking }),
+                "CSI {n} q"
+            );
+        }
+        p.process(b"\x1b[0 q");
+        assert_eq!(program_cursor(p.screen()), None, "reset");
+    }
+
+    /// `render_shell` reports the program's shape only when it placed the cursor: focused,
+    /// running and live; not while scrolled back, unfocused or ended.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn render_shell_reports_the_programs_cursor_shape_with_the_cursor() {
+        use jtui::terminal::{CursorShape, CursorStyle};
+        let theme = full_theme();
+        let drawn = |shell: &ShellTab, focused: bool| {
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 5)).unwrap();
+            let mut shape = None;
+            term.draw(|f| shape = render_shell(f, Rect::new(0, 0, 20, 5), shell, &theme, focused, None))
+                .unwrap();
+            shape
+        };
+        let (live, _dir) = shell("/bin/cat", 5, 100).await;
+        assert_eq!(drawn(&live, true), None, "no shape asked for");
+        live.run.screen().process(b"\x1b[4 q");
+        let underline = Some(CursorShape {
+            style: CursorStyle::Underline,
+            blinking: false,
+        });
+        assert_eq!(drawn(&live, true), underline, "focused, running, live");
+        assert_eq!(drawn(&live, false), None, "not focused");
+        for i in 0..20 {
+            live.run.screen().process(format!("\r\nline {i}").as_bytes());
+        }
+        live.run.screen().screen_mut().set_scrollback(3);
+        assert_eq!(drawn(&live, true), None, "scrolled back");
+        live.run.kill();
+
+        let (ended, _dir2) = shell("/bin/true", 5, 0).await;
+        ended.run.screen().process(b"\x1b[2 q");
+        assert!(!ended.run.status().is_running());
+        assert_eq!(drawn(&ended, true), None, "ended");
     }
 
     /// A taller screen is drawn from `top_row` (`tasks::select`): row 2 of the widget is screen
@@ -587,8 +680,10 @@ mod tests {
             s.spawn(move || {
                 let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 10)).unwrap();
                 started.send(()).unwrap();
-                term.draw(|f| render_shell(f, Rect::new(0, 0, 20, 10), draw_shell, draw_theme, true, None))
-                    .unwrap();
+                term.draw(|f| {
+                    render_shell(f, Rect::new(0, 0, 20, 10), draw_shell, draw_theme, true, None);
+                })
+                .unwrap();
             });
             rx.recv_timeout(Duration::from_secs(2)).expect("the draw started");
             // `/bin/cat` prints nothing, so only the draw could hold the screen here.

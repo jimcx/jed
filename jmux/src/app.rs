@@ -24,7 +24,7 @@ use jtui::scrollbar::Scrollable;
 use jtui::split::{Divider, GroupId, SplitDir};
 use jtui::stream_backend::StreamBackend;
 use jtui::tabs::TabMetrics;
-use jtui::terminal::{Pointer, set_pointer};
+use jtui::terminal::{CursorShape, Pointer, set_cursor_shape, set_pointer};
 use jtui::theme::Theme;
 use ratatui::Terminal;
 use ratatui::layout::Rect;
@@ -197,6 +197,11 @@ pub struct App {
     /// Where the pointer last was, and the shape the client was last told to show.
     mouse_at: Option<(u16, u16)>,
     pointer: Pointer,
+    /// Render-time: the cursor shape (DECSCUSR) the program of the terminal whose cursor the
+    /// last frame showed asked for (`None`: the `cursor_style` setting's), and the one the client
+    /// was last told (`None`: its own, from `cursor_style` when it attached).
+    pub(crate) terminal_cursor: Option<CursorShape>,
+    sent_cursor: Option<CursorShape>,
     /// Counts clicks in a terminal (a double click selects a word, a triple one the line).
     clicks: ClickTracker,
     /// The search bar, over one run (shown while that tab is active).
@@ -321,6 +326,8 @@ impl App {
             drag: None,
             mouse_at: None,
             pointer: Pointer::Default,
+            terminal_cursor: None,
+            sent_cursor: None,
             clicks: ClickTracker::default(),
             search: None,
             out: Vec::new(),
@@ -1459,8 +1466,9 @@ impl App {
         };
         if self.resync {
             self.resync = false;
-            // A new client starts with the default pointer.
+            // A new client starts with the default pointer and its settings' cursor shape.
             self.pointer = Pointer::Default;
+            self.sent_cursor = None;
             let (rows, cols) = self.size;
             let backend = terminal.backend_mut();
             backend.take_output();
@@ -1476,6 +1484,15 @@ impl App {
         if pointer != self.pointer {
             self.pointer = pointer;
             let _ = set_pointer(&mut bytes, pointer);
+        }
+        // The cursor's shape: the focused program's, back to the setting's when it resets it.
+        if self.terminal_cursor != self.sent_cursor {
+            self.sent_cursor = self.terminal_cursor;
+            let shape = self.terminal_cursor.unwrap_or(CursorShape {
+                style: self.config.settings.cursor_style,
+                blinking: true,
+            });
+            let _ = set_cursor_shape(&mut bytes, shape);
         }
         if !bytes.is_empty() {
             self.send(conn, ServerMsg::Output(bytes));

@@ -5550,6 +5550,36 @@ mod cursor_style {
         assert!(contents.starts_with("ab\n"), "{contents:?}");
         assert_eq!(sent(&mut app), "", "jed's shape kept");
     }
+
+    /// A focused shell tab's program's DECSCUSR reaches the terminal; its reset (`CSI 0 q`), or
+    /// the palette taking the keys, brings back the settings' shape (a blinking line).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_shells_cursor_shape_is_passed_through_while_it_has_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = open_app(&dir, "", "");
+        app.tasks.shell = jterm::testing::fake_shell();
+        app.new_shell_in_editor();
+        assert!(
+            app.settle(|a| a.group().active_shell().is_some_and(|t| t.run.status().is_running()))
+                .await
+        );
+        let program = |app: &App, bytes: &[u8]| app.group().active_shell().unwrap().run.screen().process(bytes);
+        let mut term = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        let mut frame = |app: &mut App| {
+            term.draw(|f| crate::ui::render(f, app)).unwrap();
+            sent(app)
+        };
+        assert_eq!(frame(&mut app), "", "no shape asked for");
+        program(&app, b"\x1b[2 q");
+        assert_eq!(frame(&mut app), "\x1b[2 q", "a steady block");
+        assert_eq!(frame(&mut app), "", "once");
+        app.test_execute(Command::ShowCommands);
+        assert_eq!(frame(&mut app), "\x1b[5 q", "the palette has the cursor");
+        app.palette = None;
+        assert_eq!(frame(&mut app), "\x1b[2 q", "the shell again");
+        program(&app, b"\x1b[0 q");
+        assert_eq!(frame(&mut app), "\x1b[5 q", "reset: the settings' shape");
+    }
 }
 
 mod move_tabs {
