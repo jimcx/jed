@@ -1,7 +1,9 @@
 //! Cmd/Ctrl+click on a `path[:line[:col]]` in a shell or task tab's output: opens the file in the
 //! editor area at that line. Nothing is scanned or resolved until the click (the one cell's row
 //! is read, then a `stat` or two off the UI thread). A path that is not one file (missing,
-//! ambiguous, a folder) goes into quick open's input instead, to pick from.
+//! ambiguous, a folder) goes into quick open's input instead, to pick from. A program's OSC 8
+//! hyperlink under the click (`jterm::links`) comes first: `http(s)` opens in the browser, a
+//! `file://` on this machine in the editor.
 
 use std::path::{Path, PathBuf};
 
@@ -26,23 +28,37 @@ impl App {
         let Some((run, area)) = self.terminal_run(hit) else {
             return false;
         };
+        let cell = select::screen_cell(run.screen().screen(), area, m.column, m.row);
+        // A program's OSC 8 hyperlink first: a web one opens in the browser, a local file in the
+        // editor; any other scheme (or another machine's file) is left to the text under it.
+        let hyperlink = run.link_at(cell);
+        if let Some(url) = hyperlink.as_deref().and_then(jterm::links::web) {
+            self.open_url(url.to_string());
+            return true;
+        }
+        let host = jtui::terminal::hostname();
+        let file = hyperlink.as_deref().and_then(|u| jterm::links::local_file(u, &host));
         let (url, word) = {
             let screen = run.screen();
             let s = screen.screen();
-            let (row, col) = crate::tasks::select::screen_cell(s, area, m.column, m.row);
-            let url = select::wrapped_line(s, (row, col))
-                .and_then(|(line, at)| crate::url::url_at(&line, at).map(str::to_string));
-            (url, select::path_text(s, (row, col)))
+            let url =
+                select::wrapped_line(s, cell).and_then(|(line, at)| crate::url::url_at(&line, at).map(str::to_string));
+            (url, select::path_text(s, cell))
         };
-        if let Some(url) = url {
-            self.open_url(url);
-            return true;
-        }
-        let Some(word) = word else { return false };
-        let Some((path, pos)) = crate::paths::terminal_link(&word) else {
-            return false;
+        let (path, pos) = if let Some(file) = file {
+            (file.to_string_lossy().into_owned(), None)
+        } else {
+            if let Some(url) = url {
+                self.open_url(url);
+                return true;
+            }
+            let Some(word) = word else { return false };
+            let Some((path, pos)) = crate::paths::terminal_link(&word) else {
+                return false;
+            };
+            (path.to_string(), pos)
         };
-        let (path, goto) = (path.to_string(), pos.map(|(l, c)| Goto::Cursor(l, c)));
+        let goto = pos.map(|(l, c)| Goto::Cursor(l, c));
         let cwd = run.cwd.clone();
         // Quick open matches workspace-relative paths: an absolute one is searched by file name.
         let name = if path.starts_with(['/', '~']) {

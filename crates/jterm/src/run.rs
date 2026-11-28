@@ -155,6 +155,8 @@ pub struct TitleCallback {
     replies: Vec<u8>,
     /// The last chunk fed to the parser ended in `ESC`: an `ESC c` (RIS) may straddle chunks.
     esc_pending: bool,
+    /// The OSC 8 hyperlinks printed (`links`).
+    links: crate::links::Links,
 }
 
 /// kitty's limit on a flag stack, so a program pushing in a loop can't grow it without bound; a
@@ -343,6 +345,7 @@ impl TitleCallback {
             synchronized: false,
             replies: Vec::new(),
             esc_pending: false,
+            links: crate::links::Links::default(),
         }
     }
 
@@ -501,6 +504,8 @@ impl vt100::Callbacks for TitleCallback {
             }
             // OSC 7 `file://host/path`: the shell's directory (a `;` in it split the params).
             [b"7", rest @ ..] => self.cwd = file_url_path(&rest.join(&b';')),
+            // OSC 8: a hyperlink opens or closes (`links`).
+            [b"8", rest @ ..] => self.links.osc(screen, rest),
             // OSC 22: the mouse pointer's shape over the terminal (`PointerStacks`).
             [b"22", rest @ ..] => self.pointer.osc(screen.alternate_screen(), &rest.join(&b';')),
             // `133;D;<code>`; FinalTerm also allows `133;D` with no code, a success.
@@ -705,7 +710,7 @@ fn hex_byte(two: &[u8]) -> Option<u8> {
 }
 
 /// The path of a `file://host/path` URL, percent-decoded; `None` for anything else.
-fn file_url_path(url: &[u8]) -> Option<PathBuf> {
+pub(crate) fn file_url_path(url: &[u8]) -> Option<PathBuf> {
     let rest = url.strip_prefix(b"file://")?;
     let path = &rest[rest.iter().position(|&b| b == b'/')?..];
     let mut out = Vec::with_capacity(path.len());
@@ -1031,6 +1036,13 @@ impl Run {
     /// `screen_mut().set_scrollback(n)`. Held briefly: the reader waits on it.
     pub fn screen(&self) -> MutexGuard<'_, vt100::Parser<TitleCallback>> {
         lock(&self.shared.parser)
+    }
+
+    /// The URI of the OSC 8 hyperlink at viewport cell (`row`, `col`) (as `select::screen_cell`
+    /// gives), if one is there and still shows its text (`links`).
+    pub fn link_at(&self, cell: (u16, u16)) -> Option<String> {
+        let parser = self.screen();
+        parser.callbacks().links.at(parser.screen(), cell).map(str::to_string)
     }
 
     /// The remembered commands (a shell with the integration), oldest first.
@@ -1562,6 +1574,7 @@ fn feed(parser: &mut vt100::Parser<TitleCallback>, bytes: &[u8]) {
     if parser.callbacks().esc_pending && bytes.first() == Some(&b'c') {
         parser.process(&bytes[..1]);
         parser.callbacks_mut().reset_modes();
+        parser.callbacks_mut().links.clear();
         start = 1;
         pos = 1;
     }
@@ -1570,6 +1583,7 @@ fn feed(parser: &mut vt100::Parser<TitleCallback>, bytes: &[u8]) {
         if bytes.get(at + 1) == Some(&b'c') {
             parser.process(&bytes[start..at + 2]);
             parser.callbacks_mut().reset_modes();
+            parser.callbacks_mut().links.clear();
             start = at + 2;
             pos = start;
         } else {

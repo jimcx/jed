@@ -167,8 +167,9 @@ fn percent_encode(path: &Path) -> String {
     out
 }
 
-/// This machine's host name for OSC 7 (empty if it can't be read: `file:///path`).
-fn hostname() -> String {
+/// This machine's host name for OSC 7 (empty if it can't be read: `file:///path`); also what a
+/// local OSC 8 `file://` link names.
+pub fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: `buf` is valid for `buf.len()` bytes; the name is NUL-terminated within it, or
     // truncated, which the scan below handles.

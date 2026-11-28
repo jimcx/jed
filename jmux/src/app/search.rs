@@ -111,7 +111,8 @@ impl App {
         self.search = Some(s);
     }
 
-    /// A Ctrl / Cmd + left press over a URL in `group`'s terminal text: opens it. False for any
+    /// A Ctrl / Cmd + left press over a URL (or an OSC 8 `http(s)` hyperlink) in `group`'s
+    /// terminal text: opens it. False for any
     /// other event or cell, which then goes on as a normal press.
     pub(super) fn link_click(&mut self, group: GroupId, text: Rect, m: MouseEvent) -> bool {
         let link = KeyModifiers::CONTROL | KeyModifiers::SUPER;
@@ -121,12 +122,13 @@ impl App {
         let Some(run) = self.groups.get(group).and_then(|g| g.active_tab()).map(|s| &s.run) else {
             return false;
         };
-        let url = {
+        let at = select::screen_cell(run.screen().screen(), text, m.column, m.row);
+        // A program's OSC 8 hyperlink first (only a web one: jmux opens no files).
+        let url = run.link_at(at).filter(|u| jterm::links::web(u).is_some()).or_else(|| {
             let screen = run.screen();
             let s = screen.screen();
-            let at = select::screen_cell(s, text, m.column, m.row);
             select::wrapped_line(s, at).and_then(|(line, at)| jtui::url::url_at(&line, at).map(str::to_string))
-        };
+        });
         let Some(url) = url else { return false };
         tracing::info!(%url, "opening link");
         let open = self.config.open_url;

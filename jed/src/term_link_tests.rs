@@ -2,6 +2,8 @@
 //! that names one file opens it in the editor area at the line; anything else goes into quick
 //! open's input; a plain click and a word that is no path do nothing. An `http(s)://` URL
 //! (even one soft-wrapped over rows) opens in the browser instead, from a shell or an editor.
+//! A program's OSC 8 hyperlink under the click comes first: a web one opens in the browser, a
+//! local `file://` one in the editor, whatever text it shows.
 
 use crossterm::event::KeyModifiers;
 use crossterm::event::{MouseButton, MouseEventKind};
@@ -213,4 +215,56 @@ async fn term_link_cmd_click_on_a_url_in_the_editor_opens_it() {
         app.settle(|_| crate::url::opened("https://editor-url.example.com/guide"))
             .await
     );
+}
+
+/// Prints `before`, then `text` as an OSC 8 hyperlink to `uri`, in a fresh shell; returns the
+/// screen cell of the link's second character.
+async fn show_hyperlink(app: &mut App, before: &str, uri: &str, text: &str) -> (u16, u16) {
+    app.tasks.shell = jterm::testing::fake_shell();
+    app.new_shell_in_editor();
+    drop(draw(app, 100, 30));
+    let run = &app.group().active_shell().unwrap().run;
+    // The URI as an argument: its `%20` isn't a conversion.
+    let line = format!("printf '{before}\\e]8;id=1;%s\\e\\\\{text}\\e]8;;\\a after\\n' '{uri}'\n");
+    assert!(run.write(line.as_bytes()));
+    let shown = format!("{before}{text} after");
+    assert!(
+        app.settle(|a| screen_text(a).lines().any(|l| l.trim_end().ends_with(&shown)))
+            .await,
+        "{}",
+        screen_text(app)
+    );
+    let term = draw(app, 100, 30);
+    let (x, y) = crate::milestone9_tests::find_cells(&term, &shown).unwrap();
+    (x + before.len() as u16 + 1, y)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn term_link_opens_an_osc8_web_link() {
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    let url = "https://term-link-osc8.example.com/docs#warn";
+    let at = show_hyperlink(&mut app, "see ", url, "-Wunused").await;
+    link_click(&mut app, at);
+    assert!(app.settle(|_| crate::url::opened(url)).await);
+    assert!(app.palette.is_none() && app.active_buffer().is_none());
+}
+
+/// `ls --hyperlink`'s shape: the name shown, the `file://host/path` (percent-encoded) behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_link_opens_an_osc8_file_link_in_the_editor() {
+    let (_d, root, state) = dirs();
+    std::fs::create_dir_all(root.join("a dir")).unwrap();
+    std::fs::write(root.join("a dir/notes.txt"), "hi\n").unwrap();
+    let host = jtui::terminal::hostname();
+    let uri = format!("file://{host}{}", root.join("a%20dir/notes.txt").display());
+    let mut app = shell_app(&root, &state);
+    // The text is no path: only the hyperlink names the file.
+    let at = show_hyperlink(&mut app, "", &uri, "my notes").await;
+    link_click(&mut app, at);
+    assert!(
+        app.settle(|a| a.active_buffer().is_some_and(|b| b.path.ends_with("a dir/notes.txt")))
+            .await
+    );
+    assert!(app.palette.is_none());
 }
