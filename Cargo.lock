@@ -3468,7 +3468,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vt100"
 version = "0.18.1"
-source = "git+https://github.com/jimcx/vt100-rust.git?tag=v0.18.1%2Bjed5#e1f329f8c6c52a323902e84b6be68deafc0c12f7"
+source = "git+https://github.com/jimcx/vt100-rust.git?tag=v0.18.1%2Bjed6#f6b2be7139a56fa20165456b44dc4d5b2c46f612"
 dependencies = [
  "itoa",
  "unicode-width",

@@ -46,9 +46,10 @@ crossterm = { git = "https://github.com/jimcx/crossterm.git", tag = "0.29+fwdbac
 # `Screen::scrolled_lines` (lines ever pushed into the scrollback, for the terminal selection to
 # follow its text) and the `compress` feature (zstd-compressed old scrollback rows, `Screen::set_scrollback_compression`;
 # rows evicted while compressed skip the `on_row` callback) and `Screen::origin_mode` / `scroll_region`
-# (for the cursor position report). On a vt100 upgrade, rebase the fork's `jed` changes onto the new release and
+# (for the cursor position report), and consumes SGR 58 / 59 (underline colour; upstream read its
+# parameters as other codes: dim, a reset). On a vt100 upgrade, rebase the fork's `jed` changes onto the new release and
 # re-tag.
-vt100 = { git = "https://github.com/jimcx/vt100-rust.git", tag = "v0.18.1+jed5" }
+vt100 = { git = "https://github.com/jimcx/vt100-rust.git", tag = "v0.18.1+jed6" }
 
 # Dependencies (ropey, ratatui, tree-sitter and its C grammars, regex, …) build optimised and
 # without their debug assertions in dev and test builds: the tests spent most of their CPU in

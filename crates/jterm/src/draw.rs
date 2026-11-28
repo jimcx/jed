@@ -650,6 +650,46 @@ mod tests {
         assert_eq!(buf[(0, 4)].fg, Color::Reset);
     }
 
+    /// A program's frame with coloured underlines (jed's squiggles, which crossterm sends as
+    /// `58;2;r;g;b`) reaches the buffer as the program drew it: the underline colour's
+    /// parameters aren't read as codes of their own (`2` dim; the `0` of warning yellow
+    /// `#CCA700` a reset), which left the cells after a squiggle with the wrong colours until
+    /// the program next rewrote them.
+    #[test]
+    fn a_frame_with_coloured_underlines_round_trips() {
+        use ratatui::style::{Color, Modifier, Style};
+        let area = Rect::new(0, 0, 12, 1);
+        let mut terminal = ratatui::Terminal::new(jtui::stream_backend::StreamBackend::new(12, 1)).unwrap();
+        let text = Style::new()
+            .fg(Color::Rgb(0xD4, 0xD4, 0xD4))
+            .bg(Color::Rgb(0x1E, 0x1E, 0x1E));
+        let squiggle = text
+            .add_modifier(Modifier::UNDERLINED)
+            .underline_color(Color::Rgb(0xCC, 0xA7, 0x00));
+        let frame = terminal
+            .draw(|f| {
+                let buf = f.buffer_mut();
+                buf.set_string(0, 0, "let ", text);
+                buf.set_string(4, 0, "unused", squiggle);
+                buf.set_string(10, 0, "=1", text);
+            })
+            .unwrap()
+            .buffer
+            .clone();
+        let mut p = crate::select::test_parser(1, 12, 0);
+        p.process(&terminal.backend_mut().take_output());
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        draw_cells(&mut buf, area, p.screen(), 0);
+        for x in 0..12 {
+            let (want, got) = (&frame[(x, 0)], &buf[(x, 0)]);
+            assert_eq!(
+                (got.symbol(), got.fg, got.bg, got.modifier),
+                (want.symbol(), want.fg, want.bg, want.modifier),
+                "column {x}"
+            );
+        }
+    }
+
     /// A shell drawn while it is still starting must take the state lock before the screen's: the
     /// spawn holds the state while it takes the screen's, so the reverse order stopped both (the
     /// UI froze on a new shell's first frame). With the state held, the draw must wait for it
