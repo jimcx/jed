@@ -15151,4 +15151,64 @@ mod close_others_all {
         assert!(app.group().tabs.is_empty());
         assert_eq!(fs::read_to_string(root.join("e.txt")).unwrap(), "x\n");
     }
+
+    /// An app with `files` (each "x\n") open in one group, the first `dirty` of them unsaved.
+    fn open_files(files: &[&str], dirty: usize) -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = workspace::normalize(dir.path());
+        let (root, state) = (base.join("proj"), base.join("state"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        let trust = TrustStore::load(state.join("trust.toml"));
+        let mut app = App::new(Workspace::load(root.clone()), trust, None, true);
+        app.test_start();
+        for file in files {
+            fs::write(root.join(file), "x\n").unwrap();
+            app.test_open(Buffer::open(&root.join(file)).unwrap());
+        }
+        for i in 0..dirty {
+            app.group_mut().active = i;
+            app.type_text("1");
+        }
+        (dir, app)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unsaved_file_shown_in_another_group_closes_without_asking() {
+        let (_dir, mut app) = open_files(&["a.txt", "b.txt"], 2);
+        // b (unsaved) is also shown in a second group.
+        app.group_mut().active = 1;
+        app.test_execute(Command::SplitRight);
+        let second = app.groups.active;
+        app.test_execute(Command::FocusGroup(1));
+        assert_ne!(app.groups.active, second);
+        // Close All in the first: b closes at once, not after a's question; Cancel keeps a only.
+        app.test_execute(Command::CloseAllTabs);
+        assert_eq!(asked_about(&app).as_deref(), Some("a.txt"));
+        assert_eq!(names(&app), ["a.txt"]);
+        app.press(K::Esc, M::NONE);
+        assert!(app.prompt.is_none());
+        assert_eq!(names(&app), ["a.txt"]);
+        assert_eq!(app.buffers.dirty().len(), 2, "both kept their edits");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_single_close_drops_what_is_left_of_a_stalled_batch() {
+        let (_dir, mut app) = open_files(&["a.txt", "b.txt", "c.txt"], 3);
+        // a can't be saved: Save stops the batch with b still to ask about.
+        let a = app.group().tabs[0].buffer().unwrap();
+        app.buffers.get_mut(a).unwrap().read_only = Some("locked".into());
+        app.test_execute(Command::CloseAllTabs);
+        assert_eq!(asked_about(&app).as_deref(), Some("a.txt"));
+        app.press(K::Char('s'), M::NONE);
+        assert!(app.prompt.is_none(), "the save failed");
+        assert_eq!(names(&app), ["a.txt", "b.txt", "c.txt"]);
+        // Closing c on its own asks about c only; Don't Save closes it and asks nothing more.
+        app.group_mut().active = 2;
+        app.test_execute(Command::CloseTab);
+        assert_eq!(asked_about(&app).as_deref(), Some("c.txt"));
+        app.press(K::Char('d'), M::NONE);
+        assert!(app.prompt.is_none(), "b isn't asked about");
+        assert_eq!(names(&app), ["a.txt", "b.txt"]);
+    }
 }
