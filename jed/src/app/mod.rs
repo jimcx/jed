@@ -395,6 +395,8 @@ pub struct App {
     /// Whether the terminal window has the focus (`Event::FocusGained` / `FocusLost`; true until the
     /// terminal says otherwise, and always so on terminals that don't report focus). The title bar greys out.
     pub window_focused: bool,
+    /// The terminal last told it has the focus (`sync_terminal_focus`).
+    terminal_focus: Option<jterm::run::RunId>,
     /// The mouse pointer's shape wanted (`run` sends it when it changes).
     pub pointer: crate::terminal::Pointer,
     /// The cell the pointer was last over, so a terminal program's OSC 22 shape change (on its
@@ -670,6 +672,7 @@ impl App {
             clicks: ClickTracker::default(),
             drag: None,
             window_focused: true,
+            terminal_focus: None,
             pointer: crate::terminal::Pointer::Default,
             pointer_cell: None,
             find_options: search::Options::default(),
@@ -1399,6 +1402,7 @@ impl App {
         self.check_semantic();
         self.check_pull();
         self.check_peek();
+        self.sync_terminal_focus();
     }
 
     /// Edits go through the active tab's view; every other view on an edited buffer
@@ -1913,6 +1917,7 @@ impl App {
         self.check_semantic();
         self.check_pull();
         self.check_peek();
+        self.sync_terminal_focus();
     }
 }
 
@@ -2060,6 +2065,7 @@ impl App {
         self.check_semantic();
         self.check_pull();
         self.check_peek();
+        self.sync_terminal_focus();
     }
 
     pub fn handle_test_event(&mut self, ev: Event) {

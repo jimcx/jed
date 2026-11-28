@@ -335,6 +335,23 @@ impl App {
         }
     }
 
+    /// Tells each terminal whether it has the focus (`Run::set_focused`, for focus reporting):
+    /// the one `active_terminal` names, while the window has the focus. Runs after every event;
+    /// only a change reaches the runs.
+    pub(super) fn sync_terminal_focus(&mut self) {
+        let focused = self
+            .window_focused
+            .then(|| self.active_terminal().map(|r| r.id))
+            .flatten();
+        if focused == self.terminal_focus {
+            return;
+        }
+        self.terminal_focus = focused;
+        for run in self.shell_tabs().map(|s| &s.run).chain(self.tasks.runs()) {
+            run.set_focused(Some(run.id) == focused);
+        }
+    }
+
     /// Hides the terminal area once none of its groups holds a terminal, handing its focus to the editor.
     pub(super) fn hide_empty_terminals(&mut self) {
         if self.terminals.shell_tabs().next().is_none() {

@@ -58,6 +58,7 @@ impl App {
         let context = self.context();
         self.take_keys_back(context, command);
         self.execute(command);
+        self.sync_terminal_focus();
     }
 
     /// Presses the key that `lookup` in the current context resolves to `command`: the palette

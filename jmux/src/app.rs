@@ -217,6 +217,11 @@ pub struct App {
     /// Writers of connections told `Bye`: `shutdown` waits for them so the message is delivered.
     closing: Vec<JoinHandle<()>>,
     pub(crate) attached: Option<u64>,
+    /// The attached client's window has the focus (its `FocusGained` / `FocusLost`; true from
+    /// the attach until it says otherwise).
+    window_focused: bool,
+    /// The terminal last told it has the focus (`sync_terminal_focus`).
+    terminal_focus: Option<RunId>,
     /// The attached client asked for the touch layout (`--touch`); false while none is attached.
     pub touch: bool,
     /// The serial of the latest touch press (`Drag::Press`), which its `HOLD` timer reports back.
@@ -337,6 +342,8 @@ impl App {
             conns: HashMap::new(),
             closing: Vec::new(),
             attached: None,
+            window_focused: true,
+            terminal_focus: None,
             touch: false,
             menu: None,
             menu_actions: crate::menu::actions(),
@@ -621,6 +628,23 @@ impl App {
             AppEvent::Tick => self.tick(),
             AppEvent::Hold(serial) => self.hold(serial),
         }
+        self.sync_terminal_focus();
+    }
+
+    /// Tells each terminal whether it has the focus (`Run::set_focused`, for focus reporting):
+    /// the active group's active tab, while a client is attached, its window has the focus and
+    /// the side bar doesn't. Runs after every event; only a change reaches the runs.
+    pub(crate) fn sync_terminal_focus(&mut self) {
+        let focused = (self.attached.is_some() && self.window_focused && !self.side.focused)
+            .then(|| self.groups.active_group().active_tab().map(|t| t.run.id))
+            .flatten();
+        if focused == self.terminal_focus {
+            return;
+        }
+        self.terminal_focus = focused;
+        for tab in self.groups.tabs() {
+            tab.run.set_focused(Some(tab.run.id) == focused);
+        }
     }
 
     fn client_msg(&mut self, conn: u64, msg: ClientMsg) {
@@ -706,6 +730,7 @@ impl App {
         }
         crate::session::touch(&self.config.socket);
         self.attached = Some(conn);
+        self.window_focused = true;
         self.touch = touch;
         // A drag or pointer position belongs to the client that had them.
         self.drag = None;
@@ -836,8 +861,11 @@ impl App {
                 }
             }
             Input::Mouse(m) => self.mouse(m),
-            // The client sends `Resize` itself; focus changes mean nothing yet.
-            Input::Resize(..) | Input::FocusGained | Input::FocusLost => {}
+            // The client sends `Resize` itself.
+            Input::Resize(..) => {}
+            // `sync_terminal_focus` tells the terminals.
+            Input::FocusGained => self.window_focused = true,
+            Input::FocusLost => self.window_focused = false,
         }
     }
 
@@ -1686,5 +1714,36 @@ mod tests {
                 reason: ByeReason::Detached
             })
         ));
+    }
+
+    /// A program that turned focus reporting on (1004) is sent `CSI O` when its group loses the
+    /// focus or the client's window does, and `CSI I` when it gets it back.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn focus_reports_follow_the_group_and_the_window() {
+        use crate::jmux_touch_tests::Harness;
+        let mut h = Harness::new(24, 100, "", false).await;
+        h.settle("a prompt", |h| h.text().contains('$')).await;
+        let run = h.app.groups.active_group().active_tab().unwrap().run.id;
+        h.app.type_text("printf '\\033[?1004h'; keyecho 0\n");
+        h.settle("keyecho", |h| h.text().contains("flags=0")).await;
+        // Everything keyecho printed it read, as one hex string.
+        let echoed = |h: &Harness| {
+            let (group, i) = h.app.groups.find(run).unwrap();
+            let text = h.app.groups.get(group).unwrap().tabs[i]
+                .run
+                .screen()
+                .screen()
+                .contents();
+            text.lines()
+                .filter_map(|l| l.trim().strip_prefix("hex: "))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        h.app.run(Command::SplitRight);
+        h.app.run(Command::FocusPreviousGroup);
+        h.app.send_input(Input::FocusLost);
+        h.app.send_input(Input::FocusGained);
+        let want = "1b 5b 4f 1b 5b 49 1b 5b 4f 1b 5b 49";
+        h.settle("the focus reports", |h| echoed(h) == want).await;
     }
 }

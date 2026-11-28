@@ -140,6 +140,11 @@ pub struct TitleCallback {
     /// Alternate scroll (`CSI ? 1007 h`, on by default as in most terminals): the wheel on the
     /// alternate screen, with no mouse reporting, sends cursor keys.
     alternate_scroll: bool,
+    /// Focus reporting (`CSI ? 1004 h`): the program is sent `CSI I` / `CSI O` when its terminal
+    /// gains or loses the focus (`Run::set_focused`).
+    focus_reporting: bool,
+    /// Whether the host last said this terminal has the focus (false until it says so).
+    focused: bool,
     /// Answers to the program's queries, waiting for the reader thread to send them.
     replies: Vec<u8>,
     /// The last chunk fed to the parser ended in `ESC`: an `ESC c` (RIS) may straddle chunks.
@@ -327,6 +332,8 @@ impl TitleCallback {
             kitty: KittyStacks::default(),
             pointer: PointerStacks::default(),
             alternate_scroll: true,
+            focus_reporting: false,
+            focused: false,
             replies: Vec::new(),
             esc_pending: false,
         }
@@ -338,11 +345,12 @@ impl TitleCallback {
     }
 
     /// The modes a reset (`ESC c`) or the end of output drops: kitty keyboard flags, pointer
-    /// shapes, alternate scroll back on.
+    /// shapes, focus reporting, alternate scroll back on.
     fn reset_modes(&mut self) {
         self.kitty.clear();
         self.pointer.clear();
         self.alternate_scroll = true;
+        self.focus_reporting = false;
     }
 
     /// The answers queued since the last call (no allocation when there are none).
@@ -541,9 +549,16 @@ impl vt100::Callbacks for TitleCallback {
                 let reply = format!("\x1b[{};{}R", u32::from(row) + 1, u32::from(col) + 1);
                 self.replies.extend_from_slice(reply.as_bytes());
             }
-            // DECSET / DECRST 1007, alternate scroll (vt100 hands over each mode it doesn't know).
-            (Some(b'?'), 'h' | 'l') if params.iter().any(|p| p.first() == Some(&1007)) => {
-                self.alternate_scroll = c == 'h';
+            // DECSET / DECRST 1007, alternate scroll, and 1004, focus reporting (vt100 hands over
+            // each mode it doesn't know).
+            (Some(b'?'), 'h' | 'l') => {
+                for p in params {
+                    match p.first() {
+                        Some(1007) => self.alternate_scroll = c == 'h',
+                        Some(1004) => self.focus_reporting = c == 'h',
+                        _ => {}
+                    }
+                }
             }
             _ => {}
         }
@@ -963,6 +978,24 @@ impl Run {
             && s.mouse_protocol_mode() == vt100::MouseProtocolMode::None
             && s.scrollback() == 0)
             .then(|| s.application_cursor())
+    }
+
+    /// The host says whether this terminal has the focus (the active tab of the active group in
+    /// a focused window): on a change, a program that turned focus reporting on (1004) is sent
+    /// `CSI I` (gained) or `CSI O` (lost). Calling it again with the same state sends nothing.
+    pub fn set_focused(&self, focused: bool) {
+        let report = {
+            let mut parser = self.screen();
+            let cb = parser.callbacks_mut();
+            if cb.focused == focused {
+                return;
+            }
+            cb.focused = focused;
+            cb.focus_reporting
+        };
+        if report {
+            self.write(if focused { b"\x1b[I" } else { b"\x1b[O" });
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -2218,6 +2251,18 @@ mod tests {
         assert!(parser.callbacks().alternate_scroll);
         feed_bytes(&mut parser, b"\x1b[?1007l\x1bc");
         assert!(parser.callbacks().alternate_scroll, "a reset turns it back on");
+    }
+
+    #[test]
+    fn focus_reporting_follows_1004() {
+        let (mut parser, _) = title_parser("t");
+        assert!(!parser.callbacks().focus_reporting);
+        feed_bytes(&mut parser, b"\x1b[?2004;1004h");
+        assert!(parser.callbacks().focus_reporting);
+        feed_bytes(&mut parser, b"\x1b[?1004l");
+        assert!(!parser.callbacks().focus_reporting);
+        feed_bytes(&mut parser, b"\x1b[?1004h\x1bc");
+        assert!(!parser.callbacks().focus_reporting, "a reset turns it off");
     }
 
     #[test]

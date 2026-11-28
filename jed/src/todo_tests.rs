@@ -15242,3 +15242,48 @@ mod close_others_all {
         assert_eq!(names(&app), ["a.txt", "b.txt"]);
     }
 }
+
+/// terminal_focus_reports: a program in a shell tab that turned focus reporting on (1004) is sent
+/// `CSI O` when its tab loses the focus or the window does, and `CSI I` when it gets it back.
+mod terminal_focus_reports {
+    use crate::command::Command;
+    use crate::shell_tests::{dirs, run_in_shell, screen_text, shell_app};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn focus_reports_follow_the_tab_and_the_window() {
+        let (_d, root, state) = dirs();
+        let mut app = shell_app(&root, &state);
+        app.tasks.shell = jterm::testing::fake_shell();
+        app.new_shell_in_editor();
+        assert!(
+            app.settle(|a| screen_text(a).contains(jterm::testing::FAKE_PROMPT))
+                .await,
+            "the prompt:\n{}",
+            screen_text(&app)
+        );
+        run_in_shell(&mut app, "printf '\\033[?1004h'; keyecho 0");
+        assert!(
+            app.settle(|a| screen_text(a).contains("flags=0")).await,
+            "{}",
+            screen_text(&app)
+        );
+        // Everything keyecho printed it read (its tab need not be the active one).
+        let echoed = |app: &crate::app::App| {
+            let text = app.shell_tabs().next().unwrap().run.screen().screen().contents();
+            text.lines()
+                .filter_map(|l| l.trim().strip_prefix("hex: "))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        app.test_execute(Command::NewUntitledFile);
+        app.test_execute(Command::PrevTab);
+        app.test_focus_lost();
+        app.test_focus_gained();
+        let want = "1b 5b 4f 1b 5b 49 1b 5b 4f 1b 5b 49";
+        assert!(
+            app.settle(|a| echoed(a) == want).await,
+            "{:?} != {want:?}",
+            echoed(&app)
+        );
+    }
+}
