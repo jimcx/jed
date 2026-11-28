@@ -26,10 +26,13 @@
 //! `Run::command_output` can read its text back while the scrollback still holds it. A run whose env has the
 //! app's IPC variable also gets the terminal variable `=<RunId>` (`EnvNames`, set in `Run::start`).
 //!
+//! Synchronized output (`CSI ? 2026 h` … `l`): the reader holds an update's output back unparsed
+//! and feeds it to the screen in one go when it ends (`run/sync.rs`, timed out by the notifier).
+//!
 //! The program's kitty keyboard protocol flags (`CSI > f u` push, `CSI < n u` pop, `CSI = f ; m u` set; a
 //! stack per screen, capped, cleared by `ESC c` and when the output ends) are `Run::kitty_flags`, read
-//! by the apps for `keys::encode`. The parser answers only `CSI ? u` (`CSI ? flags u`) and DA1
-//! (`CSI ? 62 ; 22 c`): the reader thread queues the answer into the writer's channel as
+//! by the apps for `keys::encode`. The parser answers only `CSI ? u` (`CSI ? flags u`), DA1
+//! (`CSI ? 62 ; 22 c`), DSR and DECRQM for mode 2026: the reader thread queues the answer into the writer's channel as
 //! `Input::Reply` (kept in `State::queued` while the process starts, dropped once it ended).
 //!
 //! The scroll bar (`TerminalScroll`, `Run::scrollable`) is the scrollback as a `Scrollable` in
@@ -145,6 +148,9 @@ pub struct TitleCallback {
     focus_reporting: bool,
     /// Whether the host last said this terminal has the focus (false until it says so).
     focused: bool,
+    /// Synchronized output (`CSI ? 2026 h`) as the parser last saw it, for DECRQM; the reader
+    /// holds the update's output back itself (`run/sync.rs`).
+    synchronized: bool,
     /// Answers to the program's queries, waiting for the reader thread to send them.
     replies: Vec<u8>,
     /// The last chunk fed to the parser ended in `ESC`: an `ESC c` (RIS) may straddle chunks.
@@ -334,6 +340,7 @@ impl TitleCallback {
             alternate_scroll: true,
             focus_reporting: false,
             focused: false,
+            synchronized: false,
             replies: Vec::new(),
             esc_pending: false,
         }
@@ -345,12 +352,13 @@ impl TitleCallback {
     }
 
     /// The modes a reset (`ESC c`) or the end of output drops: kitty keyboard flags, pointer
-    /// shapes, focus reporting, alternate scroll back on.
+    /// shapes, focus reporting, synchronized output, alternate scroll back on.
     fn reset_modes(&mut self) {
         self.kitty.clear();
         self.pointer.clear();
         self.alternate_scroll = true;
         self.focus_reporting = false;
+        self.synchronized = false;
     }
 
     /// The answers queued since the last call (no allocation when there are none).
@@ -514,8 +522,10 @@ impl vt100::Callbacks for TitleCallback {
     /// The kitty keyboard protocol's `CSI > f u` (push), `CSI < n u` (pop), `CSI = f ; m u` (set)
     /// and `CSI ? u` (query, answered `CSI ? flags u`), DA1 (`CSI c`, `CSI 0 c`) and DSR: status
     /// (`CSI 5 n`, answered `CSI 0 n`) and the cursor position (`CSI 6 n`, answered `CSI row ; col R`,
-    /// 1-based, the row from the scroll region's top in origin mode). Nothing else is answered
-    /// (not DECXCPR `CSI ? 6 n`, DA2 `CSI > c`, XTVERSION).
+    /// 1-based, the row from the scroll region's top in origin mode), and DECRQM for synchronized
+    /// output (`CSI ? 2026 $ p`, answered `CSI ? 2026 ; 1 $ y` while it is set, `; 2` while not).
+    /// Nothing else is answered (not DECRQM for other modes, DECXCPR `CSI ? 6 n`, DA2 `CSI > c`,
+    /// XTVERSION).
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -524,10 +534,15 @@ impl vt100::Callbacks for TitleCallback {
         params: &[&[u16]],
         c: char,
     ) {
+        let param = |n: usize| params.get(n).and_then(|p| p.first().copied());
+        if (i1, i2, c) == (Some(b'?'), Some(b'$'), 'p') && param(0) == Some(2026) {
+            let state = if self.synchronized { 1 } else { 2 };
+            self.replies
+                .extend_from_slice(format!("\x1b[?2026;{state}$y").as_bytes());
+        }
         if i2.is_some() {
             return;
         }
-        let param = |n: usize| params.get(n).and_then(|p| p.first().copied());
         let alternate = screen.alternate_screen();
         match (i1, c) {
             (Some(b'>'), 'u') => self.kitty.push(alternate, kitty_bits(param(0))),
@@ -549,13 +564,14 @@ impl vt100::Callbacks for TitleCallback {
                 let reply = format!("\x1b[{};{}R", u32::from(row) + 1, u32::from(col) + 1);
                 self.replies.extend_from_slice(reply.as_bytes());
             }
-            // DECSET / DECRST 1007, alternate scroll, and 1004, focus reporting (vt100 hands over
-            // each mode it doesn't know).
+            // DECSET / DECRST 1007, alternate scroll, 1004, focus reporting, and 2026, synchronized
+            // output (vt100 hands over each mode it doesn't know).
             (Some(b'?'), 'h' | 'l') => {
                 for p in params {
                     match p.first() {
                         Some(1007) => self.alternate_scroll = c == 'h',
                         Some(1004) => self.focus_reporting = c == 'h',
+                        Some(2026) => self.synchronized = c == 'h',
                         _ => {}
                     }
                 }
@@ -849,6 +865,8 @@ struct Shared {
     force_killed: AtomicBool,
     /// Wakes the notifier task (output, or the reader ending).
     notify: tokio::sync::Notify,
+    /// Output a synchronized update holds back (`run/sync.rs`). Locked before the parser.
+    hold: Mutex<sync::Hold>,
 }
 
 /// What the writer thread is sent.
@@ -935,6 +953,7 @@ impl Run {
             reader_busy: AtomicBool::new(false),
             force_killed: AtomicBool::new(false),
             notify: tokio::sync::Notify::new(),
+            hold: Mutex::new(sync::Hold::default()),
         });
         let run = Run {
             id,
@@ -1573,7 +1592,15 @@ fn deliver_reply(state: &mut State, reply: Vec<u8>) {
     }
 }
 
-/// Reader thread: PTY output into the screen until the end of output.
+/// Parses `bytes` of output (`process_chunk`) and sends the program the answers its queries got.
+fn parse_output(shared: &Shared, bytes: &[u8]) {
+    let reply = process_chunk(shared, bytes);
+    if !reply.is_empty() {
+        deliver_reply(&mut lock(&shared.state), reply);
+    }
+}
+
+/// Reader thread: PTY output into the screen (through `Shared::hold`) until the end of output.
 fn read_output(shared: Arc<Shared>, mut reader: Box<dyn Read + Send>) {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -1581,12 +1608,14 @@ fn read_output(shared: Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             Ok(0) => break,
             Ok(n) => {
                 shared.reader_busy.store(true, Ordering::Release);
-                let reply = process_chunk(&shared, &buf[..n]);
-                if !reply.is_empty() {
-                    deliver_reply(&mut lock(&shared.state), reply);
-                }
+                let mut parsed = false;
+                lock(&shared.hold).push(&buf[..n], Instant::now(), &mut |part| {
+                    parse_output(&shared, part);
+                    parsed = true;
+                });
                 shared.reader_busy.store(false, Ordering::Release);
-                if !shared.pending.swap(true, Ordering::AcqRel) {
+                // Woken for held output too: the notifier times the update out.
+                if !parsed || !shared.pending.swap(true, Ordering::AcqRel) {
                     shared.notify.notify_one();
                 }
             }
@@ -1594,6 +1623,14 @@ fn read_output(shared: Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             // EIO: every slave fd closed (Linux).
             Err(_) => break,
         }
+    }
+    let mut parsed = false;
+    lock(&shared.hold).release(&mut |part| {
+        parse_output(&shared, part);
+        parsed = true;
+    });
+    if parsed {
+        shared.pending.store(true, Ordering::Release);
     }
     lock(&shared.parser).callbacks_mut().reset_modes();
     shared.reader_done.store(true, Ordering::Release);
@@ -1722,10 +1759,25 @@ fn wait_without_reaping(pid: i32) {
     }
 }
 
-/// Notifier task: output → at most one `Event::Output` per `FRAME`; ends with the reader.
+/// Notifier task: output → at most one `Event::Output` per `FRAME`; ends with the reader. While
+/// a synchronized update holds output back it also wakes at the update's deadline and lets the
+/// output through (`sync::Hold::expire`; a parse here, on a runtime worker, of at most `sync::MAX`).
 async fn notifier(shared: Arc<Shared>, sink: Sink) {
     loop {
-        shared.notify.notified().await;
+        let deadline = lock(&shared.hold).deadline();
+        if let Some(at) = deadline {
+            tokio::select! {
+                () = shared.notify.notified() => {}
+                () = tokio::time::sleep_until(at.into()) => {
+                    lock(&shared.hold).expire(Instant::now(), &mut |part| {
+                        parse_output(&shared, part);
+                        shared.pending.store(true, Ordering::Release);
+                    });
+                }
+            }
+        } else {
+            shared.notify.notified().await;
+        }
         if shared.pending.swap(false, Ordering::AcqRel) {
             sink(Event::Output(shared.id));
         }
@@ -1738,6 +1790,7 @@ async fn notifier(shared: Arc<Shared>, sink: Sink) {
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod posix_spawn;
+mod sync;
 
 #[cfg(test)]
 mod real_tests;
@@ -2263,6 +2316,27 @@ mod tests {
         assert!(!parser.callbacks().focus_reporting);
         feed_bytes(&mut parser, b"\x1b[?1004h\x1bc");
         assert!(!parser.callbacks().focus_reporting, "a reset turns it off");
+    }
+
+    #[test]
+    fn decrqm_reports_synchronized_output() {
+        let (mut parser, _) = title_parser("t");
+        let query = |parser: &mut vt100::Parser<TitleCallback>| {
+            feed_bytes(parser, b"\x1b[?2026$p");
+            String::from_utf8(parser.callbacks_mut().take_replies()).unwrap()
+        };
+        assert_eq!(query(&mut parser), "\x1b[?2026;2$y", "supported, reset");
+        feed_bytes(&mut parser, b"\x1b[?2026h");
+        assert_eq!(query(&mut parser), "\x1b[?2026;1$y");
+        feed_bytes(&mut parser, b"\x1b[?2026l");
+        assert_eq!(query(&mut parser), "\x1b[?2026;2$y");
+        feed_bytes(&mut parser, b"\x1b[?2026h\x1bc");
+        assert_eq!(query(&mut parser), "\x1b[?2026;2$y", "a reset turns it off");
+        feed_bytes(&mut parser, b"\x1b[?1004$p");
+        assert!(
+            parser.callbacks_mut().take_replies().is_empty(),
+            "other modes aren't answered"
+        );
     }
 
     #[test]

@@ -173,6 +173,30 @@ async fn output_and_exit_code() {
     assert_eq!(events.lock().unwrap().first(), Some(&Event::Started(id)));
 }
 
+/// A synchronized update holds its output back from the screen; one the program never ends
+/// (it sleeps on, its output still open) goes through after `sync::TIMEOUT`, sent as output.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_synchronized_update_that_never_ends_times_out() {
+    let (mut t, events) = tasks();
+    let dir = tempfile::tempdir().unwrap();
+    let id = t.run(
+        &template("printf 'a\\033[?2026hb'; sleep 30"),
+        dir.path(),
+        super::SCROLLBACK,
+    );
+    let run = t.get(id).unwrap();
+    let contents = || run.screen().screen().contents();
+    wait_until("the output before the update", || contents().contains('a')).await;
+    assert_eq!(contents(), "a", "the update's output is held");
+    events.lock().unwrap().clear();
+    wait_until("the timeout", || contents() == "ab").await;
+    wait_until("its output event", || {
+        events.lock().unwrap().contains(&Event::Output(id))
+    })
+    .await;
+    assert!(run.status().is_running());
+}
+
 /// Input written before the process exists (status `Starting`) is queued and reaches it, in
 /// order, ahead of later input; a run that fails to start takes none.
 #[tokio::test(flavor = "multi_thread")]
