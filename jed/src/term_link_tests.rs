@@ -250,6 +250,26 @@ async fn term_link_opens_an_osc8_web_link() {
     assert!(app.palette.is_none() && app.active_buffer().is_none());
 }
 
+/// A hyperlink jed doesn't follow (another machine's file, an `ftp://` one) leaves the click to
+/// the text under it: its path goes to quick open, and no URL opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_link_other_osc8_links_fall_back_to_the_text() {
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    let uri = "file://elsewhere.example.com/srv/foo.rs";
+    let at = show_hyperlink(&mut app, "at ", uri, "foo.rs:3").await;
+    link_click(&mut app, at);
+    assert!(app.settle(|a| a.palette.is_some()).await);
+    assert_eq!(app.palette.as_ref().unwrap().query(), "foo.rs:3:1");
+    app.palette = None;
+    let uri = "ftp://term-link-osc8-ftp.example.com/bar.rs";
+    let at = show_hyperlink(&mut app, "at ", uri, "bar.rs:4").await;
+    link_click(&mut app, at);
+    assert!(app.settle(|a| a.palette.is_some()).await);
+    assert_eq!(app.palette.as_ref().unwrap().query(), "bar.rs:4:1");
+    assert!(!crate::url::opened(uri) && !crate::url::opened("file://elsewhere.example.com/srv/foo.rs"));
+}
+
 /// `ls --hyperlink`'s shape: the name shown, the `file://host/path` (percent-encoded) behind it.
 #[tokio::test(flavor = "multi_thread")]
 async fn term_link_opens_an_osc8_file_link_in_the_editor() {

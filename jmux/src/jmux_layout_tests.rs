@@ -1904,6 +1904,44 @@ async fn jmux_layout_e_a_ctrl_click_on_a_url_opens_exactly_it_and_a_plain_click_
     assert!(h.app.drag.is_none());
 }
 
+/// A program's OSC 8 hyperlinks: a web one opens whatever text it shows; a `file://` one is no
+/// link to jmux (it opens no files), so the press goes on as a normal one.
+#[tokio::test(flavor = "multi_thread")]
+async fn jmux_layout_e_a_ctrl_click_on_an_osc8_web_link_opens_it_and_a_file_link_does_not() {
+    let mut h = Harness::new(12, 60).await;
+    h.settle_text("fakesh ○").await;
+    let url = "https://example.com/e-osc8";
+    h.app.type_text(&format!(
+        "printf 'see \\e]8;;%s\\e\\\\DOCS\\e]8;;\\e\\\\ and \\e]8;;file:///tmp/e-osc8\\aFILE\\e]8;;\\a\\n' '{url}'\n"
+    ));
+    h.settle("the output", |h| {
+        h.text().lines().any(|l| l.starts_with("see DOCS and FILE"))
+    })
+    .await;
+    h.frame().await;
+    let row = (0..h.rows).find(|r| h.row(*r).starts_with("see DOCS")).unwrap();
+    let docs = h.row(row).find("DOCS").unwrap() as u16 + 1;
+    let file = h.row(row).find("FILE").unwrap() as u16 + 1;
+    h.app.drag = None;
+    h.mouse_with(
+        MouseEventKind::Down(MouseButton::Left),
+        file,
+        row,
+        KeyModifiers::CONTROL,
+    );
+    assert!(h.app.drag.is_some(), "a Ctrl+click on a file link is a normal press");
+    h.mouse_with(MouseEventKind::Up(MouseButton::Left), file, row, KeyModifiers::CONTROL);
+    h.mouse_with(
+        MouseEventKind::Down(MouseButton::Left),
+        docs,
+        row,
+        KeyModifiers::CONTROL,
+    );
+    h.settle("the link opened", |_| opened(url) == 1).await;
+    assert!(h.app.drag.is_none());
+    assert_eq!(opened("file:///tmp/e-osc8"), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn jmux_layout_e_a_url_wrapped_over_two_rows_opens_whole() {
     let mut h = Harness::new(12, 60).await;
