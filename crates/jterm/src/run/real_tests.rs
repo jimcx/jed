@@ -197,6 +197,20 @@ async fn a_synchronized_update_that_never_ends_times_out() {
     assert!(run.status().is_running());
 }
 
+/// A program that exits mid-update, while a background process it started holds the PTY open
+/// (so the output never ends), still has the update's output on the screen once it has exited.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_synchronized_update_left_open_at_exit_is_on_the_screen() {
+    let (mut t, _events) = tasks();
+    let dir = tempfile::tempdir().unwrap();
+    let id = t.run(&template(
+            "(trap '' HUP; touch ready; exec sleep 30) & while [ ! -e ready ]; do sleep 0.01; done; printf '\\033[?2026hx'",
+        ), dir.path(), super::SCROLLBACK);
+    let run = t.get(id).unwrap();
+    wait_until("exit", || !run.status().is_running()).await;
+    assert_eq!(run.screen().screen().contents(), "x");
+}
+
 /// Input written before the process exists (status `Starting`) is queued and reaches it, in
 /// order, ahead of later input; a run that fails to start takes none.
 #[tokio::test(flavor = "multi_thread")]

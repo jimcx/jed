@@ -1600,6 +1600,19 @@ fn parse_output(shared: &Shared, bytes: &[u8]) {
     }
 }
 
+/// Lets an open synchronized update's held output through to the screen (the output ended, or
+/// the process did): `Exited` means the screen holds all the output.
+fn release_hold(shared: &Shared) {
+    let mut parsed = false;
+    lock(&shared.hold).release(&mut |part| {
+        parse_output(shared, part);
+        parsed = true;
+    });
+    if parsed && !shared.pending.swap(true, Ordering::AcqRel) {
+        shared.notify.notify_one();
+    }
+}
+
 /// Reader thread: PTY output into the screen (through `Shared::hold`) until the end of output.
 fn read_output(shared: Arc<Shared>, mut reader: Box<dyn Read + Send>) {
     let mut buf = vec![0u8; 64 * 1024];
@@ -1624,14 +1637,7 @@ fn read_output(shared: Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             Err(_) => break,
         }
     }
-    let mut parsed = false;
-    lock(&shared.hold).release(&mut |part| {
-        parse_output(&shared, part);
-        parsed = true;
-    });
-    if parsed {
-        shared.pending.store(true, Ordering::Release);
-    }
+    release_hold(&shared);
     lock(&shared.parser).callbacks_mut().reset_modes();
     shared.reader_done.store(true, Ordering::Release);
     shared.notify.notify_one();
@@ -1708,6 +1714,8 @@ fn wait_exit(shared: Arc<Shared>, reap: Reap, pid: i32, sink: Sink) {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    // A background process can hold the PTY open past an update the program never ended.
+    release_hold(&shared);
     {
         let mut state = lock(&shared.state);
         let status = reap();
