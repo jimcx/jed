@@ -533,6 +533,8 @@ impl vt100::Callbacks for TitleCallback {
             (None, 'n') if param(0) == Some(5) => self.replies.extend_from_slice(b"\x1b[0n"),
             (None, 'n') if param(0) == Some(6) => {
                 let (mut row, col) = screen.cursor_position();
+                // A pending wrap leaves the cursor one past the last column; xterm reports the last.
+                let col = col.min(screen.size().1.get() - 1);
                 if screen.origin_mode() {
                     row = row.saturating_sub(screen.scroll_region().0);
                 }
@@ -2301,6 +2303,11 @@ mod tests {
         assert_eq!(parser.callbacks_mut().take_replies(), b"\x1b[2;4R\x1b[6;1R");
         feed_bytes(&mut parser, b"\x1b[?6l\x1b[2;4H\x1b[6n\x1b[r");
         assert_eq!(parser.callbacks_mut().take_replies(), b"\x1b[2;4R");
+        // After a line filled exactly (the wrap pending), the column is the last one.
+        feed_bytes(&mut parser, b"\x1b[3;1H");
+        feed_bytes(&mut parser, &[b'x'; 80]);
+        feed_bytes(&mut parser, b"\x1b[6n");
+        assert_eq!(parser.callbacks_mut().take_replies(), b"\x1b[3;80R");
         // Nothing else is answered: DA2, DECXCPR, other DSRs, a DA1 with a parameter, other `u`
         // forms.
         feed_bytes(&mut parser, b"\x1b[>c\x1b[?6n\x1b[n\x1b[15n\x1b[1c\x1b[>0q\x1b[u\x1b[s");
