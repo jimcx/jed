@@ -1019,6 +1019,8 @@ async fn tools_every_command_on_a_log_tab_leaves_it_alone() {
             c,
             Command::Quit
                 | Command::CloseTab
+                | Command::CloseOtherTabs
+                | Command::CloseAllTabs
                 | Command::NextTab
                 | Command::PrevTab
                 // They move the tab itself (`todo_tests::move_tabs`).

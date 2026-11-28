@@ -194,8 +194,12 @@ impl App {
                     if let Some(i) = self.groups.get(group).and_then(|g| g.find(buffer)) {
                         self.discard_tab(group, i);
                     }
+                    self.close_next_queued();
                 }
-                _ if esc || ch == Some('c') => self.close_prompt(),
+                _ if esc || ch == Some('c') => {
+                    self.close_queue.clear();
+                    self.close_prompt();
+                }
                 _ => self.prompt = Some(Prompt::SaveBeforeClose { group, buffer }),
             },
             Prompt::SaveAllBeforeQuit { buffers } => match ch {

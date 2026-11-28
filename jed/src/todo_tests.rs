@@ -10392,11 +10392,14 @@ mod file_info_tab_menu {
         right_click_tab_w(app, i, 100)
     }
 
-    /// Left-clicks menu row `i` (the separator counts).
+    /// The tab menu's rows above its file items: Close, Close Others, Close All, a separator.
+    const CLOSE_ROWS: u16 = 4;
+
+    /// Left-clicks the tab menu's file item row `i` (the separator counts), below the close rows.
     fn click_row(app: &mut App, i: u16) {
         draw(app);
         let r = app.hits.context_menu.expect("menu open").rect;
-        app.mouse(MouseEventKind::Down(MouseButton::Left), r.x + 1, r.y + i);
+        app.mouse(MouseEventKind::Down(MouseButton::Left), r.x + 1, r.y + CLOSE_ROWS + i);
     }
 
     fn row_text(term: &Terminal<TestBackend>, y: u16) -> String {
@@ -10458,10 +10461,11 @@ mod file_info_tab_menu {
     async fn file_info_tab_menu_reveal_runs_the_command_and_closes_the_menu() {
         let (_d, _root, _o, mut app) = setup();
         right_click_tab(&mut app, 0);
-        // Third item by keys; the real file manager is skipped in tests (`JED_TEST_REVEAL`), and
-        // its failure message is `side.rs`'s `RevealFailed` test.
-        app.press(K::Down, M::NONE);
-        app.press(K::Down, M::NONE);
+        // Sixth item (third file item) by keys; the real file manager is skipped in tests
+        // (`JED_TEST_REVEAL`), and its failure message is `side.rs`'s `RevealFailed` test.
+        for _ in 0..5 {
+            app.press(K::Down, M::NONE);
+        }
         assert_eq!(
             app.context_menu.as_ref().unwrap().selected_command(),
             Some(crate::command::Command::RevealInFinder)
@@ -10594,7 +10598,7 @@ mod file_info_tab_menu {
         let i = app.group().active;
         right_click_tab(&mut app, i);
         let menu = app.context_menu.as_ref().expect("menu");
-        assert!(menu.items.iter().all(|it| match it {
+        assert!(menu.items.iter().skip(CLOSE_ROWS as usize).all(|it| match it {
             crate::context_menu::MenuItem::Item { enabled, .. } => !enabled,
             crate::context_menu::MenuItem::Separator => true,
         }));
@@ -10845,12 +10849,13 @@ mod file_info_editor_menu {
         assert!(!under(&mut app).contains("outside.txt"));
         // Right-click a tab: the menu; the two copies reach the clipboard.
         let (x, y) = tab(0);
+        // (Its path items come after Close, Close Others, Close All and a separator.)
         app.mouse(MouseEventKind::Down(MouseButton::Right), x, y);
         assert!(app.context_menu.is_some());
-        click_row(&mut app, 0);
+        click_row(&mut app, 4);
         assert_eq!(app.clipboard.read().unwrap(), "src/a.rs");
         app.mouse(MouseEventKind::Down(MouseButton::Right), x, y);
-        click_row(&mut app, 1);
+        click_row(&mut app, 5);
         assert_eq!(app.clipboard.read().unwrap(), root.join("src/a.rs").to_string_lossy());
         // Right-click in the editor: the same menu, selection kept; Escape / a click outside dismiss.
         select_range(&mut app, 1, 8);
@@ -15069,5 +15074,81 @@ mod explorer_rename_menu {
         assert_eq!(fs::read_to_string(&to).unwrap(), "a\n");
         assert!(!a.exists());
         assert!(app.message.is_none(), "{:?}", app.message.as_ref().map(|m| &m.text));
+    }
+}
+mod close_others_all {
+    //! The editor tab menu's Close Others / Close All: tabs that need no prompt close at once,
+    //! the unsaved ones are asked about one by one, left to right, and Cancel stops there.
+    use std::fs;
+
+    use crossterm::event::{KeyCode as K, KeyModifiers as M};
+
+    use crate::app::{App, Prompt};
+    use crate::buffer::Buffer;
+    use crate::command::Command;
+    use crate::workspace::trust::TrustStore;
+    use crate::workspace::{self, Workspace};
+
+    fn name(app: &App, id: crate::buffer::BufferId) -> Option<String> {
+        Some(app.buffers.get(id)?.path.file_name()?.to_string_lossy().into_owned())
+    }
+
+    fn names(app: &App) -> Vec<String> {
+        app.group().tabs.iter().filter_map(|t| name(app, t.buffer()?)).collect()
+    }
+
+    fn asked_about(app: &App) -> Option<String> {
+        match app.prompt {
+            Some(Prompt::SaveBeforeClose { buffer, .. }) => name(app, buffer),
+            _ => None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn close_others_and_close_all_ask_about_unsaved_tabs_in_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = workspace::normalize(dir.path());
+        let (root, state) = (base.join("proj"), base.join("state"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        let trust = TrustStore::load(state.join("trust.toml"));
+        let mut app = App::new(Workspace::load(root.clone()), trust, None, true);
+        app.test_start();
+        for file in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] {
+            fs::write(root.join(file), "x\n").unwrap();
+            app.test_open(Buffer::open(&root.join(file)).unwrap());
+        }
+        // a, c and e unsaved; b active.
+        for i in [0, 2, 4] {
+            app.group_mut().active = i;
+            app.type_text("1");
+        }
+        app.group_mut().active = 1;
+
+        // Close Others: d closes at once, then a is asked about; Don't Save moves on to c.
+        app.test_execute(Command::CloseOtherTabs);
+        assert_eq!(asked_about(&app).as_deref(), Some("a.txt"));
+        assert_eq!(names(&app), ["a.txt", "b.txt", "c.txt", "e.txt"]);
+        app.press(K::Char('d'), M::NONE);
+        assert_eq!(asked_about(&app).as_deref(), Some("c.txt"));
+        // Cancel stops the batch: c and e stay, nothing more is asked.
+        app.press(K::Esc, M::NONE);
+        assert!(app.prompt.is_none());
+        assert_eq!(names(&app), ["b.txt", "c.txt", "e.txt"]);
+
+        // Close All: b closes, c is asked about; Save writes it, then e is asked about.
+        app.test_execute(Command::CloseAllTabs);
+        assert_eq!(asked_about(&app).as_deref(), Some("c.txt"));
+        assert_eq!(names(&app), ["c.txt", "e.txt"]);
+        app.press(K::Char('s'), M::NONE);
+        assert!(
+            app.settle(|app| asked_about(app).as_deref() == Some("e.txt")).await,
+            "asked about e"
+        );
+        assert_eq!(fs::read_to_string(root.join("c.txt")).unwrap(), "1x\n");
+        app.press(K::Char('d'), M::NONE);
+        assert!(app.prompt.is_none());
+        assert!(app.group().tabs.is_empty());
+        assert_eq!(fs::read_to_string(root.join("e.txt")).unwrap(), "x\n");
     }
 }

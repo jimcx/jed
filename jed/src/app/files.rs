@@ -455,7 +455,50 @@ impl App {
     }
 
     /// Closes a tab; asks first if it's the last tab (in any group) showing an unsaved buffer.
+    /// A single close drops what is left of a Close Others / Close All.
     pub(super) fn close_tab(&mut self, group: GroupId, index: usize) {
+        self.close_queue.clear();
+        self.close_tab_asking(group, index);
+    }
+
+    /// Close Others (`keep`: the tab to leave) / Close All in `group`: closes every tab that
+    /// closes without asking, then asks about the unsaved ones in turn, left to right
+    /// (`close_next_queued`); Cancel stops there.
+    pub(super) fn close_tabs(&mut self, group: GroupId, keep: Option<usize>) {
+        self.close_queue.clear();
+        let Some(n) = self.any_group(group).map(|g| g.tabs.len()) else {
+            return;
+        };
+        let mut asking = Vec::new();
+        // Right to left, so the indices still to visit stay put (and a buffer shown twice here
+        // closes its right tab and asks about its left one).
+        for i in (0..n).rev().filter(|&i| Some(i) != keep) {
+            let Some(tab) = self.any_group(group).and_then(|g| g.tabs.get(i)) else {
+                continue;
+            };
+            match tab.buffer() {
+                Some(id) if self.groups.tabs_showing(id) == 1 && self.buffers.get(id).is_some_and(Buffer::is_dirty) => {
+                    asking.push((group, id))
+                }
+                _ => self.discard_tab(group, i),
+            }
+        }
+        self.close_queue.extend(asking.into_iter().rev());
+        self.close_next_queued();
+    }
+
+    /// The next of Close Others / Close All's unsaved tabs: closes it, or asks about it.
+    pub(super) fn close_next_queued(&mut self) {
+        while self.prompt.is_none()
+            && let Some((group, id)) = self.close_queue.pop_front()
+        {
+            if let Some(i) = self.any_group(group).and_then(|g| g.find(id)) {
+                self.close_tab_asking(group, i);
+            }
+        }
+    }
+
+    fn close_tab_asking(&mut self, group: GroupId, index: usize) {
         let Some(tab) = self.any_group(group).and_then(|g| g.tabs.get(index)) else {
             // Closing in an empty group closes the group.
             if self.any_group(group).is_some_and(|g| g.tabs.is_empty()) {
@@ -796,8 +839,9 @@ impl App {
             Some(AfterSave::Close(group, closing)) if closing == id => {
                 self.after_save = None;
                 if let Some(i) = self.groups.get(group).and_then(|g| g.find(id)) {
-                    self.close_tab(group, i);
+                    self.close_tab_asking(group, i);
                 }
+                self.close_next_queued();
             }
             Some(AfterSave::Quit)
                 if !self.buffers.any_saving() && self.save_as_queue.is_empty() && !self.save_as_pending() =>

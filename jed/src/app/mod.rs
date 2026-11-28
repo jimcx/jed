@@ -362,6 +362,8 @@ pub struct App {
     pub mru: mru::Mru,
     pub message: Option<Message>,
     after_save: Option<AfterSave>,
+    /// Close Others / Close All's unsaved tabs still to ask about, in order (`close_tabs`).
+    close_queue: std::collections::VecDeque<(GroupId, BufferId)>,
     /// Untitled buffers still waiting for their Save As prompt (Save All, Save in the quit prompt).
     save_as_queue: std::collections::VecDeque<BufferId>,
     /// A trust decision is needed but another prompt is open.
@@ -645,6 +647,7 @@ impl App {
             mru: Default::default(),
             message: None,
             after_save: None,
+            close_queue: Default::default(),
             save_as_queue: Default::default(),
             trust_pending: false,
             should_quit: false,
@@ -1490,6 +1493,11 @@ impl App {
                 let (g, i) = (self.tab_groups().active, self.tab_groups().active_group().active);
                 self.close_tab(g, i)
             }
+            Command::CloseOtherTabs => {
+                let (g, i) = (self.tab_groups().active, self.tab_groups().active_group().active);
+                self.close_tabs(g, Some(i))
+            }
+            Command::CloseAllTabs => self.close_tabs(self.tab_groups().active, None),
             Command::ReopenClosedTab => self.reopen_closed_tab(),
             Command::NextTab => self.cycle_tab(1),
             Command::PrevTab => self.cycle_tab(-1),

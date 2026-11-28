@@ -285,6 +285,8 @@ async fn markdown_preview_cannot_be_edited() {
             c,
             Command::Quit
                 | Command::CloseTab
+                | Command::CloseOtherTabs
+                | Command::CloseAllTabs
                 | Command::NextTab
                 | Command::PrevTab
                 | Command::MoveTabToNextGroup

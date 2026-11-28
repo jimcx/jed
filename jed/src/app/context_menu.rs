@@ -197,14 +197,23 @@ pub fn menu_for(target: MenuTarget) -> Vec<MenuItem> {
         let item = MenuItem::new(label, command);
         if has_file { item } else { item.disabled() }
     };
-    // Both targets list the same items for now.
-    vec![
+    let tab_items = match target {
+        MenuTarget::Tab { .. } => vec![
+            MenuItem::new("Close", Command::CloseTab),
+            MenuItem::new("Close Others", Command::CloseOtherTabs),
+            MenuItem::new("Close All", Command::CloseAllTabs),
+            MenuItem::Separator,
+        ],
+        _ => Vec::new(),
+    };
+    let file_items = [
         file_item("Copy Relative Path", Command::CopyRelativePath),
         file_item("Copy Path", Command::CopyPath),
         file_item(reveal, Command::RevealInFinder),
         MenuItem::Separator,
         file_item("File History: Compare", Command::CompareFileHistory),
-    ]
+    ];
+    tab_items.into_iter().chain(file_items).collect()
 }
 
 impl App {
@@ -387,17 +396,21 @@ mod tests {
     }
 
     #[test]
-    fn editor_menu_lists_the_same_items_as_the_tab_menu() {
+    fn tab_menu_is_the_close_items_then_the_editor_menu() {
+        let tab = menu_for(MenuTarget::Tab { has_file: true });
+        let close: Vec<_> = tab.iter().take(3).filter_map(MenuItem::runnable).collect();
         assert_eq!(
-            menu_for(MenuTarget::Editor { has_file: true }),
-            menu_for(MenuTarget::Tab { has_file: true })
+            close,
+            [Command::CloseTab, Command::CloseOtherTabs, Command::CloseAllTabs]
         );
+        assert_eq!(tab[3], MenuItem::Separator);
+        assert_eq!(tab[4..], menu_for(MenuTarget::Editor { has_file: true }));
     }
 
     #[test]
-    fn tab_menu_items_follow_has_file() {
+    fn file_items_follow_has_file() {
         let enabled = |has_file| -> Vec<(String, bool)> {
-            menu_for(MenuTarget::Tab { has_file })
+            menu_for(MenuTarget::Editor { has_file })
                 .iter()
                 .filter_map(|i| match i {
                     MenuItem::Item { label, enabled, .. } => Some((label.clone(), *enabled)),

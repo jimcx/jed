@@ -77,7 +77,7 @@ Things to know before editing (short form; in full at the end of docs/dev/app.md
 - `Focus` is `Editor`, `SidePanel`, `Find`, `Panel` or `Terminal`; `context()` maps it (with the active tab's kind, the shown side view and open lists) to the keymap `Context`. The palette doesn't change `Focus`: `Context::Palette` whenever it is open.
 - The palette is not a `Prompt`; a prompt opened on top of it gets keys first, and `execute` closes it before any other command. A prompt swallows all keys and mouse events; `close_prompt()` re-opens a pending trust prompt, else a pending backup offer.
 - Leaving a tab / group (`activate_tab`, `cycle_tab`, `focus_group`, `split`, editor click) calls `buf.seal_undo()` first.
-- Closing: the save prompt appears only for the last tab (in any group) showing a dirty buffer; a diff tab closes without asking. `AfterSave::{Quit, Close}` continues once saves finish.
+- Closing: the save prompt appears only for the last tab (in any group) showing a dirty buffer; a diff tab closes without asking. `AfterSave::{Quit, Close}` continues once saves finish; Close Others / Close All ask about unsaved tabs one at a time (`close_queue`).
 - `sync_views` runs after every input event (other views `map_through`), then `track_selections` (Cmd+U history; ends the Cmd+D session on a selection change not made by a match command, or when focus leaves the editor).
 - **Timers:** `run`'s `select!` and `settle` both use `next_timer()` / `on_timer`, so a new deadline is one `(Option<Instant>, Timer)` line in the array in `next_timer`, not a new `select!` branch.
 - Messages: `notify(Level, text)` sets the status-bar message and logs it; any key press clears it.

@@ -132,6 +132,12 @@ pub enum Command {
     RevealInFinder,
     Quit,
     CloseTab,
+    /// "View: Close Other Editors in Group": every tab of the active group but the active one
+    /// (the tab context menu's Close Others); unsaved files are asked about one by one.
+    CloseOtherTabs,
+    /// "View: Close All Editors in Group": every tab of the active group (the tab context menu's
+    /// Close All); unsaved files are asked about one by one.
+    CloseAllTabs,
     ReopenClosedTab,
     NextTab,
     PrevTab,
@@ -1217,6 +1223,8 @@ impl Command {
             Command::RevealInFinder,
             Command::Quit,
             Command::CloseTab,
+            Command::CloseOtherTabs,
+            Command::CloseAllTabs,
             Command::ReopenClosedTab,
             Command::NextTab,
             Command::PrevTab,
@@ -1460,6 +1468,8 @@ impl Command {
             Command::RevealInFinder => "file.revealInFinder".into(),
             Command::Quit => "app.quit".into(),
             Command::CloseTab => "tab.close".into(),
+            Command::CloseOtherTabs => "tab.closeOthers".into(),
+            Command::CloseAllTabs => "tab.closeAll".into(),
             Command::ReopenClosedTab => "tab.reopenClosed".into(),
             Command::NextTab => "tab.next".into(),
             Command::PrevTab => "tab.previous".into(),
@@ -1959,6 +1969,8 @@ impl Command {
             Command::RevealInFinder => "File: Reveal in Finder",
             Command::Quit => "File: Quit",
             Command::CloseTab => "View: Close Editor",
+            Command::CloseOtherTabs => "View: Close Other Editors in Group",
+            Command::CloseAllTabs => "View: Close All Editors in Group",
             Command::ReopenClosedTab => "View: Reopen Closed Editor",
             Command::NextTab => "View: Open Next Editor",
             Command::PrevTab => "View: Open Previous Editor",
@@ -2379,6 +2391,8 @@ mod tests {
             Command::RevealInFinder => 137,
             Command::Quit => 16,
             Command::CloseTab => 17,
+            Command::CloseOtherTabs => 195,
+            Command::CloseAllTabs => 196,
             Command::ReopenClosedTab => 142,
             Command::NextTab => 18,
             Command::PrevTab => 19,
