@@ -1724,8 +1724,6 @@ mod tests {
         let mut h = Harness::new(24, 100, "", false).await;
         h.settle("a prompt", |h| h.text().contains('$')).await;
         let run = h.app.groups.active_group().active_tab().unwrap().run.id;
-        h.app.type_text("printf '\\033[?1004h'; keyecho 0\n");
-        h.settle("keyecho", |h| h.text().contains("flags=0")).await;
         // Everything keyecho printed it read, as one hex string.
         let echoed = |h: &Harness| {
             let (group, i) = h.app.groups.find(run).unwrap();
@@ -1739,11 +1737,35 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        h.app.run(Command::SplitRight);
-        h.app.run(Command::FocusPreviousGroup);
-        h.app.send_input(Input::FocusLost);
-        h.app.send_input(Input::FocusGained);
-        let want = "1b 5b 4f 1b 5b 49 1b 5b 4f 1b 5b 49";
+        let write = |h: &Harness, bytes: &[u8]| {
+            let (group, i) = h.app.groups.find(run).unwrap();
+            h.app.groups.get(group).unwrap().tabs[i].run.write(bytes)
+        };
+        let started = |n: usize| move |h: &Harness| h.text().matches("flags=0").count() == n;
+        // Splits away and back the first time; the second time the split is there to go to.
+        let switch = |h: &mut Harness, split: bool| {
+            h.app.run(if split {
+                Command::SplitRight
+            } else {
+                Command::FocusNextGroup
+            });
+            h.app.run(Command::FocusPreviousGroup);
+            h.app.send_input(Input::FocusLost);
+            h.app.send_input(Input::FocusGained);
+        };
+        // Turned on and off again: nothing reaches the program before the `x` that follows.
+        h.app.type_text("printf '\\033[?1004h\\033[?1004l'; keyecho 0\n");
+        h.settle("keyecho", started(1)).await;
+        switch(&mut h, true);
+        assert!(write(&h, b"x"));
+        h.settle("the x", |h| !echoed(h).is_empty()).await;
+        assert_eq!(echoed(&h), "78", "no reports without 1004");
+        assert!(write(&h, b"q"));
+        h.settle("keyecho's end", |h| h.text().contains("bye")).await;
+        h.app.type_text("printf '\\033[?1004h'; keyecho 0\n");
+        h.settle("keyecho again", started(2)).await;
+        switch(&mut h, false);
+        let want = "78 1b 5b 4f 1b 5b 49 1b 5b 4f 1b 5b 49";
         h.settle("the focus reports", |h| echoed(h) == want).await;
     }
 }

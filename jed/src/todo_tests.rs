@@ -15261,12 +15261,6 @@ mod terminal_focus_reports {
             "the prompt:\n{}",
             screen_text(&app)
         );
-        run_in_shell(&mut app, "printf '\\033[?1004h'; keyecho 0");
-        assert!(
-            app.settle(|a| screen_text(a).contains("flags=0")).await,
-            "{}",
-            screen_text(&app)
-        );
         // Everything keyecho printed it read (its tab need not be the active one).
         let echoed = |app: &crate::app::App| {
             let text = app.shell_tabs().next().unwrap().run.screen().screen().contents();
@@ -15275,11 +15269,31 @@ mod terminal_focus_reports {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        app.test_execute(Command::NewUntitledFile);
-        app.test_execute(Command::PrevTab);
-        app.test_focus_lost();
-        app.test_focus_gained();
-        let want = "1b 5b 4f 1b 5b 49 1b 5b 4f 1b 5b 49";
+        let write = |app: &crate::app::App, bytes: &[u8]| app.shell_tabs().next().unwrap().run.write(bytes);
+        let started = |n: usize| move |a: &crate::app::App| screen_text(a).matches("flags=0").count() == n;
+        let switch = |app: &mut crate::app::App| {
+            app.test_execute(Command::NewUntitledFile);
+            app.test_execute(Command::PrevTab);
+            app.test_focus_lost();
+            app.test_focus_gained();
+        };
+        // Turned on and off again: nothing reaches the program before the `x` that follows.
+        run_in_shell(&mut app, "printf '\\033[?1004h\\033[?1004l'; keyecho 0");
+        assert!(app.settle(started(1)).await, "{}", screen_text(&app));
+        switch(&mut app);
+        assert!(write(&app, b"x"));
+        assert!(app.settle(|a| !echoed(a).is_empty()).await, "{}", screen_text(&app));
+        assert_eq!(echoed(&app), "78", "no reports without 1004");
+        assert!(write(&app, b"q"));
+        assert!(
+            app.settle(|a| screen_text(a).contains("bye")).await,
+            "{}",
+            screen_text(&app)
+        );
+        run_in_shell(&mut app, "printf '\\033[?1004h'; keyecho 0");
+        assert!(app.settle(started(2)).await, "{}", screen_text(&app));
+        switch(&mut app);
+        let want = "78 1b 5b 4f 1b 5b 49 1b 5b 4f 1b 5b 49";
         assert!(
             app.settle(|a| echoed(a) == want).await,
             "{:?} != {want:?}",
