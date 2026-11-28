@@ -1322,12 +1322,6 @@ mod tests {
         assert!(none_left(&app));
     }
 
-    // FLAKE: 2026-11-14, answered `the language server failed: fake doesn't know textDocument/definition`
-    // instead of the retried definition (once in three full runs). Suspect: the 50 ms retry fires between
-    // `unfail` and `respond`, when the fake has neither a failure nor an answer for the method.
-    // FLAKE: 2026-11-28, the final assertion (the request count, 2) saw 1 (once in a full run, no code
-    // change; the answer's count was 1). Suspect: the fake answered the first request from the
-    // `respond` registered after `unfail`, so no retry was needed; the dump shows the requests sent.
     #[tokio::test(flavor = "multi_thread")]
     async fn content_modified_is_asked_again() {
         let (_d, mut app, fake, root) = project().await;
@@ -1335,44 +1329,19 @@ mod tests {
         app.claude_lsp.retry = Duration::from_millis(50);
         fake.fail("textDocument/definition", -32801, "content modified");
         let ans = ask(&mut app, query(LspAsk::Definition, &a, 1, Some("foo"), None));
+        // Settle on the error's arrival (a retry scheduled), not the request's: the fake records a
+        // request before it picks its answer, so scripting it next could answer the first request.
         assert!(
-            app.settle(|_| fake.requests("textDocument/definition").len() == 1)
+            app.settle(|app| app.claude_lsp.waiting.values().any(|w| w.retry_at.is_some()))
                 .await
         );
         assert!(ans.get().is_none(), "not answered with the routine error");
-        fake.unfail("textDocument/definition");
-        let unfailed_at = std::time::Instant::now();
+        // The answer before `unfail` (failures win), so a retry never finds the method unscripted.
         fake.respond("textDocument/definition", json!([location(&a, 0, 4, 7)]));
-        let responding_after = unfailed_at.elapsed();
+        fake.unfail("textDocument/definition");
         let r = reply(&mut app, &ans).await;
-        if r.error.is_some() {
-            let sent = fake.requests("textDocument/definition");
-            eprintln!(
-                "FLAKE content_modified_is_asked_again: error {:?}; definition requests sent {}: {sent:?}; \
-                 respond() registered {responding_after:?} after unfail(); retry {:?}",
-                r.error,
-                sent.len(),
-                app.claude_lsp.retry
-            );
-        }
         assert_eq!(data(&r)["count"], 1);
-        let sent = fake.requests("textDocument/definition");
-        if sent.len() != 2 {
-            eprintln!(
-                "FLAKE content_modified_is_asked_again: {} definition requests instead of 2: {sent:?}; \
-                 answer {:?}; respond() registered {responding_after:?} after unfail(); retry {:?}; \
-                 waiting {}",
-                sent.len(),
-                r.error,
-                app.claude_lsp.retry,
-                app.claude_lsp.waiting.len()
-            );
-        }
-        assert_eq!(
-            sent.len(),
-            2,
-            "FLAKE content_modified_is_asked_again: requests {sent:?}, respond() registered {responding_after:?} after unfail()"
-        );
+        assert_eq!(fake.requests("textDocument/definition").len(), 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]
