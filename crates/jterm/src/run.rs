@@ -504,8 +504,10 @@ impl vt100::Callbacks for TitleCallback {
     }
 
     /// The kitty keyboard protocol's `CSI > f u` (push), `CSI < n u` (pop), `CSI = f ; m u` (set)
-    /// and `CSI ? u` (query, answered `CSI ? flags u`), and DA1 (`CSI c`, `CSI 0 c`). Nothing
-    /// else is answered (not DSR, DA2 `CSI > c`, XTVERSION).
+    /// and `CSI ? u` (query, answered `CSI ? flags u`), DA1 (`CSI c`, `CSI 0 c`) and DSR: status
+    /// (`CSI 5 n`, answered `CSI 0 n`) and the cursor position (`CSI 6 n`, answered `CSI row ; col R`,
+    /// 1-based, the row from the scroll region's top in origin mode). Nothing else is answered
+    /// (not DECXCPR `CSI ? 6 n`, DA2 `CSI > c`, XTVERSION).
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -528,6 +530,15 @@ impl vt100::Callbacks for TitleCallback {
                 self.replies.extend_from_slice(format!("\x1b[?{flags}u").as_bytes());
             }
             (None, 'c') if matches!(param(0), None | Some(0)) => self.replies.extend_from_slice(DEVICE_ATTRIBUTES),
+            (None, 'n') if param(0) == Some(5) => self.replies.extend_from_slice(b"\x1b[0n"),
+            (None, 'n') if param(0) == Some(6) => {
+                let (mut row, col) = screen.cursor_position();
+                if screen.origin_mode() {
+                    row = row.saturating_sub(screen.scroll_region().0);
+                }
+                let reply = format!("\x1b[{};{}R", u32::from(row) + 1, u32::from(col) + 1);
+                self.replies.extend_from_slice(reply.as_bytes());
+            }
             // DECSET / DECRST 1007, alternate scroll (vt100 hands over each mode it doesn't know).
             (Some(b'?'), 'h' | 'l') if params.iter().any(|p| p.first() == Some(&1007)) => {
                 self.alternate_scroll = c == 'h';
@@ -2282,8 +2293,17 @@ mod tests {
         feed_bytes(&mut parser, b"\x1b[?1049h\x1b[?u\x1b[>2u\x1b[?u");
         assert_eq!(parser.callbacks_mut().take_replies(), b"\x1b[?0u\x1b[?2u");
         feed_bytes(&mut parser, b"\x1b[?1049l");
-        // Nothing else is answered: DA2, DSR, a DA1 with a parameter, other `u` forms.
-        feed_bytes(&mut parser, b"\x1b[>c\x1b[6n\x1b[1c\x1b[>0q\x1b[u\x1b[s");
+        // DSR: status, then the cursor position (1-based), in order with the others.
+        feed_bytes(&mut parser, b"\x1b[H\x1b[5n\x1b[3;7H\x1b[6n\x1b[c");
+        assert_eq!(parser.callbacks_mut().take_replies(), b"\x1b[0n\x1b[3;7R\x1b[?62;22c");
+        // In origin mode the row counts from the scroll region's top (and is clamped to it).
+        feed_bytes(&mut parser, b"\x1b[5;10r\x1b[?6h\x1b[2;4H\x1b[6n\x1b[20;1H\x1b[6n");
+        assert_eq!(parser.callbacks_mut().take_replies(), b"\x1b[2;4R\x1b[6;1R");
+        feed_bytes(&mut parser, b"\x1b[?6l\x1b[2;4H\x1b[6n\x1b[r");
+        assert_eq!(parser.callbacks_mut().take_replies(), b"\x1b[2;4R");
+        // Nothing else is answered: DA2, DECXCPR, other DSRs, a DA1 with a parameter, other `u`
+        // forms.
+        feed_bytes(&mut parser, b"\x1b[>c\x1b[?6n\x1b[n\x1b[15n\x1b[1c\x1b[>0q\x1b[u\x1b[s");
         assert!(parser.callbacks_mut().take_replies().is_empty());
     }
 

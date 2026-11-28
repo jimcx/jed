@@ -24,7 +24,7 @@ Work is a task, built via `/task <name>`: one commit, or one per subtask (`tools
 
 jed's source is `jed/src/`: `main.rs` parses args and loads config before raw mode; `app/` holds `App` (all state, the event loop, `execute(Command)`); `ui/` draws it (`ui::render(f, &mut App)`, which also writes back render-time state such as view sizes and the mouse `HitMap`). Feature "model" modules in `jed/src/` (`find.rs`, `diff_view.rs`, `scm.rs`, …) hold no app state and draw nothing: `app/<area>.rs` drives them, `ui/<area>.rs` draws them. Positions and the buffer live in `buffer/`, commands in `command.rs`, keys in `config/keymap.rs`, settings in `config/settings.rs` + `edit::Settings`. Find a module in [docs/dev/modules.md](docs/dev/modules.md#module-map-jedsrc); the event loop's steps are in [its data flow](docs/dev/modules.md#data-flow).
 crossterm is patched via `[patch.crates-io]` with a fork (github.com/jimcx/crossterm, branch `fwdback`, tag `0.29+fwdback`) adding the mouse back / forward buttons; on a crossterm upgrade, rebase `fwdback` and re-apply the patch.
-`vt100` is likewise a fork (github.com/jimcx/vt100-rust, tag `v0.18.1+jed4`: 0.18.1 + prompt marks + `Screen::scrolled_lines` + optional zstd scrollback compression) in `[patch.crates-io]`.
+`vt100` is likewise a fork (github.com/jimcx/vt100-rust, tag `v0.18.1+jed5`: 0.18.1 + prompt marks + `Screen::scrolled_lines` + optional zstd scrollback compression + `Screen::origin_mode`/`scroll_region`) in `[patch.crates-io]`.
 
 ## Invariants
 
