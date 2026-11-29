@@ -14,7 +14,7 @@ use ratatui::layout::Rect;
 
 use super::mouse::Drag;
 use super::mouse_hit::text_point_at;
-use super::{App, AppEvent, Focus, Timer};
+use super::{App, AppEvent, Focus, Level, Timer};
 use crate::buffer::file::Eol;
 use crate::buffer::pos::{self, ByteIdx};
 use crate::buffer::undo::EditKind;
@@ -139,6 +139,11 @@ impl App {
     #[cfg(test)]
     pub fn test_arm_fs_timer_now(&mut self) {
         self.fs_deadline = Some(tokio::time::Instant::now() - std::time::Duration::from_millis(50));
+    }
+
+    /// Shows a frontend's warning (an editor font it had to replace) as a notification, logged.
+    pub fn warn(&mut self, text: String) {
+        self.notify(Level::Warning, text);
     }
 
     /// Asks for a redraw (the window resized, a frontend setting changed).

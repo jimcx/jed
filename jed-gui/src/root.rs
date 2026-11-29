@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AsyncApp, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, Modifiers, Pixels, Point, Render, Task,
-    WeakEntity, Window, div, prelude::*,
+    AsyncApp, Context, FocusHandle, Focusable, Font, IntoElement, KeyDownEvent, Modifiers, Pixels, Point, Render, Task,
+    TextSystem, WeakEntity, Window, div, prelude::*,
 };
 use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
 use jed::gui::pos::ByteIdx;
@@ -16,7 +16,7 @@ use jed::gui::{App, EventSource, MouseAction};
 use tokio::sync::Notify;
 
 use crate::editor::{EditorElement, Frame};
-use crate::keys;
+use crate::{font, keys};
 
 /// What the pointer did over the editor (always with the left button).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,10 @@ pub struct Root {
     /// Wheel movement not yet worth a whole notch.
     wheel_residue: f32,
     shut_down: bool,
+    /// fontconfig's `monospace` family, found at start-up (`font::system_monospace`).
+    pub system_mono: Option<String>,
+    /// The `font_family` setting last resolved and the editor font it gave.
+    font: Option<(String, Font)>,
     _loop: Option<Task<()>>,
 }
 
@@ -70,8 +74,29 @@ impl Root {
             poke,
             wheel_residue: 0.,
             shut_down: false,
+            system_mono: None,
+            font: None,
             _loop: task,
         }
+    }
+
+    /// The editor font the `font_family` setting means (`font::pick`), resolved again only when
+    /// the setting changes; a missing or proportional font is reported once per resolve.
+    pub fn editor_font(&mut self, system: &TextSystem) -> Font {
+        let requested = &self.app.settings.font_family;
+        if let Some((setting, font)) = &self.font
+            && setting == requested
+        {
+            return font.clone();
+        }
+        let requested = requested.clone();
+        let pick = font::pick(&requested, &system.all_font_names(), self.system_mono.as_deref());
+        let chosen = font::editor_font(&pick.family);
+        if let Some(text) = font::warning(&requested, &pick, font::fixed_width(system, &chosen)) {
+            self.app.warn(text);
+        }
+        self.font = Some((requested, chosen.clone()));
+        chosen
     }
 
     /// The steps after the app took something in: sync, ask for a frame when one is wanted, wake

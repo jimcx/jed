@@ -32,7 +32,7 @@
 //! | `spell_check_ignore_words` | str list | `[]` | Extra words accepted everywhere (case-insensitive)   |
 //! | `spell_check_off_languages` | str list | `[]` | Language ids not spell-checked, e.g. `["log"]`       |
 //! | `scrollback_compression` | bool | true  | Keep old scrollback lines zstd-compressed (less memory)     |
-//! | `font_family` | str | `"monospace"` | The GUI's editor font (jed-gui only; a family name or `monospace`) |
+//! | `font_family` | str | `"monospace"` | The GUI's editor font (jed-gui only; a family name, or `monospace` for the system's monospace font; a missing family falls back to it; ligatures off) |
 //! | `font_size` | float | 14 | The GUI's editor font size in points, 6 to 96 (jed-gui only) |
 //! | `review_drafts_on_forge` | bool | true | A saved review comment goes to the forge's pending review     |
 //! | `[lsp] idle_stop_minutes` | int | 60 | Stop the language servers after this long without input, restart them on the next (0: never). Its own key beside `[lsp.<id>]`, not under `[settings]`; `.workspace`'s wins |

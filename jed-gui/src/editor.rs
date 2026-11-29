@@ -27,10 +27,9 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// Measures `family` at `size` points. A family that can't be resolved falls back as gpui
-    /// does; a degenerate measure falls back to a plausible cell, never zero.
-    pub fn measure(window: &Window, family: &str, size: f32) -> Metrics {
-        let font = gpui::font(SharedString::from(family.to_string()));
+    /// Measures `font` at `size` points (`Root::editor_font` picks it). A degenerate measure
+    /// falls back to a plausible cell, never zero.
+    pub fn measure(window: &Window, font: Font, size: f32) -> Metrics {
         let font_size = px(size);
         let system = window.text_system();
         let id = system.resolve_font(&font);
@@ -184,11 +183,11 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Laid {
-        let (family, font_size) = {
-            let s = &self.root.read(cx).app.settings;
-            (s.font_family.clone(), s.font_size)
-        };
-        let metrics = Metrics::measure(window, &family, font_size);
+        let system = window.text_system().clone();
+        let (font, font_size) = self
+            .root
+            .update(cx, |root, _| (root.editor_font(&system), root.app.settings.font_size));
+        let metrics = Metrics::measure(window, font, font_size);
         let (cols, height) = metrics.cells(bounds);
         let (rows, cursor_color, cursor_style, editor) = self.root.update(cx, |root, _| {
             let rows = root.app.editor_layout(cols, height);

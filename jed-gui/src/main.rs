@@ -7,6 +7,7 @@
 //! one window whose `Root` view owns the `App`.
 
 mod editor;
+mod font;
 #[cfg(test)]
 mod gui_tests;
 mod input;
@@ -51,6 +52,7 @@ fn main() -> ExitCode {
     let mut app = loaded.into_app(false);
     app.begin();
     let events = app.detach_events();
+    let system_mono = font::system_monospace();
     gpui_platform::application().run(move |cx: &mut App| {
         // The app lives while a window is open.
         cx.on_window_closed(|cx, _| {
@@ -61,7 +63,11 @@ fn main() -> ExitCode {
         .detach();
         let bounds = Bounds::centered(None, size(px(1000.), px(700.)), cx);
         let opened = cx.open_window(window_options(bounds), |window, cx| {
-            let root = cx.new(|cx| Root::new(app, Some(events), cx));
+            let root = cx.new(|cx| {
+                let mut root = Root::new(app, Some(events), cx);
+                root.system_mono = system_mono;
+                root
+            });
             let focus = root.read(cx).focus.clone();
             window.focus(&focus, cx);
             // The language servers and terminals end with the program.
