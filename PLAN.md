@@ -725,15 +725,18 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - **Keyboard resize of splits** (`keyboard_resize_splits`): resize the active group's split by keyboard — [tasks/keyboard_resize_splits.md](tasks/keyboard_resize_splits.md)
 - **Language features** (`lang`): go to symbol, signature help and breadcrumbs / sticky scroll — [tasks/lang.md](tasks/lang.md)
 - **Language server setup docs** (`language_server_docs`): docs for installing and configuring language servers — [tasks/language_server_docs.md](tasks/language_server_docs.md)
+- **Minimap** (`minimap`): a syntax-coloured, git-aware overview of the file beside the editor, in the TUI and the GUI — [tasks/minimap.md](tasks/minimap.md)
 - **Native GUI (gpui)** (`gui`): a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI — [tasks/gui.md](tasks/gui.md)
 - **Nested languages (injections)** (`injections`): a language's highlighter can run another language's over part of its text (cpp in Markdown fences), for built-in and plugin languages alike — [tasks/injections.md](tasks/injections.md)
 - **Open File by path** (`open_file_path`): open a file by typing a path with completion — [tasks/open_file_path.md](tasks/open_file_path.md)
 - **Performance pass** (`performance_pass`): startup time, memory, and 1 MB file performance; check slow-frame warnings — [tasks/performance_pass.md](tasks/performance_pass.md)
+- **Proportional fonts in the GUI editor** (`gui_proportional_fonts`): jed-gui's editor laid out and hit-tested by shaped glyph widths, so any font works — [tasks/gui_proportional_fonts.md](tasks/gui_proportional_fonts.md)
 - **PTY smoke tests** (`pty`): end-to-end tests running the real binary in a pseudo-terminal — [tasks/pty.md](tasks/pty.md)
 - **SCons: a real SCons for `site_scons` in the docs** (`scons_docs`): document a real SCons install for ty's `site_scons` helpers — [tasks/scons_docs.md](tasks/scons_docs.md)
 - **Self-update from GitHub releases** (`update`): check for and install a newer release from GitHub — [tasks/update.md](tasks/update.md)
 - **Separate untracked files in Source Control** (`scm_untracked_section`): a `[settings] untracked_changes` option splitting the Source Control view's Changes into tracked changes and an Untracked section — [tasks/scm_untracked_section.md](tasks/scm_untracked_section.md)
 - **Side panel resizing, finished** (`side_panel_resize`): make the side panel's resize sash discoverable and smooth — [tasks/side_panel_resize.md](tasks/side_panel_resize.md)
+- **Smooth pixel scrolling in the GUI** (`gui_smooth_scroll`): jed-gui scrolls by pixels, follows trackpad deltas and animates jumps, in editors, lists and terminals — [tasks/gui_smooth_scroll.md](tasks/gui_smooth_scroll.md)
 - **Snippets** (`snippets`): LSP snippet completions with tab stops, mirrors and choices — [tasks/snippets.md](tasks/snippets.md)
 - **Stale cargo check diagnostics** (`stale_cargo_check`): dim cargo-check diagnostics until the next save — [tasks/stale_cargo_check.md](tasks/stale_cargo_check.md)
 - **Themes** (`themes`): a built-in Light+, a `theme` setting, a picker with live preview and theme files — [tasks/themes.md](tasks/themes.md)
@@ -870,15 +873,7 @@ Very low priority. Don't build these yet, but don't make design choices that wou
   - Keymaps are data, selected at startup; no key combos hard-coded in commands
 
 ### Minimap
-- Drawn with Braille characters (2×4 dots per cell), about 4 lines of code per row
-- Coloured with the main syntax colour in each cell
-- Shaded band for what's on screen; click or drag to scroll
-- Scrolls along with the editor on long files
-- Marks where each cursor is
-- Setting to turn it on and off
-- **Keep in mind when designing:**
-  - `layout`: an editor view can reserve a column on its right edge
-  - `syntax`: highlight spans can be read for any range of lines (lazily, cached), not just the visible ones
+- Now a task: [Minimap](tasks/minimap.md), syntax-coloured and git-aware, in both frontends
 
 ## Open questions
 - _Add your own_

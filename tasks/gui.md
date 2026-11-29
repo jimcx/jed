@@ -26,7 +26,7 @@ A second frontend, `jed-gui`, drawing jed in a native window with gpui (Zed's GP
     - Typing, IME composition, multi-cursor (60k selections within `SLOW_FRAME`), mouse selection, drags, completion, hover and rename all work.
     - The TUI's tests pass unchanged.
     - `#[gpui::test]` tests in `jed-gui` drive each view through commands and the mouse and check `App` state.
-  - Deferred: Windows; gpui-component widgets (gpui and gpui-component must come from one source, which is fragile while gpui is git-only); proportional fonts in the editor; smooth or pixel scrolling in the editor (line-granular at first); a GUI theme picker beyond the TUI's
+  - Deferred: Windows; gpui-component widgets (gpui and gpui-component must come from one source, which is fragile while gpui is git-only); proportional fonts in the editor (the `gui_proportional_fonts` task); smooth or pixel scrolling (line-granular at first; the `gui_smooth_scroll` task); a GUI theme picker beyond the TUI's
   - Subtasks (one agent and one commit each):
     - gui-a: groundwork. Bump `rust-toolchain.toml` to the Rust version gpui needs (1.100) and fix new lints. Split jed into a lib and a bin (`jed/src/lib.rs` holds the modules and tests; `main.rs` parses args and calls `jed::run_tui`). Add a `jed-gui/` workspace member with gpui pinned to a git commit that opens an empty window. Document the Fedora and macOS build dependencies in `docs/dev/crates.md`. Measure what gpui adds to `scripts/check`, and add a `--no-gui` option if it is large.
     - gui-b: fitting. Every render-time writeback becomes a model method taking plain sizes, called by `ui/`:
