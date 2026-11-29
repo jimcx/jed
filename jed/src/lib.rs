@@ -738,10 +738,12 @@ pub fn load() -> Result<Loaded, ExitCode> {
 /// What jed-gui builds on: the app, its start-up (`load`), the editor's row model, the mouse
 /// targets and the types they mention. Everything else in this crate stays private; a new frontend
 /// need goes here. The frontend drives `App` like `run` does: `begin`, then per turn its input
-/// through `handle_event` / `mouse_on` / `drag_*`, `Wake`s through `handle_wake`, `before_frame`,
-/// drawing from `editor_layout`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
+/// through `handle_event` / `workspace_mouse` (the pointer at a window cell), `Wake`s through
+/// `handle_wake`, `before_frame`, drawing from `workspace_frame` and `group_layout`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
 pub mod gui {
-    pub use crate::app::{App, Deadline, Drag, EditorGrid, EventSource, GroupFrame, Mode, Wake, WorkspaceFrame};
+    pub use crate::app::{
+        App, Deadline, Drag, EditorGrid, EventSource, GroupContent, GroupFrame, Mode, Wake, WorkspaceFrame,
+    };
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
     pub use crate::command::{Command, Motion};

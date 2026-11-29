@@ -515,7 +515,10 @@ fn gui_f_an_empty_group_shows_the_splash(cx: &mut TestAppContext) {
     let (root, mut cx, _dir) = open(cx, "one");
     run(&root, &mut cx, Command::CloseAllTabs);
     let l = layout(&root, &cx);
-    assert!(l.groups[0].empty && !l.groups[0].text, "no tabs: the splash is drawn");
+    assert!(
+        l.groups[0].content == jed::gui::GroupContent::Splash,
+        "no tabs: the splash is drawn"
+    );
     let at = workspace_cell(&root, &cx, 10, 10);
     pointer(&root, &mut cx, Pointer::Down, at);
     pointer(&root, &mut cx, Pointer::Up, at);

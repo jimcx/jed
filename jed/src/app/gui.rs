@@ -160,14 +160,10 @@ impl App {
         self.should_quit
     }
 
-    /// Lays out the active group's active text tab in `cols` x `rows` cells (gutter included):
-    /// what the TUI's `ui::editor` draws, from the same `editor_rows` model. Fits the view to the
-    /// size (revealing the cursor as asked). `None` when the active tab is not a text editor.
-    pub fn editor_layout(&mut self, cols: usize, rows: usize) -> Option<EditorRows> {
-        self.group_layout(self.groups.active, cols, rows)
-    }
-
-    /// `editor_layout` for group `group`'s active text tab: only the focused group shows the cursor.
+    /// Lays out group `group`'s active text tab in `cols` x `rows` cells (gutter included): what the
+    /// TUI's `ui::editor` draws, from the same `editor_rows` model. Fits the view to the size
+    /// (revealing the cursor as asked); only the focused group shows the cursor. `None` when the
+    /// active tab is not a text editor.
     pub fn group_layout(&mut self, group: GroupId, cols: usize, rows: usize) -> Option<EditorRows> {
         let focused = self.editor_takes_input() && group == self.groups.active;
         let wrapping = self.word_wrap() == WordWrap::On;
@@ -222,13 +218,6 @@ impl App {
         text_point_at(&buf.rope, &mut tab.view, text, x, y, clamp, tab_width)
     }
 
-    /// What the pointer is over at cell (`x`, `y`) of the editor drawn in `grid` (the gutter
-    /// included, from the area's top left): the active text tab's text, for `mouse_on`. Nothing
-    /// when the active tab is not a text editor or a prompt has the screen.
-    pub fn editor_target(&mut self, grid: EditorGrid, x: i32, y: i32) -> MouseTarget {
-        self.group_editor_target(self.groups.active, grid, x, y)
-    }
-
     fn group_editor_target(&mut self, group: GroupId, grid: EditorGrid, x: i32, y: i32) -> MouseTarget {
         if self.prompt.is_some() {
             return MouseTarget::Nothing;
@@ -241,51 +230,6 @@ impl App {
             view: ViewPoint::Text(self.grid_point(group, grid, x, y, false)),
             special: Special::None,
         })
-    }
-
-    /// What the drag in progress needs from the pointer at cell (`x`, `y`) of `grid` (may lie
-    /// outside it): the text position for a text drag, else nothing.
-    pub fn editor_drag_point(&mut self, grid: EditorGrid, x: i32, y: i32) -> DragPoint {
-        match self.drag {
-            Some(Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column) => {
-                DragPoint::Text(self.grid_point(self.groups.active, grid, x, y, true))
-            }
-            _ => DragPoint::None,
-        }
-    }
-
-    /// A pointer event over the editor drawn in `grid`, at cell (`x`, `y`) (it may lie outside
-    /// while dragging): a drag in progress takes its moves and release (`drag_move` / `drag_end`),
-    /// everything else goes to `mouse_on` over what is under the pointer.
-    pub fn editor_mouse(&mut self, grid: EditorGrid, x: i32, y: i32, action: MouseAction) {
-        use crossterm::event::MouseEventKind;
-        // As `handle_event` takes a mouse event in: a move draws only if its handler says so.
-        if action.kind != MouseEventKind::Moved {
-            self.needs_redraw = true;
-        }
-        self.note_input();
-        self.input_turn(|app| app.editor_mouse_in(grid, x, y, action));
-    }
-
-    fn editor_mouse_in(&mut self, grid: EditorGrid, x: i32, y: i32, action: MouseAction) {
-        use crossterm::event::{MouseButton, MouseEventKind};
-        let dragging = self.drag.is_some();
-        match action.kind {
-            MouseEventKind::Drag(MouseButton::Left) if dragging => {
-                let point = self.editor_drag_point(grid, x, y);
-                let target = self.editor_target(grid, x, y);
-                self.drag_move(&target, point, action);
-            }
-            MouseEventKind::Up(MouseButton::Left) if dragging => {
-                let point = self.editor_drag_point(grid, x, y);
-                let target = self.editor_target(grid, x, y);
-                self.drag_end(&target, point, action);
-            }
-            _ => {
-                let target = self.editor_target(grid, x, y);
-                self.mouse_on(target, action);
-            }
-        }
     }
 
     /// The byte under cell (`x`, `y`) of `grid`, clamped into the text area (an input method's
@@ -433,15 +377,24 @@ pub struct GroupFrame {
     pub tab_bar: TabBar,
     /// The focused group.
     pub active: bool,
-    /// No tabs: the editor area shows the splash.
-    pub empty: bool,
-    /// The active tab is a text editor (`group_layout` gives rows).
-    pub text: bool,
+    /// What the editor area shows.
+    pub content: GroupContent,
     /// The zone a dragged tab would drop on in this editor.
     pub shade: Option<Rect>,
     /// The editor's grid, as the frontend laid it out (it fills in the gutter and text columns
     /// after `group_layout`; until then the whole area is text).
     pub grid: EditorGrid,
+}
+
+/// What a group's editor area shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupContent {
+    /// No tabs: the splash.
+    Splash,
+    /// A text editor (`group_layout` gives its rows).
+    Text,
+    /// A diff, hex, Markdown or shell tab (not drawn by the GUI yet).
+    Other,
 }
 
 /// Every group and divider of the editor area in cells (`App::workspace_frame`).
@@ -486,8 +439,13 @@ impl App {
                 editor,
                 tab_bar,
                 active,
-                empty: group.tabs.is_empty(),
-                text: group.active_tab().is_some(),
+                content: if group.tabs.is_empty() {
+                    GroupContent::Splash
+                } else if group.active_tab().is_some() {
+                    GroupContent::Text
+                } else {
+                    GroupContent::Other
+                },
                 shade,
                 grid: EditorGrid {
                     gutter_cols: 0,

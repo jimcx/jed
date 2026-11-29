@@ -7,7 +7,7 @@
 
 use crossterm::event::{MouseButton, MouseEventKind};
 
-use crate::app::{App, WorkspaceFrame};
+use crate::app::{App, GroupContent, WorkspaceFrame};
 use crate::command::Command;
 use crate::mouse_target::MouseAction;
 use crate::tab_bar::Op;
@@ -67,7 +67,8 @@ async fn gui_f_one_group_is_a_bar_over_its_editor() {
     let g = &frame.groups[0];
     assert_eq!((g.bar.y, g.bar.height, g.bar.width), (0, 1, 60));
     assert_eq!((g.editor.y, g.editor.height), (1, 19));
-    assert!(g.active && g.text && !g.empty);
+    assert!(g.active);
+    assert_eq!(g.content, GroupContent::Text);
     assert_eq!(bar_texts(&frame, 0), ["a.txt", "×"], "the name and its close mark");
 }
 
@@ -230,7 +231,7 @@ async fn gui_f_a_press_on_a_splash_focuses_its_group() {
     app.groups.active = first;
     let frame = app.workspace_frame(81, 20);
     let g = frame.group(empty).expect("the empty group is laid out");
-    assert!(g.empty);
+    assert_eq!(g.content, GroupContent::Splash);
     click(&mut app, &frame, g.editor.x + 3, g.editor.y + 3);
     assert_eq!(app.groups.active, empty);
 }
@@ -243,7 +244,7 @@ async fn gui_f_an_empty_group_shows_the_splash() {
     app.begin();
     let frame = app.workspace_frame(80, 24);
     let g = &frame.groups[0];
-    assert!(g.empty && !g.text);
+    assert_eq!(g.content, GroupContent::Splash);
     let items = splash::items(g.editor.width, g.editor.height);
     assert!(items.iter().any(|i| i.text == splash::SUBTITLE));
     assert!(items.iter().all(|i| i.x < g.editor.width && i.y < g.editor.height));

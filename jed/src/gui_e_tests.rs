@@ -1,6 +1,6 @@
 //! gui-e, jed's half ("the window, runtime and editor"): what the `jed::gui` facade gives jed-gui.
 //! A scratch start (`Loaded::scratch`) builds an `App` without a terminal; the editor's rows come
-//! from `App::editor_layout` and match what the TUI draws (the TUI paints from the same
+//! from `App::group_layout` and match what the TUI draws (the TUI paints from the same
 //! `editor_rows`); the event loop's pieces (`detach_events`, `deadline`, `handle_wake`,
 //! `fire_due_timers`) drive a turn without borrowing the app across an await; `font_family` /
 //! `font_size` layer like any setting; UTF-16 offsets convert for the input method.
@@ -29,7 +29,9 @@ async fn gui_e_scratch_app_lays_out_the_editor() {
     let (_dir, mut app) = scratch_app("hello\nworld\n");
     app.begin();
     app.before_frame();
-    let layout = app.editor_layout(40, 8).expect("a text tab is active");
+    let layout = app
+        .group_layout(app.groups.active, 40, 8)
+        .expect("a text tab is active");
     assert_eq!(layout.gutter_cols, 5);
     let text: Vec<String> = layout
         .rows
@@ -43,7 +45,7 @@ async fn gui_e_scratch_app_lays_out_the_editor() {
     for motion in [Motion::Down, Motion::LineEnd] {
         app.test_execute(Command::Move { motion, select: false });
     }
-    let layout = app.editor_layout(40, 20).unwrap();
+    let layout = app.group_layout(app.groups.active, 40, 20).unwrap();
     assert_eq!(layout.cursor, Some((5, 1)));
     assert!(layout.rows[1].runs.iter().all(|r| r.kind == RunKind::Text));
 }
@@ -53,7 +55,10 @@ async fn gui_e_scratch_app_lays_out_the_editor() {
 async fn gui_e_no_layout_without_a_text_tab() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app(false);
-    assert!(app.editor_layout(40, 8).is_none(), "an empty workspace has no editor");
+    assert!(
+        app.group_layout(app.groups.active, 40, 8).is_none(),
+        "an empty workspace has no editor"
+    );
 }
 
 /// The loop's pieces: results arrive through the detached source and go to `handle_wake`; with
@@ -145,25 +150,34 @@ fn gui_e_utf16_ranges_map_onto_the_buffer() {
     );
 }
 
-/// The grid `editor_layout(40, 8)` gives, for the pointer helpers.
-fn grid(app: &mut App) -> crate::app::EditorGrid {
-    let l = app.editor_layout(40, 20).unwrap();
-    crate::app::EditorGrid {
-        gutter_cols: l.gutter_cols,
-        text_cols: l.text_cols,
-        rows: 20,
+/// The window's layout (80 x 40 cells) with each text group's grid filled in, for the pointer
+/// helpers.
+fn grid(app: &mut App) -> crate::app::WorkspaceFrame {
+    let mut frame = app.workspace_frame(80, 40);
+    for g in &mut frame.groups {
+        let l = app
+            .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
+            .unwrap();
+        g.grid = crate::app::EditorGrid {
+            gutter_cols: l.gutter_cols,
+            text_cols: l.text_cols,
+            rows: usize::from(g.editor.height),
+        };
     }
+    frame
 }
 
-fn click(app: &mut App, g: crate::app::EditorGrid, col: usize, row: usize) {
+/// A click at text column `col`, row `row` of the focused group's editor.
+fn click(app: &mut App, frame: &crate::app::WorkspaceFrame, col: usize, row: usize) {
     use crossterm::event::{MouseButton, MouseEventKind};
-    let at = ((g.gutter_cols + col) as u16, row as u16);
+    let g = frame.group(app.groups.active).unwrap();
+    let at = (g.editor.x + (g.grid.gutter_cols + col) as u16, g.editor.y + row as u16);
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
     ] {
         let action = crate::mouse_target::MouseAction::new(kind, at);
-        app.editor_mouse(g, at.0 as i32, at.1 as i32, action);
+        app.workspace_mouse(frame, at.0 as i32, at.1 as i32, action);
     }
 }
 
@@ -176,12 +190,12 @@ async fn gui_e_a_click_takes_the_input_steps() {
     app.before_frame();
     let g = grid(&mut app);
     app.take_redraw();
-    click(&mut app, g, 2, 0);
+    click(&mut app, &g, 2, 0);
     assert!(app.take_redraw(), "a click asks for a repaint");
     app.run_command(Command::AddNextMatch);
     app.run_command(Command::AddNextMatch);
     assert_eq!(app.active_mut().unwrap().1.selections.len(), 2, "a Cmd+D session grew");
-    click(&mut app, g, 8, 0);
+    click(&mut app, &g, 8, 0);
     app.run_command(Command::AddNextMatch);
     assert_eq!(
         app.active_mut().unwrap().1.selections.len(),
@@ -194,7 +208,7 @@ async fn gui_e_a_click_takes_the_input_steps() {
     app.before_frame();
     let g = grid(&mut app);
     let start = app.ime_selection().unwrap();
-    click(&mut app, g, 1, 15);
+    click(&mut app, &g, 1, 15);
     assert_ne!(app.ime_selection().unwrap(), start);
     app.run_command(Command::NavBack);
     assert_eq!(app.ime_selection().unwrap(), start, "the click left a back stop");

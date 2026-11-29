@@ -127,6 +127,9 @@ pub(crate) fn loaded(app: &App) -> bool {
 // each test passes alone and its module passes on its own. First dump: the panel's error is
 // `request failed: timeout: connect` after 0 or 1 requests reached `FakeServer` (its listener
 // is still held), so the client's connect to 127.0.0.1 itself stalls under the full suite's load.
+// `scripts/check test review_` alone fails the same way on macOS: netstat shows ~5000 loopback
+// TIME_WAITs within 20 s and a dozen connects stuck in SYN_SENT; making `fake::serve` wait for
+// the client to close first didn't change it. Next: find which tests make thousands of requests.
 pub(crate) async fn settle_loaded(app: &mut App, server: &FakeServer) {
     let start = std::time::Instant::now();
     let ok = app.settle(loaded).await;

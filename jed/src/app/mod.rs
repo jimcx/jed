@@ -78,7 +78,7 @@ mod tools;
 mod touch;
 mod workspace_search;
 
-pub use gui::{Deadline, EditorGrid, EventSource, GroupFrame, Wake, WorkspaceFrame};
+pub use gui::{Deadline, EditorGrid, EventSource, GroupContent, GroupFrame, Wake, WorkspaceFrame};
 pub use mode::Mode;
 
 use std::collections::{HashMap, HashSet};

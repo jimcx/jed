@@ -1,5 +1,5 @@
 //! The editor as a gpui `Element`: it measures the font's cell, asks the `App` for the visible
-//! rows (`editor_layout`, the same row model the terminal UI paints) and paints them as quads and
+//! rows (`group_layout`, the same row model the terminal UI paints) and paints them as quads and
 //! shaped text on a fixed grid, then reports what it drew (`Frame`) back to the `Root` for the
 //! mouse and the input method. Each run is shaped at its cell with a forced advance, so
 //! proportional fallback glyphs and wide characters can't drift the grid.
@@ -10,7 +10,7 @@ use gpui::{
     StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
-use jed::gui::{CursorStyle, EditorGrid, EditorRows, Rect, Run, TabOp, WorkspaceFrame, splash_items};
+use jed::gui::{CursorStyle, EditorGrid, EditorRows, GroupContent, Rect, Run, TabOp, WorkspaceFrame, splash_items};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -251,7 +251,7 @@ impl Element for EditorElement {
             let mut groups = Vec::new();
             let mut focused = None;
             for g in &mut layout.groups {
-                let rows = if g.text {
+                let rows = if g.content == GroupContent::Text {
                     root.app
                         .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
                 } else {
@@ -276,7 +276,7 @@ impl Element for EditorElement {
                         (op.clone(), keys.neutral(theme))
                     })
                     .collect();
-                let splash = if g.empty {
+                let splash = if g.content == GroupContent::Splash {
                     splash_items(g.editor.width, g.editor.height)
                         .into_iter()
                         .map(|i| (i.x, i.y, i.text, editor.patch(theme.neutral(i.key))))
