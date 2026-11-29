@@ -1,7 +1,8 @@
 //! gui-d ("theme and event loop"): the theme stores neutral RGB styles (`Theme::style`) and gives
 //! ratatui ones at the edge (`get`, 24-bit or 256 colours); the event loop's steps are public
 //! `App` methods a frontend calls (`before_frame`, `after_frame`, `end_turn`, `handle_event`,
-//! `handle_app_event`, `next_timer` / `on_timer`, `take_title`, `pointer`). The unit tests of the
+//! `take_title`, `pointer`; `handle_app_event` and `next_timer` / `on_timer` stay private until
+//! gui-e adds public wrappers, their types being private). The unit tests of the
 //! conversion are in `jtui::theme`; here the jed theme's neutral styles match what the TUI draws,
 //! and a turn is driven through the steps one by one.
 

@@ -224,13 +224,7 @@ pub fn widget_entries() -> Vec<(&'static str, Neutral)> {
 
 /// `style` as a ratatui style: RGB colours as they are with `truecolor`, else the nearest of the 256.
 pub fn to_ratatui(style: Neutral, truecolor: bool) -> Style {
-    let color = |c: Rgb| {
-        if truecolor {
-            Color::Rgb(c.0, c.1, c.2)
-        } else {
-            Color::Indexed(to_ansi256(c.0, c.1, c.2))
-        }
-    };
+    let color = |c: Rgb| color_of(c, truecolor);
     let mut modifier = Modifier::empty();
     for (bit, m) in [
         (Mods::BOLD, Modifier::BOLD),
@@ -286,11 +280,15 @@ fn rgb_of(color: Color) -> Option<(u8, u8, u8)> {
 }
 
 pub fn rgb(hex: u32, truecolor: bool) -> Color {
-    let (r, g, b) = ((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    color_of(Rgb::hex(hex), truecolor)
+}
+
+/// `c` as a ratatui colour: as it is with `truecolor`, else the nearest of the 256.
+fn color_of(c: Rgb, truecolor: bool) -> Color {
     if truecolor {
-        Color::Rgb(r, g, b)
+        Color::Rgb(c.0, c.1, c.2)
     } else {
-        Color::Indexed(to_ansi256(r, g, b))
+        Color::Indexed(to_ansi256(c.0, c.1, c.2))
     }
 }
 
