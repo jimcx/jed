@@ -51,6 +51,7 @@ mod drag_tabs_tests;
 mod edit;
 mod editor_rows;
 mod explorer;
+mod explorer_rows;
 mod field;
 mod file_history_view;
 mod find;
@@ -86,6 +87,8 @@ mod gui_d_tests;
 mod gui_e_tests;
 #[cfg(test)]
 mod gui_f_tests;
+#[cfg(test)]
+mod gui_g_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
@@ -742,13 +745,16 @@ pub fn load() -> Result<Loaded, ExitCode> {
 /// `handle_wake`, `before_frame`, drawing from `workspace_frame` and `group_layout`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
 pub mod gui {
     pub use crate::app::{
-        App, Deadline, Drag, EditorGrid, EventSource, GroupContent, GroupFrame, Mode, Wake, WorkspaceFrame,
+        ActivityItem, App, Deadline, Drag, EditorGrid, EventSource, Focus, GroupContent, GroupFrame, Mode,
+        SideExplorer, Wake, WorkspaceFrame,
     };
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
     pub use crate::command::{Command, Motion};
     pub use crate::edit::{CursorStyle, Settings};
     pub use crate::editor_rows::*;
+    pub use crate::explorer_rows::{ExplorerRow, RenameField};
+    pub use crate::layout::{ACTIVITY_WIDTH, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, SidePanel};
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
     pub use crate::splash::{Item as SplashItem, items as splash_items};

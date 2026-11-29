@@ -1,6 +1,7 @@
 //! ratatui widgets. Colours come from the theme only.
 
 mod activity;
+pub(crate) use activity::icon as activity_icon;
 mod banner;
 pub mod borders;
 mod cheatsheet;

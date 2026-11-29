@@ -8,14 +8,15 @@ use std::sync::Arc;
 
 use gpui::{
     AsyncApp, Context, FocusHandle, Focusable, Font, IntoElement, KeyDownEvent, Modifiers, Pixels, Point, Render, Task,
-    TextSystem, WeakEntity, Window, div, prelude::*,
+    TextSystem, WeakEntity, Window, div, prelude::*, px,
 };
 use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
 use jed::gui::pos::ByteIdx;
-use jed::gui::{App, EventSource, MouseAction};
+use jed::gui::{App, EventSource, MouseAction, MouseTarget};
 use tokio::sync::Notify;
 
-use crate::editor::{EditorElement, Frame};
+use crate::editor::{EditorElement, Frame, Metrics};
+use crate::side::{self, SideState};
 use crate::{font, keys};
 
 /// What the pointer did over the editor (always with the left button).
@@ -43,6 +44,8 @@ pub struct Root {
     /// What the editor element drew last.
     pub frame: Option<Frame>,
     pub marked: Option<Marked>,
+    /// What the side panel showed last (`None` while hidden), for its drags.
+    pub side: Option<SideState>,
     /// Wakes the loop task to rebuild its deadline: input changed the app's timers.
     poke: Arc<Notify>,
     /// Wheel movement not yet worth a whole notch.
@@ -71,6 +74,7 @@ impl Root {
             focus: cx.focus_handle(),
             frame: None,
             marked: None,
+            side: None,
             poke,
             wheel_residue: 0.,
             shut_down: false,
@@ -150,6 +154,10 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.app.side_dragging() {
+            self.side_pointer(what, position, modifiers, cx);
+            return;
+        }
         let Some(frame) = self.frame.clone() else {
             return;
         };
@@ -167,6 +175,95 @@ impl Root {
         action.modifiers = keys::modifiers(&modifiers);
         self.app.workspace_mouse(&frame.layout, x, y, action);
         self.turn(cx);
+    }
+
+    /// A press on something the side panel or the activity bar drew (`target`, from the
+    /// element's own handler).
+    pub fn side_down(
+        &mut self,
+        target: MouseTarget,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.side_event(
+            MouseEventKind::Down(MouseButton::Left),
+            target,
+            position,
+            Modifiers::default(),
+            cx,
+        );
+    }
+
+    /// The pointer during a drag that began in the side panel (the border, an Explorer row):
+    /// resolved against the last layout, wherever it is.
+    fn side_pointer(&mut self, what: Pointer, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let Some(state) = self.side else {
+            return;
+        };
+        let kind = match what {
+            Pointer::Down => return,
+            Pointer::Drag => MouseEventKind::Drag(MouseButton::Left),
+            Pointer::Moved => MouseEventKind::Moved,
+            Pointer::Up => MouseEventKind::Up(MouseButton::Left),
+        };
+        let target = state.layout.target_at(position, &state);
+        self.side_event(kind, target, position, modifiers, cx);
+    }
+
+    fn side_event(
+        &mut self,
+        kind: MouseEventKind,
+        target: MouseTarget,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.side else {
+            // Only the activity bar is there.
+            let mut action = MouseAction::new(kind, (0, (position.y / px(side::ACTIVITY_W)) as u16));
+            action.modifiers = keys::modifiers(&modifiers);
+            self.app.side_mouse(target, 0, action);
+            self.turn(cx);
+            return;
+        };
+        let layout = state.layout;
+        // Clicks count by cell: a row is one cell however the pointer sits in it.
+        let at = match target {
+            MouseTarget::ExplorerRow(i) => (0, i.min(usize::from(u16::MAX)) as u16),
+            _ => (
+                (position.x / layout.advance).max(0.) as u16,
+                (position.y / px(side::ROW_H)).max(0.) as u16,
+            ),
+        };
+        let mut action = MouseAction::new(kind, at);
+        action.modifiers = keys::modifiers(&modifiers);
+        self.app.side_mouse(target, layout.width_at(position.x), action);
+        self.turn(cx);
+    }
+
+    /// The wheel over the side panel: `notches` as for the editor's.
+    pub fn side_wheel(&mut self, notches: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(state) = self.side else {
+            return;
+        };
+        self.wheel_residue += notches;
+        let whole = self.wheel_residue.trunc();
+        self.wheel_residue -= whole;
+        let kind = if whole > 0. {
+            MouseEventKind::ScrollUp
+        } else {
+            MouseEventKind::ScrollDown
+        };
+        let target = state.layout.target_at(position, &state);
+        for _ in 0..(whole.abs() as usize).min(30) {
+            let action = MouseAction::new(kind, (0, 0));
+            self.app.side_mouse(target.clone(), 0, action);
+        }
+        if whole != 0. {
+            self.turn(cx);
+        }
     }
 
     /// The wheel over the editor: `notches` (positive: content moves down, scrolling up).
@@ -201,12 +298,32 @@ impl Focusable for Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let system = window.text_system().clone();
+        let font = self.editor_font(&system);
+        let metrics = Metrics::measure(window, font, self.app.settings.font_size);
+        let layout = side::SideLayout::new(&self.app, metrics.advance, window.viewport_size());
+        let mut row = div()
+            .flex()
+            .flex_row()
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
-            .child(EditorElement::new(cx.entity()))
+            .child(side::activity_bar(self, cx));
+        self.side = None;
+        if let Some(layout) = layout {
+            let (panel, state) = side::side_panel(self, layout, cx);
+            self.side = Some(state);
+            row = row.child(panel);
+        }
+        row.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(EditorElement::new(cx.entity())),
+        )
     }
 }
 

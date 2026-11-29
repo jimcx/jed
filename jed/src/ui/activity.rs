@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 use crate::app::App;
 use crate::layout::SidePanel;
 
-fn icon(panel: SidePanel) -> &'static str {
+pub(crate) fn icon(panel: SidePanel) -> &'static str {
     match panel {
         SidePanel::Explorer => "▤",
         SidePanel::Search => "⌕",

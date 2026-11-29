@@ -78,7 +78,9 @@ mod tools;
 mod touch;
 mod workspace_search;
 
-pub use gui::{Deadline, EditorGrid, EventSource, GroupContent, GroupFrame, Wake, WorkspaceFrame};
+pub use gui::{
+    ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupFrame, SideExplorer, Wake, WorkspaceFrame,
+};
 pub use mode::Mode;
 
 use std::collections::{HashMap, HashSet};
@@ -113,6 +115,7 @@ use crate::workspace::Workspace;
 use crate::workspace::trust::{Trust, TrustStore};
 use crate::{logging, search, ui};
 
+pub use inline_rename::InlineRename;
 pub use mouse::{ClickTracker, Drag};
 pub use prompt::{InputKind, Prompt};
 

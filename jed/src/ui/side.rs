@@ -11,6 +11,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::scrollbar;
 use crate::app::{App, Focus};
+use crate::explorer_rows::explorer_rows;
 use crate::git::log::Commit;
 use crate::history;
 use crate::layout::{HistoryHit, ReviewHit, ScmHit, ScrollBarHit, ScrollTarget, SearchHit, SidePanel, ToolsHit};
@@ -157,7 +158,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> SideHits {
     let count = explorer.row_count();
     let scroll = Scroll::rows(count, explorer.height, explorer.scroll);
     let bar = bar.map(|track| scrollbar::render(out, track, scroll, look, base, theme));
-    let rows = explorer.visible(explorer.scroll, tree.height as usize);
+    let rows = explorer_rows(
+        explorer,
+        app.git.status.as_ref(),
+        rename.as_ref(),
+        drop_target.as_deref(),
+        explorer.scroll,
+        tree.height as usize,
+    );
     let focused = app.ui.focus == Focus::SidePanel && app.prompt.is_none() && app.palette.is_none();
     let selected_style = if focused {
         theme.get("list.active")
@@ -168,17 +176,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> SideHits {
     let mut rename_cursor = None;
     for (i, row) in rows.iter().enumerate() {
         let y = tree.y + i as u16;
-        let e = row.entry;
-        let is_selected = explorer.selected.as_ref() == Some(&e.path);
-        let dropping = drop_target.as_ref() == Some(&e.path);
-        let style = if dropping {
+        let style = if row.dropping {
             base.patch(theme.get("list.dropBackground"))
-        } else if is_selected {
+        } else if row.selected {
             base.patch(selected_style)
         } else {
             base
         };
-        if is_selected || dropping {
+        if row.selected || row.dropping {
             out.set_style(
                 Rect {
                     x: tree.x,
@@ -189,31 +194,28 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> SideHits {
                 style,
             );
         }
-        let marker = match (e.is_dir, e.expanded) {
+        let marker = match (row.is_dir, row.expanded) {
             (true, true) => "▾ ",
             (true, false) => "▸ ",
             (false, _) => "  ",
         };
         // Git colouring (VS Code): the name in its status's colour, a changed file's letter at
         // the right edge.
-        let decoration = app.git.status.as_ref().and_then(|s| s.decoration(&e.path));
-        let style = match decoration {
-            Some(d) => style.patch(theme.get(d.theme_key())),
-            None if e.ignored => style.patch(theme.get("explorer.ignored")),
+        let style = match row.text_key() {
+            Some(key) => style.patch(theme.get(key)),
             None => style,
         };
         let mut room = tree.width as usize;
-        if let Some(d) = decoration
-            && !e.is_dir
+        if let Some(letter) = row.letter()
             && tree.width > 6
         {
             room -= 3;
-            out.set_stringn(tree.x + tree.width - 2, y, d.letter().to_string(), 1, style);
+            out.set_stringn(tree.x + tree.width - 2, y, letter.to_string(), 1, style);
         }
         let prefix = format!("{}{marker}", "  ".repeat(row.depth + 1));
-        let text = format!("{prefix}{}", e.name);
+        let text = format!("{prefix}{}", row.name);
         out.set_stringn(tree.x, y, text, room, style);
-        if let Some(r) = rename.as_ref().filter(|r| r.from == e.path) {
+        if let Some(r) = row.rename.as_ref() {
             let x = tree.x + prefix.width() as u16;
             let width = (tree.x + tree.width).saturating_sub(x) as usize;
             let input = base.patch(theme.get("dialog.input"));
@@ -228,11 +230,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> SideHits {
             );
             out.set_stringn(x, y, " ".repeat(width), width, input);
             // Scroll so the cursor stays inside the field.
-            let before = r.field.text[..r.field.cursor].width();
+            let before = r.text[..r.cursor].width();
             let skip_cols = (before + 1).saturating_sub(width);
             let mut cols = 0;
             let shown: String = r
-                .field
                 .text
                 .chars()
                 .filter(|c| {
@@ -242,9 +243,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> SideHits {
                 })
                 .collect();
             out.set_stringn(x, y, shown, width, input);
-            if let Some(sel) = r.field.selection() {
-                let a = r.field.text[..sel.start].width().saturating_sub(skip_cols);
-                let b = r.field.text[..sel.end].width().saturating_sub(skip_cols).min(width);
+            if let Some(sel) = &r.selection {
+                let a = r.text[..sel.start].width().saturating_sub(skip_cols);
+                let b = r.text[..sel.end].width().saturating_sub(skip_cols).min(width);
                 if b > a {
                     let rect = Rect {
                         x: x + a as u16,

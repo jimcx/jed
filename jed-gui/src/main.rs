@@ -13,6 +13,7 @@ mod gui_tests;
 mod input;
 mod keys;
 mod root;
+mod side;
 
 use std::process::ExitCode;
 

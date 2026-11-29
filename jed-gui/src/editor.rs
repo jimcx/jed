@@ -404,7 +404,7 @@ fn clip_cells(text: &str, max: usize) -> String {
 }
 
 /// A theme colour as gpui's.
-fn hsla(c: Rgb) -> Hsla {
+pub(crate) fn hsla(c: Rgb) -> Hsla {
     gpui::rgb(u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2)).into()
 }
 

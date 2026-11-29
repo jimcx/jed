@@ -21,7 +21,8 @@ use crate::buffer::pos::{self, ByteIdx};
 use crate::buffer::undo::EditKind;
 use crate::edit::WordWrap;
 use crate::editor_rows::{EditorRows, Overlay, editor_rows};
-use crate::layout::{GroupId, bar_and_rest};
+use crate::explorer_rows::{ExplorerRow, explorer_rows};
+use crate::layout::{GroupId, SidePanel, bar_and_rest};
 use crate::mouse_target::{DragPoint, EditorHit, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
 use crate::selection::{Selection, Selections};
 use crate::tab_bar::{TabBar, tab_bar};
@@ -574,6 +575,98 @@ impl App {
                 self.mouse_on(target, action);
             }
         }
+    }
+}
+
+/// One activity bar icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivityItem {
+    pub panel: SidePanel,
+    /// The icon's glyph (the terminal's).
+    pub glyph: &'static str,
+    /// Its view is the one shown.
+    pub active: bool,
+    /// Its view is available (not in single file mode); a click on a disabled icon does nothing.
+    pub enabled: bool,
+}
+
+/// The Explorer as the side panel draws it, fitted to the rows the frontend has room for.
+#[derive(Debug, Clone)]
+pub struct SideExplorer {
+    /// The workspace's name, upper-cased (the section header).
+    pub header: String,
+    /// The visible rows (`scroll..`), each with its absolute index.
+    pub rows: Vec<ExplorerRow>,
+    pub count: usize,
+    pub scroll: usize,
+    /// The side panel has the keyboard (the selection shows in its active colour).
+    pub focused: bool,
+}
+
+impl App {
+    /// The activity bar's icons, in order.
+    pub fn activity_items(&self) -> Vec<ActivityItem> {
+        SidePanel::ALL
+            .into_iter()
+            .map(|panel| ActivityItem {
+                panel,
+                glyph: crate::ui::activity_icon(panel),
+                active: self.ui.side_visible && self.ui.side_panel == panel,
+                enabled: self.mode.allows_view(panel),
+            })
+            .collect()
+    }
+
+    /// Fits the Explorer to `height` rows and gives what it shows: the GUI's `ui::side`. The
+    /// history sections under the tree are the terminal's only (for now).
+    pub fn side_explorer(&mut self, height: usize) -> SideExplorer {
+        self.explorer.fit(height);
+        let drop = self.explorer_drop_target();
+        let scroll = self.explorer.scroll;
+        SideExplorer {
+            header: self.workspace.name().to_uppercase(),
+            rows: explorer_rows(
+                &self.explorer,
+                self.git.status.as_ref(),
+                self.inline_rename.as_ref(),
+                drop.as_deref(),
+                scroll,
+                self.explorer.height,
+            ),
+            count: self.explorer.row_count(),
+            scroll,
+            focused: self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none(),
+        }
+    }
+
+    /// Whether a drag that started in the side panel (its border, an Explorer row) is in
+    /// progress: the frontend then sends the pointer's moves and release to `side_mouse`.
+    pub fn side_dragging(&self) -> bool {
+        matches!(self.drag, Some(Drag::SideBorder | Drag::Explorer(_)))
+    }
+
+    /// A pointer event over what the side panel or the activity bar shows. `target` is what is
+    /// under the pointer, `width` the panel's width in cells a drag of its border would set (the
+    /// pointer's column from the panel's left edge, plus one). A drag in progress takes its moves
+    /// and release; everything else goes to `mouse_on`.
+    pub fn side_mouse(&mut self, target: MouseTarget, width: u16, action: MouseAction) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        if action.kind != MouseEventKind::Moved {
+            self.needs_redraw = true;
+        }
+        self.note_input();
+        self.input_turn(|app| {
+            let point = match app.drag {
+                Some(Drag::SideBorder) => DragPoint::SideWidth(width),
+                Some(Drag::Explorer(_)) => DragPoint::Target(Box::new(target.clone())),
+                _ => DragPoint::None,
+            };
+            match action.kind {
+                MouseEventKind::Drag(MouseButton::Left) if app.side_dragging() => app.drag_move(&target, point, action),
+                MouseEventKind::Up(MouseButton::Left) if app.side_dragging() => app.drag_end(&target, point, action),
+                _ => app.mouse_on(target, action),
+            }
+        });
     }
 }
 
