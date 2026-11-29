@@ -174,6 +174,12 @@ impl App {
         ))
     }
 
+    /// Whether the keymap binds `key` in the current context (what `handle_event` would run): the
+    /// frontend asks before it leaves a character-making key, macOS's Option, to the input method.
+    pub fn binds(&self, key: &crossterm::event::KeyEvent) -> bool {
+        self.keymap.lookup(key, self.context()).is_some()
+    }
+
     /// The editor has the keyboard: it is focused and no prompt, palette or overlay is open.
     fn editor_takes_input(&self) -> bool {
         self.ui.focus == Focus::Editor

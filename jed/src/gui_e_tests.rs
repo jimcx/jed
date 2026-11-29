@@ -217,6 +217,25 @@ async fn gui_e_ime_selection_offsets_survive_the_crlf_conversion() {
     assert_eq!(pos::utf16_to_byte_in("a😀", 9), 5);
 }
 
+/// `binds` asks the current keymap: on macOS Shift+Alt+F and Shift+Alt+I are bound (so an Option
+/// keystroke there is a key), Alt+S is not (it types its character); with Linux's keymap Shift+Alt+F
+/// is unbound.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_e_binds_asks_the_keymap() {
+    use crate::config::keymap::{Keymap, Platform};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (_dir, mut app) = scratch_app("x");
+    let shift_alt = KeyModifiers::SHIFT | KeyModifiers::ALT;
+    let key = |c: char, m| KeyEvent::new(KeyCode::Char(c), m);
+    app.set_keymap(Keymap::default_for(Platform::MacOs), Vec::new());
+    assert!(app.binds(&key('f', shift_alt)), "Format Document");
+    assert!(app.binds(&key('i', shift_alt)), "Cursors at Line Ends");
+    assert!(!app.binds(&key('s', KeyModifiers::ALT)));
+    app.set_keymap(Keymap::default_for(Platform::Linux), Vec::new());
+    assert!(!app.binds(&key('f', shift_alt)));
+    assert!(app.binds(&key('i', shift_alt)));
+}
+
 /// Cells wide of a byte range: CJK is two cells for three bytes.
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_e_cells_between_counts_display_width() {

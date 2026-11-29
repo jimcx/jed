@@ -6,16 +6,22 @@
 use gpui::{Keystroke, Modifiers};
 use jed::gui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-/// Whether `k` types text: it has a printable `key_char` and no modifier but Shift (Alt too on
-/// macOS, where Option makes characters). Such a keystroke arrives at the input handler as text
-/// when the key listener leaves it alone; the rest are keys for the keymap.
-pub fn types_text(k: &Keystroke) -> bool {
+/// Whether `k` types text: it has a printable `key_char` and no modifier but Shift. Such a
+/// keystroke arrives at the input handler as text when the key listener leaves it alone; the rest
+/// are keys for the keymap. On macOS (`mac`) Option makes characters, so an Option keystroke
+/// types too unless `bound` says the keymap has a binding for its key (Shift+Alt+F, a user's
+/// alt+letter): then it is a key.
+pub fn types_text(k: &Keystroke, mac: bool, bound: impl FnOnce(&KeyEvent) -> bool) -> bool {
     let m = &k.modifiers;
-    let chord = m.control || m.platform || (m.alt && !cfg!(target_os = "macos"));
-    !chord
-        && k.key_char
-            .as_ref()
-            .is_some_and(|c| !c.is_empty() && !c.chars().any(char::is_control))
+    if m.control || m.platform {
+        return false;
+    }
+    if m.alt && (!mac || key_event(k).is_none_or(|ev| bound(&ev))) {
+        return false;
+    }
+    k.key_char
+        .as_ref()
+        .is_some_and(|c| !c.is_empty() && !c.chars().any(char::is_control))
 }
 
 /// gpui's held modifiers as crossterm's (the platform key is Super: Cmd on macOS).
@@ -187,21 +193,48 @@ mod tests {
         );
     }
 
+    fn text(k: &Keystroke, mac: bool, bound: bool) -> bool {
+        types_text(k, mac, |_| bound)
+    }
+
     #[test]
     fn plain_and_shifted_characters_type_text_but_chords_and_control_keys_do_not() {
-        assert!(types_text(&typed("a", "a", Modifiers::default())));
-        assert!(types_text(&typed("a", "A", Modifiers::shift())));
-        assert!(types_text(&typed("space", " ", Modifiers::default())));
+        assert!(text(&typed("a", "a", Modifiers::default()), false, false));
+        assert!(text(&typed("a", "A", Modifiers::shift()), false, false));
+        assert!(text(&typed("space", " ", Modifiers::default()), false, false));
         let ctrl = Modifiers {
             control: true,
             ..Default::default()
         };
-        assert!(!types_text(&typed("a", "a", ctrl)));
-        assert!(!types_text(&typed("enter", "\n", Modifiers::default())));
-        assert!(!types_text(&typed("tab", "\t", Modifiers::default())));
-        assert!(!types_text(&key("left")));
-        assert!(!types_text(&key("cmd-s")));
-        #[cfg(not(target_os = "macos"))]
-        assert!(!types_text(&typed("s", "s", Modifiers::alt())));
+        assert!(!text(&typed("a", "a", ctrl), false, false));
+        assert!(!text(&typed("enter", "\n", Modifiers::default()), false, false));
+        assert!(!text(&typed("tab", "\t", Modifiers::default()), false, false));
+        assert!(!text(&key("left"), false, false));
+        assert!(!text(&key("cmd-s"), true, false));
+    }
+
+    /// Alt is a chord off macOS; on macOS Option types unless the keymap binds the key.
+    #[test]
+    fn option_keystrokes_type_on_macos_unless_bound() {
+        let option_s = typed("s", "ß", Modifiers::alt());
+        assert!(!text(&option_s, false, false), "Alt+S is a key on Linux");
+        assert!(text(&option_s, true, false), "an unbound Option+S types its character");
+        assert!(!text(&option_s, true, true), "a bound one is a key");
+        let both = Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        let mut asked = None;
+        let k = typed("f", "Ï", both);
+        assert!(!types_text(&k, true, |ev| {
+            asked = Some((ev.code, ev.modifiers));
+            true
+        }));
+        assert_eq!(
+            asked,
+            Some((KeyCode::Char('f'), KeyModifiers::ALT | KeyModifiers::SHIFT)),
+            "the keymap is asked about the key, not the character"
+        );
     }
 }

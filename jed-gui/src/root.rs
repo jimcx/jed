@@ -105,7 +105,8 @@ impl Root {
     /// A key that isn't typing: through jed's keymap like a terminal's key. Typing is left to
     /// gpui, which gives it to the input method's handler (`input.rs`).
     fn key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if keys::types_text(&ev.keystroke) {
+        let mac = cfg!(target_os = "macos");
+        if keys::types_text(&ev.keystroke, mac, |key| self.app.binds(key)) {
             return;
         }
         if let Some(key) = keys::key_event(&ev.keystroke) {

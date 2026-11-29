@@ -216,6 +216,50 @@ fn gui_e_ime_bounds_are_cells_wide_not_bytes(cx: &mut TestAppContext) {
     assert_eq!(b.size.width, m.advance * 4.0, "two wide characters are four cells");
 }
 
+/// A window narrower than the gutter has no text columns: the input method's query still answers
+/// (a one-cell box) instead of panicking.
+#[gpui::test]
+fn gui_e_ime_bounds_survive_a_grid_with_no_text_columns(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    let b = root.update_in(&mut cx, |r, window, cx| {
+        r.frame.as_mut().unwrap().grid.text_cols = 0;
+        let bounds = r.frame.as_ref().unwrap().bounds;
+        r.bounds_for_range(0..3, bounds, window, cx)
+    });
+    let m = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().metrics.clone());
+    assert_eq!(b.map(|b| b.size.width), Some(m.advance));
+}
+
+/// A key the keymap binds runs its command and does not also type: Shift+Alt+I (cursors at line
+/// ends) with the character an Option key would make leaves the text alone.
+#[gpui::test]
+fn gui_e_a_bound_keystroke_runs_and_does_not_type(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "ab\ncd");
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.run_command(Command::SelectAll);
+        r.turn(cx);
+    });
+    let keystroke = gpui::Keystroke {
+        modifiers: Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        },
+        key: "i".into(),
+        key_char: Some("Ï".into()),
+    };
+    cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+    cx.run_until_parked();
+    assert_eq!(text(&root, &cx), "ab\ncd", "nothing typed");
+    let count = root.update(&mut cx, |r, _| r.app.active_mut().map(|(_, v)| v.selections.len()));
+    assert_eq!(count, Some(2), "the command ran: a cursor per line");
+}
+
 /// Text that doesn't fit a read-only or non-text view is dropped, not panicked on: the empty
 /// workspace has no editor.
 #[gpui::test]
