@@ -1029,11 +1029,13 @@ mod tests {
         let seen = server.requests();
         assert_eq!(seen[0].body, r#"{"body":"new\n\n<!-- jed:range=4-6 -->"}"#);
         assert_eq!(seen[1].method, "DELETE");
+        // Compared as values: another workspace member turns on serde_json's `preserve_order`.
+        let body = |i: usize| serde_json::from_str::<serde_json::Value>(&seen[i].body).unwrap();
         assert_eq!(
-            seen[2].body,
-            r#"{"body":"Changes requested","event":"REQUEST_CHANGES"}"#
+            body(2),
+            serde_json::json!({"body":"Changes requested","event":"REQUEST_CHANGES"})
         );
-        assert_eq!(seen[3].body, r#"{"body":"lgtm","event":"APPROVED"}"#);
+        assert_eq!(body(3), serde_json::json!({"body":"lgtm","event":"APPROVED"}));
         assert_eq!(seen[4].method, "DELETE");
         let bad = super::super::DraftRef {
             comment_id: "../x".into(),

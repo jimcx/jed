@@ -21,7 +21,7 @@ default member, so plain `cargo build --release` builds only `target/release/jed
 
 - **Fedora:** `sudo dnf install clang cmake pkgconf-pkg-config alsa-lib-devel fontconfig-devel freetype-devel openssl-devel vulkan-loader-devel wayland-devel libxcb-devel libX11-devel libxkbcommon-devel libxkbcommon-x11-devel` (plus a Vulkan driver, e.g. `mesa-vulkan-drivers`).
 - **Ubuntu / Debian:** `sudo apt install clang cmake pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev` (CI installs these on Linux).
-- **macOS:** Xcode itself (not only the command line tools): gpui's Metal shaders are compiled at build time with `xcrun metal`, so run `sudo xcode-select -s /Applications/Xcode.app`, accept the licence, and install the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`) if `metal` is missing. No other packages. (Only the command line tools: enable gpui_platform's `runtime_shaders` feature, which compiles the shaders at run time instead; not the default.)
+- **macOS:** Xcode itself (not only the command line tools): gpui's Metal shaders are compiled at build time with `xcrun metal`, so run `sudo xcode-select -s /Applications/Xcode.app`, accept the licence, and install the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`) if `xcrun -sdk macosx -f metal` finds nothing (CI does this on macOS). No other packages. (Only the command line tools: enable gpui_platform's `runtime_shaders` feature, which compiles the shaders at run time instead; not the default.)
 - Run it with `cargo run -p jed-gui` (Wayland, else X11).
 
 `jtui` holds: `paths` (per-app XDG dirs, `~` display, `file:line:col`), `url`, `socket` (socket dir

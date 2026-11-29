@@ -58,6 +58,11 @@ jobs:
             libfontconfig-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
 
+      # jed-gui's gpui compiles its Metal shaders with `xcrun -sdk macosx metal` / `metallib`.
+      - name: Install the Metal toolchain
+        if: runner.os == 'macOS'
+        run: xcrun -sdk macosx -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+
       - name: Format
         run: cargo fmt --all --check
 
