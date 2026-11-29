@@ -22,9 +22,13 @@ use crate::buffer::undo::EditKind;
 use crate::edit::WordWrap;
 use crate::editor_rows::{EditorRows, Overlay, editor_rows};
 use crate::explorer_rows::{ExplorerRow, explorer_rows};
+use crate::history;
+use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
 use crate::layout::{GroupId, SidePanel, bar_and_rest};
 use crate::mouse_target::{DragPoint, EditorHit, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
+use crate::scm_rows::{self, ScmRow, scm_rows};
 use crate::selection::{Selection, Selections};
+use crate::side_sections::split;
 use crate::tab_bar::{TabBar, tab_bar};
 use jtui::split::Divider;
 
@@ -601,6 +605,53 @@ pub struct SideExplorer {
     pub scroll: usize,
     /// The side panel has the keyboard (the selection shows in its active colour).
     pub focused: bool,
+    /// The rows the tree got of the body (the history sections below take the rest).
+    pub tree_rows: usize,
+    /// The File History section, when it shows (the body has room).
+    pub file_history: Option<SideHistory>,
+    /// The Git History section.
+    pub history: Option<SideHistory>,
+}
+
+/// The Source Control view as the side panel draws it.
+#[derive(Debug, Clone)]
+pub struct SideScm {
+    /// The branch line (`Status::label`); `None` without a repository.
+    pub branch: Option<String>,
+    /// Shown instead of the list: no repository, still reading, or no changes.
+    pub note: Option<&'static str>,
+    /// The rows the list got of the body (the COMMITS pane takes the rest).
+    pub list_rows: usize,
+    /// The visible rows (`scroll..`).
+    pub rows: Vec<ScmRow>,
+    pub count: usize,
+    pub scroll: usize,
+    /// The side panel has the keyboard (the selection shows in its active colour).
+    pub focused: bool,
+    /// The COMMITS pane under the list.
+    pub history: Option<SideHistory>,
+}
+
+/// Where a side panel pointer event lands beyond its target: the panel's width a border drag
+/// would set, and the numbers a history divider drag needs (rows of the body, as `split` counts).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SidePoint {
+    /// The pointer's column from the panel's left edge, plus one.
+    pub width: u16,
+    /// Body rows from the pointer's row to the panel's bottom.
+    pub to_bottom: u16,
+    /// The body's rows.
+    pub body: u16,
+}
+
+impl SidePoint {
+    /// Only the width (what a border drag reads).
+    pub fn width(width: u16) -> SidePoint {
+        SidePoint {
+            width,
+            ..SidePoint::default()
+        }
+    }
 }
 
 impl App {
@@ -617,12 +668,17 @@ impl App {
             .collect()
     }
 
-    /// Fits the Explorer to `height` rows and gives what it shows: the GUI's `ui::side`. The
-    /// history sections under the tree are the terminal's only (for now).
-    pub fn side_explorer(&mut self, height: usize) -> SideExplorer {
-        self.explorer.fit(height);
+    /// Fits the Explorer to a body of `body` rows (the tree and the history sections under it, as
+    /// `side_sections::split` divides them) and gives what it shows: the GUI's `ui::side`.
+    pub fn side_explorer(&mut self, body: usize) -> SideExplorer {
+        let (tree_rows, heights) = split(body.min(usize::from(u16::MAX)) as u16, &self.side_sections());
+        let tree_rows = usize::from(tree_rows);
+        self.explorer.fit(tree_rows);
         let drop = self.explorer_drop_target();
         let scroll = self.explorer.scroll;
+        let panel_focus = self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none();
+        let file_history = (heights[0] > 0).then(|| self.side_file_history(usize::from(heights[0]), panel_focus));
+        let history = (heights[1] > 0).then(|| self.side_git_history(false, usize::from(heights[1]), panel_focus));
         SideExplorer {
             header: self.workspace.name().to_uppercase(),
             rows: explorer_rows(
@@ -635,21 +691,160 @@ impl App {
             ),
             count: self.explorer.row_count(),
             scroll,
-            focused: self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none(),
+            focused: panel_focus,
+            tree_rows,
+            file_history,
+            history,
         }
+    }
+
+    /// The File History section in `height` rows (its divider and header included).
+    fn side_file_history(&mut self, height: usize, panel_focus: bool) -> SideHistory {
+        let view = &mut self.file_history_view;
+        let mut out = SideHistory {
+            title: "FILE HISTORY",
+            collapsed: view.collapsed(),
+            focused: panel_focus && view.focused(),
+            height,
+            top: 0,
+            len: view.entries.len(),
+            rows: Vec::new(),
+            note: None,
+        };
+        if out.collapsed || height <= 2 {
+            return out;
+        }
+        view.fit(height - 2);
+        out.top = view.scroll();
+        if view.entries.is_empty() {
+            out.note = Some(placeholder(view.loading, view.error.as_deref()));
+            return out;
+        }
+        let now = history::now_ms();
+        let selected = view.selected_row();
+        out.rows = view
+            .entries
+            .iter()
+            .enumerate()
+            .skip(out.top)
+            .take(height - 2)
+            .map(|(index, e)| HistoryRow {
+                index,
+                selected: selected == Some(index),
+                cells: HistoryCells::Entry(EntryText::new(e, now)),
+            })
+            .collect();
+        out
+    }
+
+    /// The Git History section (or, with `branch`, Source Control's COMMITS pane) in `height` rows.
+    fn side_git_history(&mut self, branch: bool, height: usize, panel_focus: bool) -> SideHistory {
+        let view = if branch {
+            &mut self.branch_history
+        } else {
+            &mut self.git_history
+        };
+        let mut out = SideHistory {
+            title: if branch { "COMMITS" } else { "GIT HISTORY" },
+            collapsed: view.collapsed(),
+            focused: panel_focus && view.focused(),
+            height,
+            top: 0,
+            len: view.row_count(),
+            rows: Vec::new(),
+            note: None,
+        };
+        if out.collapsed || height <= 2 {
+            return out;
+        }
+        view.fit(height - 2);
+        out.top = view.scroll();
+        out.len = view.row_count();
+        let commits = view.rows().len();
+        if commits == 0 {
+            out.note = Some(placeholder(view.loading, view.error.as_deref()));
+            return out;
+        }
+        let now = history::now_ms();
+        let selected = view.selected_row();
+        out.rows = (out.top..view.row_count().min(out.top + height - 2))
+            .map(|index| HistoryRow {
+                index,
+                selected: selected == Some(index),
+                cells: match view.commits.get(index) {
+                    Some(c) => HistoryCells::Commit(CommitText::new(c, now)),
+                    None => HistoryCells::Reading,
+                },
+            })
+            .collect();
+        out
+    }
+
+    /// Fits the Source Control view to a body of `body` rows (the list, then the COMMITS pane)
+    /// and gives what it shows: the GUI's `ui::scm`.
+    pub fn side_scm(&mut self, body: usize) -> SideScm {
+        let panel_focus = self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none();
+        let Some(status) = self.git.status.as_ref() else {
+            return SideScm {
+                branch: None,
+                note: Some(if self.git.running() {
+                    scm_rows::READING
+                } else {
+                    scm_rows::NO_REPO
+                }),
+                list_rows: body,
+                rows: Vec::new(),
+                count: 0,
+                scroll: 0,
+                focused: panel_focus,
+                history: None,
+            };
+        };
+        let branch = status.label();
+        let (list_rows, heights) = split(body.min(usize::from(u16::MAX)) as u16, &self.scm_sections());
+        let list_rows = usize::from(list_rows);
+        let mut out = SideScm {
+            branch: Some(branch),
+            note: None,
+            list_rows,
+            rows: Vec::new(),
+            count: 0,
+            scroll: 0,
+            focused: panel_focus,
+            history: None,
+        };
+        if status.entries.is_empty() {
+            out.note = Some(scm_rows::NO_CHANGES);
+        } else {
+            let view = &mut self.scm;
+            let rows = view.rows(status);
+            view.fit(&rows, list_rows);
+            let top = view.scroll(&rows);
+            let selected = view.selected_row(&rows);
+            out.rows = scm_rows(view, &rows, selected, top, list_rows);
+            out.count = rows.len();
+            out.scroll = top;
+        }
+        if heights[0] > 0 {
+            out.history = Some(self.side_git_history(true, usize::from(heights[0]), panel_focus));
+        }
+        out
     }
 
     /// Whether a drag that started in the side panel (its border, an Explorer row) is in
     /// progress: the frontend then sends the pointer's moves and release to `side_mouse`.
     pub fn side_dragging(&self) -> bool {
-        matches!(self.drag, Some(Drag::SideBorder | Drag::Explorer(_)))
+        matches!(
+            self.drag,
+            Some(Drag::SideBorder | Drag::Explorer(_) | Drag::HistoryDivider | Drag::FileHistoryDivider)
+        )
     }
 
     /// A pointer event over what the side panel or the activity bar shows. `target` is what is
-    /// under the pointer, `width` the panel's width in cells a drag of its border would set (the
-    /// pointer's column from the panel's left edge, plus one). A drag in progress takes its moves
-    /// and release; everything else goes to `mouse_on`.
-    pub fn side_mouse(&mut self, target: MouseTarget, width: u16, action: MouseAction) {
+    /// under the pointer, `at` where it is (the width a drag of the panel's border would set, the
+    /// rows a history divider drag needs). A drag in progress takes its moves and release;
+    /// everything else goes to `mouse_on`.
+    pub fn side_mouse(&mut self, target: MouseTarget, at: SidePoint, action: MouseAction) {
         use crossterm::event::{MouseButton, MouseEventKind};
         if action.kind != MouseEventKind::Moved {
             self.needs_redraw = true;
@@ -657,7 +852,11 @@ impl App {
         self.note_input();
         self.input_turn(|app| {
             let point = match app.drag {
-                Some(Drag::SideBorder) => DragPoint::SideWidth(width),
+                Some(Drag::SideBorder) => DragPoint::SideWidth(at.width),
+                Some(Drag::HistoryDivider | Drag::FileHistoryDivider) => DragPoint::SideSection {
+                    to_bottom: at.to_bottom,
+                    body: at.body,
+                },
                 Some(Drag::Explorer(_)) => DragPoint::Target(Box::new(target.clone())),
                 _ => DragPoint::None,
             };

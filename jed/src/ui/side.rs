@@ -14,6 +14,7 @@ use crate::app::{App, Focus};
 use crate::explorer_rows::explorer_rows;
 use crate::git::log::Commit;
 use crate::history;
+use crate::history_rows::{CommitText, EntryText, READING, placeholder};
 use crate::layout::{HistoryHit, ReviewHit, ScmHit, ScrollBarHit, ScrollTarget, SearchHit, SidePanel, ToolsHit};
 use crate::scrollbar::{Scroll, Scrollable};
 use crate::side_sections::split;
@@ -349,13 +350,7 @@ fn render_file_history(f: &mut Frame, section: Rect, app: &mut App) -> (HistoryH
     };
     if len == 0 {
         let dim = base.patch(theme.get("sideBar.dim"));
-        let text = if view.loading {
-            "Reading history…".to_string()
-        } else if let Some(error) = &view.error {
-            error.clone()
-        } else {
-            "No history".to_string()
-        };
+        let text = placeholder(view.loading, view.error.as_deref());
         out.set_stringn(list.x + 1, list.y, &text, list.width.saturating_sub(1) as usize, dim);
     } else {
         let now = history::now_ms();
@@ -372,12 +367,13 @@ fn render_file_history(f: &mut Frame, section: Rect, app: &mut App) -> (HistoryH
             }
             let mut x = list.x;
             let end = list.x + list.width;
+            let text = EntryText::new(e, now);
             for (text, style) in [
-                (format!(" {}", history::ago(e.time, now)), style),
+                (format!(" {}", text.ago), style),
                 ("  ".to_string(), style),
-                (history::size_label(e.size), style.patch(theme.get("fileHistory.size"))),
+                (text.size, style.patch(theme.get("fileHistory.size"))),
                 ("  ".to_string(), style),
-                (history::utc_label(e.time), style.patch(theme.get("fileHistory.date"))),
+                (text.date, style.patch(theme.get("fileHistory.date"))),
             ] {
                 if x >= end {
                     break;
@@ -468,13 +464,7 @@ pub(super) fn render_history(
 
     if len == 0 {
         let dim = base.patch(theme.get("sideBar.dim"));
-        let text = if history.loading {
-            "Reading history…".to_string()
-        } else if let Some(error) = &history.error {
-            error.clone()
-        } else {
-            "No history".to_string()
-        };
+        let text = placeholder(history.loading, history.error.as_deref());
         out.set_stringn(list.x + 1, list.y, &text, list.width.saturating_sub(1) as usize, dim);
     } else {
         let now = history::now_ms();
@@ -483,13 +473,7 @@ pub(super) fn render_history(
             if i == len {
                 // The walk goes on: its row under the commits.
                 let dim = base.patch(theme.get("sideBar.dim"));
-                out.set_stringn(
-                    list.x + 1,
-                    y,
-                    "Reading history…",
-                    list.width.saturating_sub(1) as usize,
-                    dim,
-                );
+                out.set_stringn(list.x + 1, y, READING, list.width.saturating_sub(1) as usize, dim);
                 continue;
             }
             let style = if selected == Some(i) {
@@ -518,9 +502,8 @@ fn draw_commit(out: &mut Cells, list: Rect, y: u16, commit: &Commit, style: Styl
     if width == 0 {
         return;
     }
-    let ago = history::ago((commit.time.max(0) as u64).saturating_mul(1000), now);
-    let author = commit.author.as_str();
-    let short = commit.short.as_str();
+    let text = CommitText::new(commit, now);
+    let (ago, author, short) = (text.ago, text.author.as_str(), text.short.as_str());
     let full = format!("{author}, {ago}  {short}");
     let no_author = format!("{ago}  {short}");
     let hash_only = short.to_string();
@@ -535,7 +518,7 @@ fn draw_commit(out: &mut Cells, list: Rect, y: u16, commit: &Commit, style: Styl
         (String::new(), 3)
     };
     let room = width.saturating_sub(suffix.width());
-    let summary = format!(" {}", cut(&commit.summary, room.saturating_sub(1)));
+    let summary = format!(" {}", cut(&text.summary, room.saturating_sub(1)));
     out.set_stringn(list.x, y, &summary, room, style);
     if kind == 3 {
         return;

@@ -15,9 +15,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::scrollbar;
 use crate::app::{App, Focus};
-use crate::git::Change;
 use crate::layout::{HistoryHit, ScmHit, ScrollBarHit, ScrollTarget, SidePanel};
-use crate::scm::{Row, Section};
+use crate::scm_rows::{NO_CHANGES, NO_REPO, READING, ScmRowKind, scm_rows};
 use crate::scrollbar::Scrollable;
 use crate::side_sections::split;
 
@@ -66,11 +65,7 @@ fn render_list(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ScmHit>, Opt
     let width = area.width as usize;
 
     let Some(status) = app.git.status.as_ref() else {
-        let text = if app.git.running() {
-            "Reading the git status…"
-        } else {
-            "The folder currently open doesn't have a git repository."
-        };
+        let text = if app.git.running() { READING } else { NO_REPO };
         wrap(out, area, text, dim);
         return (None, None);
     };
@@ -81,7 +76,7 @@ fn render_list(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ScmHit>, Opt
         ..area
     };
     if status.entries.is_empty() {
-        wrap(out, list, "No changes in the working tree.", dim);
+        wrap(out, list, NO_CHANGES, dim);
         let hit = ScmHit {
             list,
             ..ScmHit::default()
@@ -109,23 +104,18 @@ fn render_list(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ScmHit>, Opt
         list,
         ..ScmHit::default()
     };
-    for (i, row) in rows.iter().enumerate().skip(top).take(list.height as usize) {
-        let y = list.y + (i - top) as u16;
-        let key = row.key();
+    for row in scm_rows(view, &rows, selected, top, list.height as usize) {
+        let y = list.y + (row.index - top) as u16;
         // The picked files are drawn as selected, with their buttons (which act on all of them).
-        let is_selected = selected == Some(i) || view.is_picked(&key);
-        let style = if is_selected { base.patch(selected_style) } else { base };
-        if is_selected {
+        let style = if row.selected { base.patch(selected_style) } else { base };
+        if row.selected {
             out.set_style(Rect { y, height: 1, ..list }, style);
         }
-        let buttons = is_selected || view.hover.as_ref() == Some(&key);
-        let unstage = row.section() == Section::Staged;
-        let button = if unstage { "−" } else { "+" };
         let action = style.patch(theme.get("scm.action"));
         // The right edge: a header's count badge, a file's letter; the button left of it.
-        let (right, label) = match row {
-            Row::Header {
-                section,
+        let (right, label) = match &row.kind {
+            ScmRowKind::Header {
+                title,
                 count,
                 collapsed,
             } => {
@@ -133,45 +123,44 @@ fn render_list(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ScmHit>, Opt
                 let bx = list.x + list.width.saturating_sub(badge.width() as u16 + 1);
                 out.set_stringn(bx, y, &badge, badge.width(), style.patch(theme.get("scm.count")));
                 let marker = if *collapsed { "▸" } else { "▾" };
-                let text = format!(" {marker} {}", section.title());
+                let text = format!(" {marker} {title}");
                 (bx, (text, style.patch(theme.get("sideBar.header")), None))
             }
-            Row::File { entry, change, .. } => {
-                let d = change.decoration();
-                let colour = style.patch(theme.get(d.theme_key()));
+            ScmRowKind::File {
+                name,
+                dir,
+                letter,
+                theme_key,
+                deleted,
+            } => {
+                let colour = style.patch(theme.get(theme_key));
                 let lx = list.x + list.width.saturating_sub(2);
-                out.set_stringn(lx, y, d.letter().to_string(), 1, colour);
-                let name = entry
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                let dir = entry.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
-                let name_style = if *change == Change::Deleted {
+                out.set_stringn(lx, y, letter.to_string(), 1, colour);
+                let name_style = if *deleted {
                     colour.patch(theme.get("scm.deleted"))
                 } else {
                     colour
                 };
-                (lx, (format!("    {name}"), name_style, Some(dir)))
+                (lx, (format!("    {name}"), name_style, Some(dir.clone())))
             }
         };
-        let show_button = buttons && !matches!(row, Row::Header { count: 0, .. });
         let mut room = right.saturating_sub(list.x + 1) as usize;
-        if show_button && right >= list.x + 3 {
+        if let Some(unstage) = row.button
+            && right >= list.x + 3
+        {
             let r = Rect {
                 x: right - 2,
                 y,
                 width: 1,
                 height: 1,
             };
-            out.set_stringn(r.x, y, button, 1, action);
-            hit.buttons.push((r, key.clone(), unstage));
+            out.set_stringn(r.x, y, if unstage { "−" } else { "+" }, 1, action);
+            hit.buttons.push((r, row.key.clone(), unstage));
             room = room.saturating_sub(2);
-            if row.section() == Section::Changes && right >= list.x + 5 {
+            if row.discard && right >= list.x + 5 {
                 let r = Rect { x: right - 4, ..r };
                 out.set_stringn(r.x, y, "↶", 1, action);
-                hit.discards.push((r, key.clone()));
+                hit.discards.push((r, row.key.clone()));
                 room = room.saturating_sub(2);
             }
         }
@@ -184,7 +173,7 @@ fn render_list(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ScmHit>, Opt
                 out.set_stringn(end + 1, y, &dir, room - used - 1, dir_style);
             }
         }
-        hit.rows.push(key);
+        hit.rows.push(row.key);
     }
     (Some(hit), bar)
 }

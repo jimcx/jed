@@ -23,7 +23,17 @@ fn open(cx: &mut TestAppContext, text: &str) -> (Entity<Root>, VisualTestContext
     std::fs::write(&file, text).unwrap();
     std::fs::create_dir(dir.path().join("sub")).unwrap();
     std::fs::write(dir.path().join("sub/x.txt"), "x").unwrap();
-    let mut app = Loaded::scratch(dir.path(), Some(&file)).unwrap().into_app(false);
+    let (root, cx) = open_dir(cx, dir.path(), &file);
+    (root, cx, dir)
+}
+
+/// A window over a scratch app on `dir` with `file` open, drawn once.
+fn open_dir(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+    file: &std::path::Path,
+) -> (Entity<Root>, VisualTestContext) {
+    let mut app = Loaded::scratch(dir, Some(file)).unwrap().into_app(false);
     app.begin();
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |window, cx| {
@@ -37,7 +47,7 @@ fn open(cx: &mut TestAppContext, text: &str) -> (Entity<Root>, VisualTestContext
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     let root = window.root(&mut cx).unwrap();
     cx.run_until_parked();
-    (root, cx, dir)
+    (root, cx)
 }
 
 fn text(root: &Entity<Root>, cx: &VisualTestContext) -> String {
@@ -541,6 +551,7 @@ fn until(root: &Entity<Root>, cx: &mut VisualTestContext, done: impl Fn(&jed::gu
         }
         root.update(cx, |r, cx| {
             r.app.pump_app_events();
+            r.app.fire_due_timers();
             r.turn(cx);
         });
         cx.run_until_parked();
@@ -678,4 +689,161 @@ fn gui_g_dragging_a_row_onto_a_folder_moves_the_file(cx: &mut TestAppContext) {
     release(&mut cx, onto);
     until(&root, &mut cx, |_| dir.path().join("sub/a.txt").exists());
     assert!(!dir.path().join("a.txt").exists());
+}
+
+/// A window over a repository whose `a.txt` has a commit, then an edit and an untracked file;
+/// Source Control shown and its status read.
+fn open_repo(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "-m",
+        "first",
+    ]);
+    std::fs::write(root.join("a.txt"), "two\n").unwrap();
+    std::fs::write(root.join("new.txt"), "n\n").unwrap();
+    let (root, cx) = open_dir(cx, dir.path(), &dir.path().join("a.txt"));
+    (root, cx, dir)
+}
+
+/// The window point `dx` pixels left of the panel's right edge, in body row `n`.
+fn row_edge(root: &Entity<Root>, cx: &VisualTestContext, n: usize, dx: f32) -> Point<Pixels> {
+    let s = side_state(root, cx);
+    point(
+        s.layout.left + s.layout.width - gpui::px(dx),
+        s.layout.body_top + gpui::px(ROW_H * (n as f32 + 0.5)),
+    )
+}
+
+/// Source Control's rows take presses (a header collapses its files), hovering a row shows its
+/// buttons and a press on the `+` stages the file.
+#[gpui::test]
+fn gui_g_scm_rows_collapse_hover_and_stage(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_repo(cx);
+    run(&root, &mut cx, Command::FocusScm);
+    until(&root, &mut cx, |a| {
+        !a.git.running() && a.git.status.as_ref().is_some_and(|s| s.entries.len() == 2)
+    });
+    cx.run_until_parked();
+    let rows = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.scm.height);
+    assert!(rows(&root, &cx) > 0, "the list was fitted to the body");
+
+    // Row 0 is the Changes header: a press collapses it, another expands it.
+    let header = row_point(&root, &cx, 0);
+    click_at(&mut cx, header);
+    let shown = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            let status = r.app.git.status.as_ref().unwrap();
+            r.app.scm.rows(status).len()
+        })
+    };
+    assert_eq!(shown(&root, &cx), 1);
+    click_at(&mut cx, header);
+    assert_eq!(shown(&root, &cx), 3);
+
+    // Hovering the untracked file's row (body row 2) gives it a button, leaving the panel takes
+    // it away.
+    let over = row_point(&root, &cx, 2);
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    cx.run_until_parked();
+    let hover = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.scm.hover.clone());
+    assert!(hover(&root, &cx).is_some(), "the row under the pointer is hovered");
+    // The `+` sits left of the letter: 8px padding, a 12px letter, a 6px gap, a 16px button.
+    let plus = row_edge(&root, &cx, 2, 8. + 12. + 6. + 8.);
+    click_at(&mut cx, plus);
+    until(&root, &mut cx, |a| {
+        a.git.status.as_ref().is_some_and(|s| {
+            s.entries
+                .iter()
+                .any(|e| e.staged.is_some() && e.path.to_string_lossy().ends_with("new.txt"))
+        })
+    });
+    // Moving over the panel's blank space (the branch line is no row) takes the hover away.
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(hover(&root, &cx).is_some());
+    let branch = point(
+        over.x,
+        side_state(&root, &cx).layout.body_top - gpui::px(side::HEADER_H / 2.),
+    );
+    cx.simulate_mouse_move(branch, None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(hover(&root, &cx).is_none(), "the branch line has no row to hover");
+    // Hover again, then leave the panel for the activity bar, which has no move handler: only
+    // the panel's own hover end can clear it.
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(hover(&root, &cx).is_some());
+    cx.simulate_mouse_move(point(gpui::px(10.), over.y), None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(hover(&root, &cx).is_none(), "leaving the panel clears the hover");
+    // The same into the editor.
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(hover(&root, &cx).is_some());
+    cx.simulate_mouse_move(point(gpui::px(900.), gpui::px(300.)), None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(hover(&root, &cx).is_none(), "leaving the panel clears the hover");
+}
+
+/// A history header press collapses its section, and dragging a divider resizes it (the drag
+/// leaves the divider's element, so `Root` resolves the pointer against the layout).
+#[gpui::test]
+fn gui_g_history_sections_collapse_and_resize(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_repo(cx);
+    until(&root, &mut cx, |a| !a.git.running() && a.git.status.is_some());
+    cx.run_until_parked();
+    let region = |root: &Entity<Root>, cx: &VisualTestContext| {
+        side_state(root, cx)
+            .regions
+            .into_iter()
+            .flatten()
+            .find(|r| matches!(r.kind, side::RegionKind::GitHistory { .. }))
+            .expect("the Git History section shows")
+    };
+    let g = region(&root, &cx);
+    // The header is the section's second row.
+    let at = row_point(&root, &cx, g.first + 1);
+    click_at(&mut cx, at);
+    assert!(root.read_with(&cx, |r, _| r.app.git_history.collapsed()));
+    let at = row_point(&root, &cx, region(&root, &cx).first + 1);
+    click_at(&mut cx, at);
+    assert!(!root.read_with(&cx, |r, _| r.app.git_history.collapsed()));
+
+    // Drag the divider up four rows.
+    let g = region(&root, &cx);
+    let from = row_point(&root, &cx, g.first);
+    press(&mut cx, from, 1);
+    assert!(root.read_with(&cx, |r, _| r.app.side_dragging()));
+    let to = row_point(&root, &cx, g.first - 4);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    let after = region(&root, &cx);
+    assert_eq!(after.rows, g.rows + 4, "the section grew by the dragged rows");
 }

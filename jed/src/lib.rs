@@ -97,6 +97,7 @@ mod hex_tests;
 #[cfg(test)]
 mod hist_versions_tests;
 mod history;
+mod history_rows;
 #[cfg(test)]
 mod history_stream_tests;
 #[cfg(test)]
@@ -197,6 +198,7 @@ mod review_links_tests;
 mod review_pending_replies_tests;
 mod review_write;
 mod scm;
+mod scm_rows;
 mod scrollbar;
 mod search;
 mod search_view;
@@ -746,7 +748,7 @@ pub fn load() -> Result<Loaded, ExitCode> {
 pub mod gui {
     pub use crate::app::{
         ActivityItem, App, Deadline, Drag, EditorGrid, EventSource, Focus, GroupContent, GroupFrame, Mode,
-        SideExplorer, Wake, WorkspaceFrame,
+        SideExplorer, SidePoint, SideScm, Wake, WorkspaceFrame,
     };
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
@@ -754,9 +756,12 @@ pub mod gui {
     pub use crate::edit::{CursorStyle, Settings};
     pub use crate::editor_rows::*;
     pub use crate::explorer_rows::{ExplorerRow, RenameField};
+    pub use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
     pub use crate::layout::{ACTIVITY_WIDTH, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, SidePanel};
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
+    pub use crate::scm::RowKey as ScmRowKey;
+    pub use crate::scm_rows::{ScmRow, ScmRowKind};
     pub use crate::splash::{Item as SplashItem, items as splash_items};
     pub use crate::tab_bar::{Keys, Op as TabOp, TabBar};
     pub use crate::theme::Theme;

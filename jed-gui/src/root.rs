@@ -12,7 +12,7 @@ use gpui::{
 };
 use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
 use jed::gui::pos::ByteIdx;
-use jed::gui::{App, EventSource, MouseAction, MouseTarget};
+use jed::gui::{App, EventSource, MouseAction, MouseTarget, SidePoint};
 use tokio::sync::Notify;
 
 use crate::editor::{EditorElement, Frame, Metrics};
@@ -196,6 +196,16 @@ impl Root {
         );
     }
 
+    /// The pointer moved over a side panel element (`target`): Source Control's hover.
+    pub fn side_move(&mut self, target: MouseTarget, cx: &mut Context<Self>) {
+        if self.side.is_none() {
+            return;
+        };
+        let action = MouseAction::new(MouseEventKind::Moved, (0, 0));
+        self.app.side_mouse(target, SidePoint::default(), action);
+        self.turn(cx);
+    }
+
     /// The pointer during a drag that began in the side panel (the border, an Explorer row):
     /// resolved against the last layout, wherever it is.
     fn side_pointer(&mut self, what: Pointer, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
@@ -224,7 +234,7 @@ impl Root {
             // Only the activity bar is there.
             let mut action = MouseAction::new(kind, (0, (position.y / px(side::ACTIVITY_W)) as u16));
             action.modifiers = keys::modifiers(&modifiers);
-            self.app.side_mouse(target, 0, action);
+            self.app.side_mouse(target, SidePoint::default(), action);
             self.turn(cx);
             return;
         };
@@ -239,7 +249,7 @@ impl Root {
         };
         let mut action = MouseAction::new(kind, at);
         action.modifiers = keys::modifiers(&modifiers);
-        self.app.side_mouse(target, layout.width_at(position.x), action);
+        self.app.side_mouse(target, layout.point_at(position), action);
         self.turn(cx);
     }
 
@@ -259,7 +269,7 @@ impl Root {
         let target = state.layout.target_at(position, &state);
         for _ in 0..(whole.abs() as usize).min(30) {
             let action = MouseAction::new(kind, (0, 0));
-            self.app.side_mouse(target.clone(), 0, action);
+            self.app.side_mouse(target.clone(), SidePoint::default(), action);
         }
         if whole != 0. {
             self.turn(cx);
