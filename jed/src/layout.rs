@@ -214,7 +214,8 @@ pub fn compute_with(
     }
 }
 
-/// Where each clickable thing was drawn in the last frame.
+/// Where each clickable thing was drawn in the last frame: the terminal frontend's, written by
+/// `ui::render` and read only by `app/mouse_hit.rs` (a pixel frontend has its own geometry).
 #[derive(Debug, Clone, Default)]
 pub struct HitMap {
     pub regions: Regions,
@@ -629,6 +630,8 @@ pub fn bar_and_rest(rect: Rect, metrics: jtui::tabs::TabMetrics, at_bottom: bool
     (bar, rest)
 }
 
+/// What a cell of the terminal frontend's `HitMap` is: the first step of `app/mouse_hit.rs`, which
+/// turns it into the frontend-neutral `mouse_target::MouseTarget`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Icon(SidePanel),

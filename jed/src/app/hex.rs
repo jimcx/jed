@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{MouseButton, MouseEventKind};
 
 use super::files::{FileEvent, Loaded, OpenRequest};
 use super::mouse::Drag;
@@ -18,7 +18,7 @@ use crate::command::Command;
 use crate::group::{Tab, TextTab};
 use crate::hex::{self, HexDoc, HexTab};
 use crate::indentation::Indentation;
-use crate::layout::Hit;
+use crate::mouse_target::{DragPoint, HexPart, MouseAction, MouseTarget, ViewPoint};
 use crate::palette::Picker;
 use crate::view::View;
 
@@ -601,59 +601,53 @@ impl App {
         }
     }
 
+    /// The pointer moved with a byte selection in group `g`'s hex tab started: it follows the
+    /// pointer, wherever it goes.
+    pub(super) fn hex_drag(&mut self, g: crate::layout::GroupId, point: &DragPoint) {
+        let DragPoint::Hex(cell) = point else { return };
+        if let Some(h) = self.groups.get_mut(g).and_then(|g| g.active_hex_mut())
+            && let Some((offset, _)) = h.offset_at(cell.row, cell.col, true)
+        {
+            h.move_to(offset, true);
+        }
+    }
+
     /// The mouse over a group's hex tab: the wheel scrolls it (without focusing), a click puts
     /// the cursor on the byte under it in that column (Shift: extends the selection) and starts
     /// a drag selecting from there, wherever the pointer then goes. False for other events and
     /// groups not showing a hex tab.
-    pub(super) fn hex_mouse(&mut self, m: &MouseEvent, hit: Hit) -> bool {
-        if let (MouseEventKind::Drag(MouseButton::Left), Some(Drag::Hex(g))) = (m.kind, &self.drag) {
-            let g = *g;
-            let Some(rows) = self.hits.group(g).map(|h| h.text) else {
-                return true;
-            };
-            let row = m.row.saturating_sub(rows.y) as usize;
-            let col = m.column.saturating_sub(rows.x) as usize;
-            if let Some(h) = self.groups.get_mut(g).and_then(|g| g.active_hex_mut())
-                && let Some((offset, _)) = h.offset_at(row, col, true)
-            {
-                h.move_to(offset, true);
-            }
-            return true;
-        }
-        let Hit::Editor(g) = hit else { return false };
-        let rows = self.hits.group(g).map(|h| h.text).unwrap_or_default();
-        let panel = self.hits.group(g).and_then(|h| h.hex.clone());
+    pub(super) fn hex_mouse(&mut self, target: &MouseTarget, a: &MouseAction) -> bool {
+        let MouseTarget::Editor(e) = target else { return false };
+        let g = e.group;
+        let ViewPoint::Hex(point) = &e.view else {
+            return false;
+        };
         let order = self.hex_order();
         let Some(h) = self.groups.get_mut(g).and_then(|g| g.active_hex_mut()) else {
             return false;
         };
-        match m.kind {
+        match a.kind {
             MouseEventKind::ScrollUp => h.scroll_by(-WHEEL_ROWS),
             MouseEventKind::ScrollDown => h.scroll_by(WHEEL_ROWS),
             MouseEventKind::Down(MouseButton::Left) => {
-                let p = ratatui::layout::Position { x: m.column, y: m.row };
-                if let Some(panel) = &panel {
-                    // The data inspector: the header's byte order, a row (selected for Copy Value).
-                    if let Some((_, kind)) = panel.follow.iter().find(|(r, _)| r.contains(p)) {
-                        let (kind, at) = (*kind, panel.offset);
-                        h.inspected_row = Some((kind, at));
+                // The data inspector: the header's byte order, a row (selected for Copy Value).
+                match point.part {
+                    HexPart::Follow(kind) => {
+                        h.inspected_row = Some((kind, point.offset));
                         self.focus_group(g);
                         self.hex_follow(Some(kind));
                         return true;
                     }
-                    if panel.toggle.contains(p) {
-                        self.hex_byte_order = Some(order.toggle());
-                    } else if let Some((_, kind)) = panel.rows.iter().find(|(r, _)| r.contains(p)) {
-                        h.inspected_row = Some((*kind, panel.offset));
-                    }
+                    HexPart::Toggle => self.hex_byte_order = Some(order.toggle()),
+                    HexPart::Row(kind) => h.inspected_row = Some((kind, point.offset)),
+                    HexPart::None => {}
                 }
-                if rows.contains(p)
-                    && let Some((offset, column)) =
-                        h.offset_at((m.row - rows.y) as usize, (m.column - rows.x) as usize, false)
+                if let Some(cell) = point.cell
+                    && let Some((offset, column)) = h.offset_at(cell.row, cell.col, false)
                 {
                     h.column = column;
-                    h.move_to(offset, m.modifiers.contains(KeyModifiers::SHIFT));
-                    self.drag = Some(Drag::Hex(g));
+                    h.move_to(offset, a.shift());
+                    self.drag_start(Drag::Hex(g));
                 }
                 self.focus_group(g);
             }

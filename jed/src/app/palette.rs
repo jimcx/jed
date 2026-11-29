@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyEvent, MouseButton, MouseEventKind};
 
 use super::config::ConfigEvent;
 use super::files::FileEvent;
-use super::mouse::{Drag, FieldTarget, field_at};
+use super::mouse::{Drag, FieldTarget};
 use super::{App, AppEvent, Focus, Level};
 use crate::buffer::{Buffer, pos};
 use crate::command::{Command, PaletteCommand as P};
@@ -19,6 +19,7 @@ use crate::explorer;
 use crate::field::Outcome;
 use crate::hex;
 use crate::logging;
+use crate::mouse_target::{MouseAction, PalettePart};
 use crate::mru;
 use crate::palette::{self, Action, FileMatcher, Mode, Palette, Picker};
 use crate::paths;
@@ -516,20 +517,17 @@ impl App {
 
     /// Mouse while the palette is open: click the input (the cursor there, a drag selects; it
     /// takes every mouse event, so unlike the other fields it keeps the drag here), click a row
-    /// to accept it, wheel to scroll, click outside to close it.
-    pub(super) fn palette_mouse(&mut self, m: MouseEvent) {
-        let Some(hit) = self.hits.palette else { return };
-        if self.palette.is_none() {
+    /// to accept it, wheel to scroll, click outside to close it. Its drag goes through
+    /// `drag_move` / `drag_end`.
+    pub(super) fn palette_mouse(&mut self, part: &PalettePart, a: &MouseAction) {
+        if self.palette.is_none() || *part == PalettePart::Undrawn {
             return;
         }
-        let inside = |r: ratatui::layout::Rect| {
-            m.column >= r.x && m.column < r.x + r.width && m.row >= r.y && m.row < r.y + r.height
-        };
-        if matches!(m.kind, MouseEventKind::Down(_)) {
+        if matches!(a.kind, MouseEventKind::Down(_)) {
             // A press while a drag is armed means its release was lost (as `mouse::left_click`).
             self.drag = None;
         }
-        match m.kind {
+        match a.kind {
             MouseEventKind::ScrollUp => {
                 if let Some(p) = &mut self.palette {
                     p.scroll_by(-WHEEL_ROWS);
@@ -540,36 +538,21 @@ impl App {
                     p.scroll_by(WHEEL_ROWS);
                 }
             }
-            MouseEventKind::Down(MouseButton::Left) if inside(hit.input) => {
-                let count = self.clicks.click(Instant::now(), m.column, m.row);
-                let shift = m.modifiers.contains(KeyModifiers::SHIFT);
-                let at = self
-                    .palette
-                    .as_ref()
-                    .map(|p| field_at(&p.field, hit.input, hit.input_scroll, m.column));
-                if let (Some(at), Some(p)) = (at, self.palette.as_mut()) {
-                    p.field.click(at, count, shift);
+            MouseEventKind::Down(MouseButton::Left) if let PalettePart::Input(at) = part => {
+                let count = self.clicks.click(Instant::now(), a.at.0, a.at.1);
+                if let Some(p) = self.palette.as_mut() {
+                    p.field.click(*at, count, a.shift());
                 }
-                self.drag = Some(Drag::Field(FieldTarget::Palette));
+                self.drag_start(Drag::Field(FieldTarget::Palette));
             }
-            MouseEventKind::Down(MouseButton::Left) if inside(hit.rows) => {
+            MouseEventKind::Down(MouseButton::Left) if let PalettePart::Row(index) = part => {
                 let Some(p) = &mut self.palette else { return };
-                let index = p.scroll + (m.row - hit.rows.y) as usize;
-                if index < p.rows.len() {
-                    p.select(index);
+                if *index < p.rows.len() {
+                    p.select(*index);
                     self.accept_palette();
                 }
             }
-            MouseEventKind::Down(_) if !inside(hit.area) => self.close_palette(),
-            MouseEventKind::Drag(MouseButton::Left) if matches!(self.drag, Some(Drag::Field(FieldTarget::Palette))) => {
-                let at = self
-                    .palette
-                    .as_ref()
-                    .map(|p| field_at(&p.field, hit.input, hit.input_scroll, m.column));
-                if let (Some(at), Some(p)) = (at, self.palette.as_mut()) {
-                    p.field.drag_to(at);
-                }
-            }
+            MouseEventKind::Down(_) if *part == PalettePart::Outside => self.close_palette(),
             MouseEventKind::Up(MouseButton::Left) => {
                 if matches!(self.drag, Some(Drag::Field(FieldTarget::Palette))) {
                     self.drag = None;

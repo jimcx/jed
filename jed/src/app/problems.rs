@@ -2,8 +2,6 @@
 //! hiding and focusing the panel, the list's keys and clicks, opening a problem, and next /
 //! previous problem (F8 / Shift+F8).
 
-use crossterm::event::MouseEvent;
-
 use super::files::Goto;
 use super::{App, Focus, Level, Message};
 use crate::command::ProblemsCommand as P;
@@ -186,13 +184,9 @@ impl App {
     /// A click in the Problems list: the row is selected and the list gets the keys; a problem
     /// row opens with the focus staying in the list, a double click (also on a file row: its
     /// first problem) opens it and focuses the editor. Elsewhere in the panel: the keys only.
-    pub(super) fn problems_click(&mut self, m: MouseEvent, count: u8) {
+    pub(super) fn problems_click(&mut self, row: Option<&crate::grouped::RowKey>, count: u8) {
         self.ui.focus = Focus::Panel;
-        let Some(hit) = self.hits.panel_list.take() else { return };
-        let at = ratatui::layout::Position { x: m.column, y: m.row };
-        if hit.list.contains(at)
-            && let Some(key) = hit.rows.get((at.y - hit.list.y) as usize)
-        {
+        if let Some(key) = row {
             let files = problems::files(&self.lsp.diagnostics, &self.buffers);
             self.problems.list.select_key(&files, key);
             if key.1 > 0 || count >= 2 {
@@ -204,7 +198,6 @@ impl App {
                 }
             }
         }
-        self.hits.panel_list = Some(hit);
     }
 
     /// The mouse wheel over the panel scrolls its list.

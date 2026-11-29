@@ -19,6 +19,7 @@ use crate::git::Repo;
 use crate::git::log;
 use crate::git_history::{GitHistory, HistoryList, HistoryStream};
 use crate::layout::SidePanel;
+use crate::mouse_target::DragPoint;
 use crate::scrollbar::Scrollable;
 use crate::side_sections::{Section, dragged_height, split};
 
@@ -281,16 +282,16 @@ impl App {
         ]
     }
 
-    /// A divider drag of section `i` (see `side_sections`) with the pointer on `row`: the
+    /// A divider drag of section `i` (see `side_sections`) with the pointer `to_bottom` rows above the panel's last row: the
     /// section reaches the body's end (the side panel's last row, above the status bar), less the
     /// sections below it.
-    pub(super) fn drag_side_section(&mut self, i: usize, row: u16) {
-        let Some(side) = self.hits.regions.side else { return };
-        let bottom = side.y + side.height;
-        let body = bottom.saturating_sub(side.y + 2);
+    pub(super) fn drag_side_section(&mut self, i: usize, point: &DragPoint) {
+        let DragPoint::SideSection { to_bottom, body } = *point else {
+            return;
+        };
         let (_, heights) = split(body, &self.side_sections());
         let below: u16 = heights[i + 1..].iter().sum();
-        let want = bottom.saturating_sub(below).saturating_sub(row);
+        let want = to_bottom.saturating_sub(below);
         let height = dragged_height(body, &heights, i, want);
         match i {
             0 => self.file_history_view.section_height = height,

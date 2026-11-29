@@ -5,13 +5,13 @@
 //! edge: the nearer quarter of an editor is its band, and a drop there splits the group on that
 //! side, the new split taking the tab (`ui` shades the band while dragging).
 
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 
 use super::mouse::Drag;
 use super::{App, Focus};
 use crate::group::{Tab, TabIdentity, is_terminal_group};
 use crate::layout::{DropSide, GroupId};
-use jtui::split::{gap_at, snap_side};
+use crate::mouse_target::DragPoint;
 
 /// An in-flight tab drag: the tab's group and index where it started, and where it would land
 /// (`None` while the pointer is not over a target).
@@ -49,36 +49,11 @@ pub enum TabDrop {
 /// Whether a tab dragged out of group `from` (`shell`: it is a terminal) may land in group `to`.
 /// Only terminals dock in the terminal area, from the area or an editor group; a terminal may
 /// drop on any editor group.
-fn can_dock(from: GroupId, to: GroupId, shell: bool) -> bool {
+pub(super) fn can_dock(from: GroupId, to: GroupId, shell: bool) -> bool {
     !is_terminal_group(to) || is_terminal_group(from) || shell
 }
 
 impl App {
-    /// Where a tab dragged out of `from` and dropped at (`x`, `y`) would land: a gap in the tab bar
-    /// under the pointer, or a group's editor (on an edge band, or its centre). Anywhere else (a
-    /// divider, the side panel, the status bar, a group `can_dock` refuses) there is no target.
-    pub(super) fn tab_drop_at(&self, from: GroupId, index: usize, x: u16, y: u16) -> Option<TabDrop> {
-        let shell = self
-            .any_group(from)
-            .is_some_and(|g| matches!(g.tabs.get(index), Some(Tab::Shell(_))));
-        if shell && !self.ui.terminal_visible && self.hits.terminal_strip.is_some_and(|r| r.contains(Position { x, y }))
-        {
-            return Some(TabDrop::TerminalStrip);
-        }
-        let mut dockable = self.hits.groups.iter().filter(|g| can_dock(from, g.id, shell));
-        if let Some(group) = dockable.clone().find(|g| g.tab_bar.contains(Position { x, y })) {
-            return Some(TabDrop::TabBar {
-                group: group.id,
-                index: gap_at(group.tabs.iter().map(|t| (t.index, t.x0, t.x1)), x),
-            });
-        }
-        let group = dockable.find(|g| g.editor.contains(Position { x, y }))?;
-        Some(TabDrop::Editor {
-            group: group.id,
-            side: snap_side(group.editor, x, y),
-        })
-    }
-
     /// The gap a drop in `group` would land in, while a tab is being dragged: the drop marker's
     /// cell for that group (`ui::tabs::render`). Any group's bar can take the tab; an editor
     /// target shows no marker (the shade marks the zone there instead).
@@ -149,11 +124,9 @@ impl App {
     }
 
     /// Follows the pointer during a tab drag: records the target for the drop marker.
-    pub(super) fn tab_drag_to(&mut self, x: u16, y: u16) {
-        let Some(Drag::Tab(drag)) = &self.drag else {
-            return;
-        };
-        let target = self.tab_drop_at(drag.from, drag.index, x, y);
+    pub(super) fn tab_drag_to(&mut self, point: &DragPoint) {
+        let DragPoint::Tab(target) = point else { return };
+        let target = *target;
         if let Some(Drag::Tab(drag)) = &mut self.drag {
             drag.target = target;
         }
@@ -163,7 +136,7 @@ impl App {
     /// group's bar at the gap there, into the editor it is over, or splits that editor's group
     /// on the side its pointer is in and moves it into the new split. A drop on its own group's
     /// editor's centre, with no target, or after Esc moves nothing. The drag is cleared either way.
-    pub(super) fn finish_tab_drag(&mut self, x: u16, y: u16) {
+    pub(super) fn finish_tab_drag(&mut self, point: &DragPoint) {
         let Some(Drag::Tab(drag)) = self.drag.take() else {
             return;
         };
@@ -178,7 +151,7 @@ impl App {
         {
             return;
         }
-        let Some(target) = self.tab_drop_at(drag.from, drag.index, x, y) else {
+        let DragPoint::Tab(Some(target)) = *point else {
             return;
         };
         let (group, at) = match target {

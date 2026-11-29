@@ -7,28 +7,34 @@
 
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{MouseButton, MouseEventKind};
+use ratatui::layout::Rect;
 
 use super::files::Goto;
 use super::{App, AppEvent, Focus, Level};
 use crate::command::Command;
 use crate::group::is_terminal_group;
-use crate::layout::{DropSide, GroupId, Hit};
+use crate::layout::{DropSide, GroupId};
+use crate::mouse_target::{MouseAction, MouseTarget};
 use crate::palette::Picker;
 use crate::tasks::select;
 
 impl App {
     /// A Cmd/Ctrl+left press on a link-like word of a shell or task tab: starts resolving it.
     /// False for any other event or cell, which then goes on as a normal click.
-    pub(super) fn terminal_link_click(&mut self, hit: Hit, m: MouseEvent) -> bool {
-        let link = KeyModifiers::CONTROL | KeyModifiers::SUPER;
-        if m.kind != MouseEventKind::Down(MouseButton::Left) || !m.modifiers.intersects(link) {
+    pub(super) fn terminal_link_click(&mut self, target: &MouseTarget, a: &MouseAction) -> bool {
+        if a.kind != MouseEventKind::Down(MouseButton::Left) || !a.ctrl_or_cmd() {
             return false;
         }
-        let Some((run, area)) = self.terminal_run(hit) else {
+        let Some((run, tp)) = self.terminal_run_for(target) else {
             return false;
         };
-        let cell = select::screen_cell(run.screen().screen(), area, m.column, m.row);
+        let cell = select::screen_cell(
+            run.screen().screen(),
+            Rect::new(0, 0, tp.width, tp.height),
+            tp.col,
+            tp.row,
+        );
         // A program's OSC 8 hyperlink first: a web one opens in the browser, a local file in the
         // editor; any other scheme (or another machine's file) is left to the text under it.
         let hyperlink = run.link_at(cell);
@@ -71,8 +77,8 @@ impl App {
             None => name.to_string(),
         };
         // A shell in an editor group stays on screen: the file opens beside it.
-        let from = match hit {
-            Hit::Editor(g) if !is_terminal_group(g) => Some(g),
+        let from = match target {
+            MouseTarget::Editor(e) if !is_terminal_group(e.group) => Some(e.group),
             _ => None,
         };
         let (root, tx) = (self.workspace.root.clone(), self.tx.clone());

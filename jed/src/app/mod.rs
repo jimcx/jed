@@ -41,6 +41,7 @@ mod lsp;
 mod markdown;
 mod mode;
 mod mouse;
+mod mouse_hit;
 mod navigation;
 mod palette;
 mod problems;
@@ -67,7 +68,7 @@ mod side;
 mod spell;
 mod spell_cmd;
 mod syntax;
-mod tab_drag;
+pub(crate) mod tab_drag;
 pub(crate) mod tab_tip;
 mod tasks;
 mod term_link;
@@ -1365,19 +1366,10 @@ impl App {
                     self.paste(&text);
                 }
             }
-            Event::Mouse(m) if self.prompt.is_none() && self.cheat_sheet.is_some() => self.cheat_sheet_mouse(m),
-            Event::Mouse(m) if self.prompt.is_none() && self.keys.is_some() => self.keyboard_shortcuts_mouse(m),
-            Event::Mouse(m) if self.prompt.is_none() && self.palette.is_some() => {
-                self.palette_mouse(m);
-                self.pointer = self.pointer_at(m.column, m.row);
-                self.pointer_cell = Some((m.column, m.row));
-            }
-            Event::Mouse(m) if self.prompt.is_none() => self.handle_mouse(m),
-            // A prompt swallows the mouse; only its input has the I-beam.
-            Event::Mouse(m) => {
-                self.pointer = self.pointer_at(m.column, m.row);
-                self.pointer_cell = Some((m.column, m.row));
-            }
+            // The terminal frontend: the pointer resolved to a `MouseTarget` (`mouse_hit.rs`), then
+            // the shared handling (`mouse.rs`). A prompt swallows the mouse; the overlays (cheat
+            // sheet, Keyboard Shortcuts, palette) take every event.
+            Event::Mouse(m) => self.handle_mouse(m),
             // A release never runs a binding or touches other state; only a shell or task program
             // that asked for releases (kitty flag 2) gets it, when nothing else has the keys.
             Event::Key(key)

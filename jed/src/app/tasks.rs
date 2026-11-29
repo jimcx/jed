@@ -2,7 +2,7 @@
 //! (`app.tasks`, a `tasks::Tasks`) shown one per bottom-panel tab (`PanelTab::Task`, drawn by
 //! `ui::task`): kill, close, scroll, and the keys / pastes the focused tab sends to its task.
 
-use crossterm::event::{KeyEvent, KeyModifiers, MouseEvent};
+use crossterm::event::{KeyEvent, KeyModifiers};
 
 use super::{App, Focus, Level};
 use crate::clipboard::Copied;
@@ -321,7 +321,7 @@ impl App {
     }
 
     /// A click in a task tab's terminal: the tab gets the keys.
-    pub(super) fn task_click(&mut self, _m: MouseEvent) {
+    pub(super) fn task_click(&mut self) {
         if let Some(id) = self.shown_task() {
             self.focus_panel(PanelTab::Task(id));
         }

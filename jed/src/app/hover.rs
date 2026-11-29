@@ -17,7 +17,7 @@
 
 use std::time::Instant;
 
-use crossterm::event::{MouseEvent, MouseEventKind};
+use crossterm::event::MouseEventKind;
 use lsp_types::{HoverProviderCapability, ServerCapabilities};
 use serde_json::Value;
 
@@ -27,7 +27,8 @@ use crate::buffer::BufferId;
 use crate::buffer::pos::{self, ByteIdx, DisplayCol};
 use crate::diagnostics::{self, Diagnostic};
 use crate::hover::{self, Popup, Rest};
-use crate::layout::{GroupId, Hit};
+use crate::layout::GroupId;
+use crate::mouse_target::{DiffPoint, MouseAction, MouseTarget, ViewPoint};
 
 /// A server's hover, read: its lines and the range it's about (if it said).
 type Answer = (Vec<hover::Line>, Option<(ByteIdx, ByteIdx)>);
@@ -228,15 +229,15 @@ impl App {
     /// A mouse event, before anything else sees it: true when the popup takes it (it's over the
     /// popup). Moves start the resting timer over text; clicks, the wheel and drags elsewhere
     /// close the popup.
-    pub(super) fn hover_mouse(&mut self, m: &MouseEvent, hit: Hit) -> bool {
-        let over = hit == Hit::Hover;
-        match m.kind {
+    pub(super) fn hover_mouse(&mut self, a: &MouseAction, hit: &MouseTarget) -> bool {
+        let over = matches!(hit, MouseTarget::Hover { .. });
+        match a.kind {
             MouseEventKind::Moved => {
                 if over {
                     self.hover.rest = None;
                     return true;
                 }
-                let target = self.hover_target(m.column, m.row);
+                let target = self.hover_target(hit);
                 self.hover.mouse = target.map(|(g, b, _, w)| (g, b, w));
                 if let Some(p) = &self.hover.popup {
                     let on = target.is_some_and(|(g, b, at, _)| {
@@ -268,13 +269,13 @@ impl App {
                 false
             }
             MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                if over && self.hover.popup.as_ref().is_some_and(|p| p.link_row == Some(m.row)) =>
+                if matches!(hit, MouseTarget::Hover { link: true }) =>
             {
                 self.open_hover_fixes();
                 true
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if over => {
-                let delta = if m.kind == MouseEventKind::ScrollUp {
+                let delta = if a.kind == MouseEventKind::ScrollUp {
                     -POPUP_WHEEL
                 } else {
                     POPUP_WHEEL
@@ -296,45 +297,26 @@ impl App {
     /// same-class characters there. `None` past a row's text, on blank space or off the text,
     /// unless a squiggle is drawn on that cell (a diagnostic on whitespace, at a line end, or the
     /// cell past an empty line). While wrapping the cell is on one of its line's screen rows.
-    fn hover_target(&mut self, x: u16, y: u16) -> Option<(GroupId, BufferId, ByteIdx, (ByteIdx, ByteIdx))> {
-        let Hit::Editor(g) = self.hits.hit(x, y) else {
+    fn hover_target(&mut self, t: &MouseTarget) -> Option<(GroupId, BufferId, ByteIdx, (ByteIdx, ByteIdx))> {
+        let MouseTarget::Editor(e) = t else {
             return None;
         };
-        if self.groups.get(g).is_some_and(|g| g.active_diff().is_some()) {
-            return self.diff_hover_target(g, x, y);
+        let g = e.group;
+        if let ViewPoint::Diff(d) = &e.view {
+            return self.diff_hover_target(g, d);
         }
-        let text = self.hits.group(g)?.text;
-        if !text.contains(ratatui::layout::Position { x, y }) {
+        let ViewPoint::Text(Some(tp)) = &e.view else {
+            return None;
+        };
+        if !tp.in_text || tp.past_end {
             return None;
         }
-        let settings = self.settings.clone();
         let tab = self.groups.get_mut(g)?.active_tab_mut()?;
         let buf = self.buffers.get(tab.buffer)?;
         let rope = &buf.rope;
-        let tab_width = settings.for_buffer(buf).tab_width;
-        let dy = (y - text.y) as usize;
         // The line, the byte the cell is on, and whether the cell is over the row's text (vs at
         // or past its end, where only an empty line's squiggle is drawn).
-        let (line, at, over, at_end) = if tab.view.wrapping && tab.view.width > 0 {
-            let (revision, width) = (tab.view.revision, tab.view.width);
-            let (top, top_row) = (tab.view.top_line(), tab.view.top_row());
-            let (line, sub) = tab.view.rows_down(rope, top, top_row, dy);
-            let layout = tab.view.wrap.layout(rope, revision, line, width, tab_width);
-            let sub = sub.min(layout.len() - 1);
-            let within = DisplayCol(((x - text.x) as usize).saturating_sub(layout.rows()[sub].col.0));
-            let at = ByteIdx(pos::line_start(rope, line).0 + layout.byte_at(sub, within).0);
-            let width = layout.row_width(sub);
-            (line, at, within < width, within == width)
-        } else {
-            let line = tab.view.top_line() + dy;
-            if line >= pos::line_count(rope) {
-                return None;
-            }
-            let l = pos::Line::new(rope, line);
-            let col = DisplayCol(tab.view.left_col + (x - text.x) as usize);
-            let end_col = l.col(l.end(), tab_width);
-            (line, l.byte_at_col(col, tab_width), col < end_col, col == end_col)
-        };
+        let (line, at, over, at_end) = (tp.line, tp.at, tp.over, tp.at_end);
         let l = pos::Line::new(rope, line);
         let squiggled = |at| !marks_at(buf, at, true).is_empty();
         let at = if over {
@@ -355,24 +337,21 @@ impl App {
     fn diff_hover_target(
         &self,
         g: GroupId,
-        x: u16,
-        y: u16,
+        point: &DiffPoint,
     ) -> Option<(GroupId, BufferId, ByteIdx, (ByteIdx, ByteIdx))> {
         let d = self.groups.get(g)?.active_diff().filter(|d| d.pair.is_review())?;
-        let h = self.hits.group(g)?.diff.as_ref()?;
-        let p = ratatui::layout::Position { x, y };
-        let text_x = h.text_x[1];
-        if !h.rows.contains(p) || x < text_x {
+        let cell = point.cell.as_ref()?;
+        if !cell.in_right_text {
             return None;
         }
-        let line = d.rows().get(d.row_at(d.top + (y - h.rows.y) as usize)?)?.right?;
+        let line = d.rows().get(d.row_at(d.top + cell.row)?)?.right?;
         let buffer = self.buffer_of(&d.path)?;
         let buf = self.buffers.get(buffer)?;
         let rope = &buf.rope;
         super::diff_edit::shown_line(d, rope, true, line)?;
         let l = pos::Line::new(rope, line);
         let tab_width = self.settings.for_buffer(buf).tab_width;
-        let col = DisplayCol(d.left_col + (x - text_x) as usize);
+        let col = DisplayCol(d.left_col + cell.dx[1] as usize);
         if col >= l.col(l.end(), tab_width) {
             return None;
         }

@@ -77,6 +77,8 @@ mod group;
 mod grouped;
 #[cfg(test)]
 mod gui_b_tests;
+#[cfg(test)]
+mod gui_c_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
@@ -144,6 +146,7 @@ mod milestone8_tests;
 mod milestone9_tests;
 #[cfg(test)]
 mod milestone_tests;
+mod mouse_target;
 #[cfg(test)]
 mod mr_review_tests;
 mod mru;

@@ -12,14 +12,12 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use crossterm::event::{KeyModifiers, MouseEvent};
-use ratatui::layout::Position;
-
 use super::{App, Focus, Level, Prompt};
 use crate::buffer::BufferId;
 use crate::command::ScmCommand as C;
 use crate::git::stage;
-use crate::layout::{Hit, SidePanel};
+use crate::layout::SidePanel;
+use crate::mouse_target::{MouseAction, MouseTarget, ScmPart, ScmPoint, SideHit};
 use crate::scm::{self, Row, RowKey, Section};
 
 impl App {
@@ -327,41 +325,38 @@ impl App {
     /// Ctrl+click (Cmd+click: mouse reports carry Ctrl, rarely Cmd) picks a file or unpicks it,
     /// Shift+click picks the files from the last one clicked; neither opens a diff. The view
     /// takes the keys.
-    pub(super) fn scm_click(&mut self, m: MouseEvent, count: u8) {
+    pub(super) fn scm_click(&mut self, point: Option<&ScmPoint>, a: &MouseAction, count: u8) {
         self.ui.focus = Focus::SidePanel;
         self.branch_history.set_focused(false);
-        let Some(hit) = self.hits.scm.clone() else { return };
-        let at = Position { x: m.column, y: m.row };
-        if hit.refresh.contains(at) {
+        let Some(point) = point else { return };
+        if point.part == ScmPart::Refresh {
             self.execute(crate::command::Command::ScmRefresh);
             return;
         }
         let Some(status) = self.git.status.as_ref() else { return };
         let rows = self.scm.rows(status);
-        if let Some((_, key)) = hit.discards.iter().find(|(r, _)| r.contains(at)) {
-            if self.scm.focus_key(&rows, key) {
-                self.scm_discard();
+        match &point.part {
+            ScmPart::Discard(key) => {
+                if self.scm.focus_key(&rows, key) {
+                    self.scm_discard();
+                }
+                return;
             }
-            return;
-        }
-        if let Some((_, key, unstage)) = hit.buttons.iter().find(|(r, ..)| r.contains(at)) {
-            if self.scm.focus_key(&rows, key) {
-                self.scm_stage(*unstage);
+            ScmPart::Button(key, unstage) => {
+                if self.scm.focus_key(&rows, key) {
+                    self.scm_stage(*unstage);
+                }
+                return;
             }
-            return;
+            _ => {}
         }
-        if !hit.list.contains(at) {
-            return;
-        }
-        let Some(key) = hit.rows.get((at.y - hit.list.y) as usize) else {
-            return;
-        };
+        let ScmPart::Row(key) = &point.part else { return };
         if matches!(key, RowKey::File(..)) {
-            if m.modifiers.contains(KeyModifiers::SHIFT) {
+            if a.shift() {
                 self.scm.pick_range(&rows, key);
                 return;
             }
-            if m.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) {
+            if a.ctrl_or_cmd() {
                 self.scm.toggle_pick(&rows, key);
                 return;
             }
@@ -378,14 +373,10 @@ impl App {
     /// A right-click in the view: on a Merge Changes file, its row is selected, the view takes the
     /// keys and the menu to resolve it using ours / theirs opens below the pointer. Elsewhere
     /// nothing.
-    pub(super) fn scm_menu(&mut self, at: (u16, u16)) {
-        let Some(hit) = self.hits.scm.clone() else { return };
+    pub(super) fn scm_menu(&mut self, at: (u16, u16), point: Option<&ScmPoint>) {
+        let Some(point) = point else { return };
         let Some(status) = self.git.status.as_ref() else { return };
-        let p = Position { x: at.0, y: at.1 };
-        if !hit.list.contains(p) {
-            return;
-        }
-        let Some(key @ RowKey::File(Section::MergeChanges, _)) = hit.rows.get((p.y - hit.list.y) as usize) else {
+        let Some(key @ RowKey::File(Section::MergeChanges, _)) = &point.row else {
             return;
         };
         let rows = self.scm.rows(status);
@@ -409,11 +400,9 @@ impl App {
     }
 
     /// The pointer moved: the row under it (its buttons are drawn), if over the view's list.
-    pub(super) fn scm_hover(&mut self, m: &MouseEvent, hit: Hit) {
-        let over = match (&self.hits.scm, hit) {
-            (Some(h), Hit::SidePanel) if h.list.contains(Position { x: m.column, y: m.row }) => {
-                h.rows.get((m.row - h.list.y) as usize).cloned()
-            }
+    pub(super) fn scm_hover(&mut self, target: &MouseTarget) {
+        let over = match target {
+            MouseTarget::SidePanel(SideHit::Scm(Some(p))) => p.row.clone(),
             _ => None,
         };
         if over != self.scm.hover {

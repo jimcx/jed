@@ -3,10 +3,10 @@
 
 use std::time::Instant;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::files::Goto;
-use super::mouse::{Drag, FieldTarget, field_at};
+use super::mouse::{Drag, FieldTarget};
 use super::{App, AppEvent, Focus, Level};
 use crate::buffer::pos;
 use crate::command::SearchCommand as S;
@@ -14,6 +14,7 @@ use crate::diff_view::{DiffTab, Pair};
 use crate::field::{Outcome, TextField};
 use crate::group::Tab;
 use crate::layout::SidePanel;
+use crate::mouse_target::{MouseAction, MouseTarget, SearchPart, SearchPoint, SideHit};
 use crate::path_filter;
 use crate::search::SearchError;
 use crate::search_view::{Input, Target};
@@ -396,87 +397,81 @@ impl App {
     /// result row (selected, and the list takes the keys): a match opens with the focus staying
     /// in the list, a double click opens a match or a file's first match and focuses the editor;
     /// anywhere else the query takes the keys.
-    pub(super) fn search_click(&mut self, m: MouseEvent, count: u8) {
+    pub(super) fn search_click(&mut self, point: Option<&SearchPoint>, a: &MouseAction, count: u8) {
         self.ui.focus = Focus::SidePanel;
-        let Some(hit) = self.hits.search.take() else { return };
-        let at = ratatui::layout::Position { x: m.column, y: m.row };
-        let input = [Input::Query, Input::Include, Input::Exclude]
-            .into_iter()
-            .zip(hit.inputs)
-            .find(|(_, r)| r.contains(at));
-        let toggle = [S::ToggleCase, S::ToggleWholeWord, S::ToggleRegex, S::ToggleIgnored]
-            .into_iter()
-            .zip(hit.toggles)
-            .find(|(_, r)| r.contains(at));
-        let input = input.or_else(|| hit.replace.contains(at).then_some((Input::Replace, hit.replace)));
-        let dismiss = hit.dismiss.iter().find(|(r, _)| r.contains(at));
-        let replace_row = hit.replace_row.iter().find(|(r, _)| r.contains(at));
-        let chevron = hit.chevrons.iter().find(|(r, _)| r.contains(at));
-        if let Some((cmd, _)) = toggle {
-            self.search_command(cmd);
-        } else if hit.replace_all.contains(at) {
-            self.search_command(S::ReplaceAll);
-        } else if let Some((_, key)) = replace_row {
-            self.search_view.list_focused = true;
-            if let Some(results) = &self.search {
-                self.search_view.select_key(results, key);
-            }
-            if let Some(scope) = self.replace_scope(key) {
-                self.search_replace(scope);
-            }
-        } else if let Some((_, key)) = dismiss {
-            self.search_view.list_focused = true;
-            self.search_dismiss(key);
-        } else if let Some((_, path)) = chevron
-            && let Some(results) = &mut self.search
-            && let Some(i) = results.file_index(path)
-        {
-            self.search_view.list_focused = true;
-            let collapse = !results.files[i].collapsed;
-            self.search_view.set_collapsed(results, path, collapse);
-            self.search_view.select_key(results, &(path.clone(), 0));
-        } else if hit.details.contains(at) {
-            self.search_command(S::ToggleDetails);
-        } else if hit.replace_toggle.contains(at) {
-            self.search_command(S::ToggleReplace);
-        } else if let Some((input, rect)) = input {
-            self.search_view.input = input;
-            self.search_view.list_focused = false;
-            // The cursor goes where clicked (a drag then selects); Shift extends.
-            let (scroll, text) = match input {
-                Input::Query => (hit.input_scrolls[0], &mut self.search_view.query),
-                Input::Include => (hit.input_scrolls[1], &mut self.search_view.include),
-                Input::Exclude => (hit.input_scrolls[2], &mut self.search_view.exclude),
-                Input::Replace => (hit.replace_scroll, &mut self.search_view.replace),
-            };
-            let at = field_at(text, rect, scroll, m.column);
-            text.click(at, count, m.modifiers.contains(KeyModifiers::SHIFT));
-            self.drag = Some(Drag::Field(FieldTarget::Search(input)));
-        } else if hit.list.contains(at) {
-            let row = hit.rows.get((at.y - hit.list.y) as usize);
-            if let (Some(key), Some(results)) = (row, &mut self.search) {
+        let Some(point) = point else { return };
+        match &point.part {
+            SearchPart::Toggle(cmd) => self.search_command(*cmd),
+            SearchPart::ReplaceAll => self.search_command(S::ReplaceAll),
+            SearchPart::ReplaceRow(key) => {
                 self.search_view.list_focused = true;
-                self.search_view.select_key(results, key);
-                if key.1 > 0 || count >= 2 {
-                    let target = self.search_view.target(results);
-                    if let Some(t) = target {
-                        self.open_search_target(t, count >= 2);
-                    }
+                if let Some(results) = &self.search {
+                    self.search_view.select_key(results, key);
+                }
+                if let Some(scope) = self.replace_scope(key) {
+                    self.search_replace(scope);
                 }
             }
-        } else {
-            self.search_view.list_focused = false;
+            SearchPart::Dismiss(key) => {
+                self.search_view.list_focused = true;
+                self.search_dismiss(key);
+            }
+            SearchPart::Chevron(path) => {
+                if let Some(results) = &mut self.search
+                    && let Some(i) = results.file_index(path)
+                {
+                    self.search_view.list_focused = true;
+                    let collapse = !results.files[i].collapsed;
+                    self.search_view.set_collapsed(results, path, collapse);
+                    self.search_view.select_key(results, &(path.clone(), 0));
+                } else if let Some(key) = &point.row {
+                    // Not a file with results: the click is on the row.
+                    self.search_row_click(key, count);
+                } else if point.list_row.is_none() {
+                    self.search_view.list_focused = false;
+                }
+            }
+            SearchPart::Details => self.search_command(S::ToggleDetails),
+            SearchPart::ReplaceToggle => self.search_command(S::ToggleReplace),
+            SearchPart::Input(input, at) => {
+                self.search_view.input = *input;
+                self.search_view.list_focused = false;
+                // The cursor goes where clicked (a drag then selects); Shift extends.
+                let text = match input {
+                    Input::Query => &mut self.search_view.query,
+                    Input::Include => &mut self.search_view.include,
+                    Input::Exclude => &mut self.search_view.exclude,
+                    Input::Replace => &mut self.search_view.replace,
+                };
+                text.click(*at, count, a.shift());
+                self.drag_start(Drag::Field(FieldTarget::Search(*input)));
+            }
+            SearchPart::Row(key) => self.search_row_click(key, count),
+            // In the list below its rows: nothing.
+            SearchPart::Elsewhere if point.list_row.is_some() => {}
+            SearchPart::Elsewhere => self.search_view.list_focused = false,
         }
-        self.hits.search = Some(hit);
+    }
+
+    /// A click on a results row: selected, the list takes the keys; a match opens (a file row on
+    /// a double click).
+    fn search_row_click(&mut self, key: &crate::search_view::RowKey, count: u8) {
+        if let Some(results) = &mut self.search {
+            self.search_view.list_focused = true;
+            self.search_view.select_key(results, key);
+            if key.1 > 0 || count >= 2 {
+                let target = self.search_view.target(results);
+                if let Some(t) = target {
+                    self.open_search_target(t, count >= 2);
+                }
+            }
+        }
     }
 
     /// The pointer moved: the results row under it (its `×` is drawn), if over the view's list.
-    pub(super) fn search_hover(&mut self, m: &MouseEvent, hit: crate::layout::Hit) {
-        let at = ratatui::layout::Position { x: m.column, y: m.row };
-        let over = match (&self.hits.search, hit) {
-            (Some(h), crate::layout::Hit::SidePanel) if h.list.contains(at) => {
-                h.rows.get((m.row - h.list.y) as usize).cloned()
-            }
+    pub(super) fn search_hover(&mut self, target: &MouseTarget) {
+        let over = match target {
+            MouseTarget::SidePanel(SideHit::Search(Some(p))) => p.row.clone(),
             _ => None,
         };
         if over != self.search_view.hover {
@@ -486,15 +481,13 @@ impl App {
     }
 
     /// The mouse wheel over the Search view scrolls its results; the hovered row becomes the
-    /// one now under the pointer (its `×` moves with it).
-    pub(super) fn search_scroll(&mut self, delta: isize, m: &MouseEvent) {
+    /// one now under the pointer (its `×` moves with it). `list_row`: the pointer's row within
+    /// the results list, when it is over it.
+    pub(super) fn search_scroll(&mut self, delta: isize, list_row: Option<usize>) {
         let Some(results) = &self.search else { return };
         self.search_view.scroll_by(results, delta);
-        let at = ratatui::layout::Position { x: m.column, y: m.row };
-        if let Some(h) = &self.hits.search
-            && h.list.contains(at)
-        {
-            let row = self.search_view.scroll(results) + (m.row - h.list.y) as usize;
+        if let Some(i) = list_row {
+            let row = self.search_view.scroll(results) + i;
             self.search_view.hover = crate::search_view::rows(results, row, 1).first().map(|s| s.key());
         }
     }
@@ -708,15 +701,13 @@ mod tests {
             TabTip => app.tab_tip.test_arm(at),
             TouchHold => {
                 app.drag = Some(super::super::mouse::Drag::Press {
-                    hit: crate::layout::Hit::TabBar(0),
+                    target: crate::mouse_target::MouseTarget::TabBar(0),
                     gesture: jtui::touch::Press::new((0, 0)),
                     deadline: at,
-                    event: crossterm::event::MouseEvent {
-                        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
-                        column: 0,
-                        row: 0,
-                        modifiers: crossterm::event::KeyModifiers::NONE,
-                    },
+                    event: crate::mouse_target::MouseAction::new(
+                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                        (0, 0),
+                    ),
                 })
             }
             Completion => {

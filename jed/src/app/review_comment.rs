@@ -20,8 +20,9 @@ use crate::buffer::Buffer;
 use crate::buffer::pos::ByteIdx;
 use crate::command::{Command, ReviewCommand as C};
 use crate::edit;
-use crate::layout::{BlockHit, GroupId};
+use crate::layout::GroupId;
 use crate::logs::Tool;
+use crate::mouse_target::BlockPoint;
 use crate::review_blocks::{self, Role, ThreadBlock};
 use crate::review_drafts::{Draft, DraftStore};
 use crate::selection::{Selection, Selections};
@@ -573,7 +574,7 @@ impl App {
 
     /// A click in a comment box's block `b` of group `g` at screen `(col, row)`: the caret to the
     /// text under it, or a button.
-    pub(super) fn composer_click(&mut self, g: GroupId, b: &BlockHit, col: u16, row: u16) {
+    pub(super) fn composer_click(&mut self, g: GroupId, b: &BlockPoint) {
         let label = self.submit_label();
         let Some(c) = &self.composer else { return };
         let active = self
@@ -584,14 +585,14 @@ impl App {
         if !active {
             return;
         }
-        let rel = b.first + (row - b.rect.y) as usize;
+        let rel = b.rel;
         let text = c.text();
-        let width = (b.rect.width as usize).saturating_sub(2);
+        let width = (b.width as usize).saturating_sub(2);
         let rows = review_blocks::composer_rows(&text, width).len();
-        let x = col.saturating_sub(b.rect.x) as usize;
+        let x = b.x;
         if rel == 1 {
             let kind = self.review.review().map_or(crate::forge::Kind::GitHub, |r| r.kind);
-            if let Some((_, style)) = review_blocks::composer_tool_cols(kind, b.rect.width as usize)
+            if let Some((_, style)) = review_blocks::composer_tool_cols(kind, b.width as usize)
                 .into_iter()
                 .find(|(cols, _)| cols.contains(&x))
             {
@@ -605,7 +606,7 @@ impl App {
             self.composer_changed();
         } else if rel == rows + 2 {
             let now = self.composer_now_offered(c);
-            for (cols, button) in review_blocks::composer_button_cols(label, now, b.rect.width as usize) {
+            for (cols, button) in review_blocks::composer_button_cols(label, now, b.width as usize) {
                 if cols.contains(&x) {
                     match button {
                         review_blocks::ComposerButton::Submit => self.composer_save(),

@@ -10,14 +10,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{MouseButton, MouseEventKind};
 
 use super::{App, AppEvent, Level, Prompt};
 use crate::buffer::BufferId;
 use crate::buffer::change::{Assoc, ChangeSet};
 use crate::buffer::pos::{self, ByteIdx};
 use crate::git::{Change, Hunk, Repo, diff, stage};
-use crate::layout::{GroupId, Hit};
+use crate::layout::GroupId;
+use crate::mouse_target::{MouseAction, MouseTarget, PeekPart, ViewPoint};
 use crate::quick_diff::{self, Computed, Job, Mark, Want};
 use crate::selection::{Selection, Selections};
 
@@ -734,66 +735,60 @@ impl App {
         }
     }
 
-    /// The gutter marker under a screen cell: its group and line. The marker is drawn on the
-    /// line's first row, so while wrapping the screen row maps through the rows and only a first
-    /// row is a hit.
-    fn marker_at(&mut self, x: u16, y: u16) -> Option<(GroupId, usize)> {
-        let Hit::Editor(g) = self.hits.hit(x, y) else {
-            return None;
-        };
-        let text = self.hits.group(g)?.text;
-        if text.x == 0 || x + 1 != text.x || y < text.y || y >= text.y + text.height {
-            return None;
-        }
-        let tab = self.groups.get_mut(g)?.active_tab_mut()?;
-        let buf = self.buffers.get(tab.buffer)?;
-        let dy = (y - text.y) as usize;
-        let line = if tab.view.wrapping && tab.view.width > 0 {
-            let (top, top_row) = (tab.view.top_line(), tab.view.top_row());
-            let (line, sub) = tab.view.rows_down(&buf.rope, top, top_row, dy);
-            if sub != 0 {
-                return None;
-            }
-            line
-        } else {
-            tab.view.top_line() + dy
-        };
-        buf.quick_diff.at_line(&buf.rope, line).map(|_| (g, line))
-    }
-
-    /// A plain click in a group's editor: on a gutter marker it opens (or closes) the peek.
-    pub(super) fn gutter_click(&mut self, m: &MouseEvent) -> bool {
-        let Some((group, line)) = self.marker_at(m.column, m.row) else {
+    /// A plain click in a group's gutter on `line`'s first row: on a gutter marker it opens (or
+    /// closes) the peek. False when the line has no marker.
+    pub(super) fn gutter_click(&mut self, group: GroupId, line: usize) -> bool {
+        if !self.marker_on(group, line) {
             return false;
-        };
+        }
         self.focus_group(group);
         self.open_peek(group, line)
     }
 
-    /// First in `handle_mouse` (after the hover's): events over the peek stop there (a click on
+    /// Whether `line` of `group`'s text tab has a gutter marker.
+    fn marker_on(&self, group: GroupId, line: usize) -> bool {
+        let Some(tab) = self.groups.get(group).and_then(|g| g.active_tab()) else {
+            return false;
+        };
+        self.buffers
+            .get(tab.buffer)
+            .is_some_and(|buf| buf.quick_diff.at_line(&buf.rope, line).is_some())
+    }
+
+    /// First in the mouse chain (after the hover's): events over the peek stop there (a click on
     /// Stage stages, on × closes); a click elsewhere closes it (a click on its own marker only
     /// that) and goes on.
-    pub(super) fn peek_mouse(&mut self, m: &MouseEvent, hit: Hit) -> bool {
+    pub(super) fn peek_mouse(&mut self, a: &MouseAction, target: &MouseTarget) -> bool {
         let Some(peek) = &self.quick_diff.peek else {
             return false;
         };
         let (group, lines) = (peek.group, peek.lines.clone());
-        let down = matches!(m.kind, MouseEventKind::Down(MouseButton::Left));
-        if hit == Hit::QuickDiff {
-            if down && let Some(h) = self.hits.quick_diff {
-                let p = ratatui::layout::Position { x: m.column, y: m.row };
-                if h.stage.contains(p) {
-                    self.stage_peek();
-                } else if h.close.contains(p) {
-                    self.close_peek();
+        let down = matches!(a.kind, MouseEventKind::Down(MouseButton::Left));
+        if let MouseTarget::QuickDiff(part) = target {
+            if down {
+                match part {
+                    PeekPart::Stage => self.stage_peek(),
+                    PeekPart::Close => self.close_peek(),
+                    PeekPart::Body => {}
                 }
             }
             return true;
         }
-        if matches!(m.kind, MouseEventKind::Down(_)) {
-            let own = self
-                .marker_at(m.column, m.row)
-                .is_some_and(|(g, line)| g == group && lines.contains(&line));
+        if matches!(a.kind, MouseEventKind::Down(_)) {
+            let own = match target {
+                MouseTarget::Editor(e) => match &e.view {
+                    ViewPoint::Text(Some(tp)) => {
+                        tp.marker_col
+                            && tp.first_row
+                            && !tp.past_end
+                            && e.group == group
+                            && lines.contains(&tp.line)
+                            && self.marker_on(group, tp.line)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
             self.close_peek();
             return own;
         }

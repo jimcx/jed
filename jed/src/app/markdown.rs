@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{MouseButton, MouseEventKind};
 
 use super::mouse::Drag;
 use super::{App, AppEvent, Level};
@@ -17,9 +17,10 @@ use crate::buffer::pos;
 use crate::clipboard::Copied;
 use crate::command::Command;
 use crate::group::Tab;
-use crate::layout::{Hit, SplitDir};
+use crate::layout::SplitDir;
 use crate::markdown::{self, Doc};
 use crate::markdown_tab::{MarkdownTab, SYNC_LIMIT};
+use crate::mouse_target::{DragPoint, MouseAction, MouseTarget, ViewPoint};
 use crate::syntax::Language;
 
 /// How long after the source's last edit its previews are rendered again.
@@ -263,30 +264,29 @@ impl App {
         true
     }
 
+    /// The pointer moved with a selection in group `g`'s preview started: the caret follows it.
+    pub(super) fn markdown_drag(&mut self, g: crate::layout::GroupId, point: &DragPoint) {
+        let DragPoint::Markdown(cell) = point else { return };
+        if let Some(t) = self.groups.get_mut(g).and_then(|g| g.active_markdown_mut()) {
+            t.click(cell.row, cell.col, true);
+        }
+    }
+
     /// The mouse over a group's preview: the wheel scrolls it (without focusing; sideways with
     /// Shift or a sideways wheel), a click puts the caret under the pointer (Shift: extends the
     /// selection) and starts a drag selecting from there. False for other events and groups not
     /// showing a preview.
-    pub(super) fn markdown_mouse(&mut self, m: &MouseEvent, hit: Hit) -> bool {
-        if let (MouseEventKind::Drag(MouseButton::Left), Some(Drag::Markdown(g))) = (m.kind, &self.drag) {
-            let g = *g;
-            let Some(rows) = self.hits.group(g).map(|h| h.text) else {
-                return true;
-            };
-            let row = m.row.saturating_sub(rows.y) as usize;
-            let col = m.column.saturating_sub(rows.x) as usize;
-            if let Some(t) = self.groups.get_mut(g).and_then(|g| g.active_markdown_mut()) {
-                t.click(row, col, true);
-            }
-            return true;
-        }
-        let Hit::Editor(g) = hit else { return false };
-        let rows = self.hits.group(g).map(|h| h.text).unwrap_or_default();
+    pub(super) fn markdown_mouse(&mut self, target: &MouseTarget, a: &MouseAction) -> bool {
+        let MouseTarget::Editor(e) = target else { return false };
+        let g = e.group;
+        let ViewPoint::Markdown(cell) = &e.view else {
+            return false;
+        };
         let Some(t) = self.groups.get_mut(g).and_then(|g| g.active_markdown_mut()) else {
             return false;
         };
-        let shift = m.modifiers.contains(KeyModifiers::SHIFT);
-        match m.kind {
+        let shift = a.shift();
+        match a.kind {
             MouseEventKind::ScrollUp if shift => t.scroll_cols(-WHEEL_COLS),
             MouseEventKind::ScrollDown if shift => t.scroll_cols(WHEEL_COLS),
             MouseEventKind::ScrollUp => t.scroll_by(-WHEEL_ROWS),
@@ -294,10 +294,9 @@ impl App {
             MouseEventKind::ScrollLeft => t.scroll_cols(-WHEEL_COLS),
             MouseEventKind::ScrollRight => t.scroll_cols(WHEEL_COLS),
             MouseEventKind::Down(MouseButton::Left) => {
-                let p = ratatui::layout::Position { x: m.column, y: m.row };
-                if rows.contains(p) {
-                    t.click((m.row - rows.y) as usize, (m.column - rows.x) as usize, shift);
-                    self.drag = Some(Drag::Markdown(g));
+                if let Some(cell) = cell {
+                    t.click(cell.row, cell.col, shift);
+                    self.drag_start(Drag::Markdown(g));
                 }
                 self.focus_group(g);
             }

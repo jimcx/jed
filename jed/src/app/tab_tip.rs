@@ -5,10 +5,11 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{MouseEvent, MouseEventKind};
+use crossterm::event::MouseEventKind;
 
 use super::App;
-use crate::layout::{GroupId, Hit};
+use crate::layout::GroupId;
+use crate::mouse_target::{MouseAction, MouseTarget};
 
 /// How long the pointer rests on a tab before the tooltip shows.
 pub const DELAY: Duration = Duration::from_millis(500);
@@ -81,14 +82,14 @@ impl App {
 
     /// Every mouse event, before it is handled: a move over a tab starts the timer (or keeps it
     /// and the tooltip while on the same tab); anything else clears.
-    pub(super) fn tab_tip_mouse(&mut self, m: &MouseEvent, hit: Hit) {
-        let on = match hit {
-            Hit::Tab(g, i) | Hit::TabClose(g, i) => Some((g, i)),
+    pub(super) fn tab_tip_mouse(&mut self, a: &MouseAction, target: &MouseTarget) {
+        let on = match target {
+            MouseTarget::Tab(g, i) | MouseTarget::TabClose(g, i) => Some((*g, *i)),
             _ => None,
         };
         let idle =
             self.context_menu.is_some() || self.prompt.is_some() || self.palette.is_some() || self.drag.is_some();
-        match (m.kind, on) {
+        match (a.kind, on) {
             (MouseEventKind::Moved, Some((g, i))) if !idle => {
                 if self
                     .tab_tip

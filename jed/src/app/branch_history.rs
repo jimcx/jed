@@ -10,6 +10,7 @@
 use super::App;
 use crate::git_history::{GitHistory, HistoryList};
 use crate::layout::SidePanel;
+use crate::mouse_target::DragPoint;
 use crate::side_sections::{Section, dragged_height, split};
 
 impl App {
@@ -65,14 +66,13 @@ impl App {
         }]
     }
 
-    /// A drag of the pane's divider with the pointer on `row`: the pane reaches the panel's
+    /// A drag of the pane's divider with the pointer `to_bottom` rows above the panel's last row: the pane reaches the panel's
     /// last row.
-    pub(super) fn drag_scm_section(&mut self, row: u16) {
-        let Some(side) = self.hits.regions.side else { return };
-        let bottom = side.y + side.height;
-        let body = bottom.saturating_sub(side.y + 2);
+    pub(super) fn drag_scm_section(&mut self, point: &DragPoint) {
+        let DragPoint::SideSection { to_bottom, body } = *point else {
+            return;
+        };
         let (_, heights) = split(body, &self.scm_sections());
-        let want = bottom.saturating_sub(row);
-        self.branch_history.section_height = dragged_height(body, &heights, 0, want);
+        self.branch_history.section_height = dragged_height(body, &heights, 0, to_bottom);
     }
 }

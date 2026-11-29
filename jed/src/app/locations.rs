@@ -4,7 +4,6 @@
 
 use std::path::PathBuf;
 
-use crossterm::event::MouseEvent;
 use lsp_types::{OneOf, ServerCapabilities};
 use ropey::Rope;
 use serde_json::{Value, json};
@@ -299,12 +298,9 @@ impl App {
     /// A click in the Locations list, as in the Problems list: the row is selected and the list
     /// gets the keys; a place row opens with the focus staying in the list, a double click (also
     /// on a file row: its first place) opens it and focuses the editor.
-    pub(super) fn locations_click(&mut self, m: MouseEvent, count: u8) {
+    pub(super) fn locations_click(&mut self, row: Option<&crate::grouped::RowKey>, count: u8) {
         self.ui.focus = Focus::Panel;
-        let Some(hit) = self.hits.panel_list.take() else { return };
-        let at = ratatui::layout::Position { x: m.column, y: m.row };
-        if hit.list.contains(at)
-            && let Some(key) = hit.rows.get((at.y - hit.list.y) as usize)
+        if let Some(key) = row
             && let Some(list) = self.locations.as_mut()
             && list.select_key(key)
             && (key.1 > 0 || count >= 2)
@@ -313,7 +309,6 @@ impl App {
             self.open_location(t, count >= 2);
             self.panel_opened();
         }
-        self.hits.panel_list = Some(hit);
     }
 
     /// The mouse wheel over the panel scrolls the list it shows.

@@ -8,9 +8,6 @@
 //! One runs at a time; a request meanwhile is queued. A failed lookup keeps the last result on
 //! screen under its error; the viewed marks are written off-thread when they change.
 
-use crossterm::event::MouseEvent;
-use ratatui::layout::Position;
-
 use super::context_menu::ReviewSpot;
 use super::{App, AppEvent, Focus, Level};
 use crate::command::ReviewCommand as C;
@@ -20,6 +17,7 @@ use crate::git::Head;
 use crate::group::Tab;
 use crate::layout::SidePanel;
 use crate::logs::Tool;
+use crate::mouse_target::{DragPoint, ReviewPart};
 use crate::review::{Content, Empty, Outcome, Pane, Request};
 use crate::review_anchor::Placement;
 use crate::side_sections::{dragged_height, split, split_collapsed};
@@ -753,61 +751,61 @@ impl App {
     }
 
     /// A click in the panel: the summary switches merge request, a file row selects.
-    pub(super) fn review_click(&mut self, m: MouseEvent) {
+    pub(super) fn review_click(&mut self, part: Option<&ReviewPart>) {
         self.ui.focus = Focus::SidePanel;
-        let Some(hit) = self.hits.review.clone() else { return };
-        let at = Position { x: m.column, y: m.row };
+        let Some(part) = part else { return };
         self.review.view.summary = false;
-        if hit.switcher.contains(at) {
-            self.review_switch();
-        } else if hit.summary.contains(at) {
-            let view = &mut self.review.view;
-            (view.summary, view.files_header) = (true, true);
-            view.conv.focused = false;
-            view.pending.focused = false;
-            self.review_open_conversation(None);
-        } else if let Some((_, pane)) = hit.dividers.iter().find(|d| d.0.contains(at)) {
-            self.drag = Some(super::mouse::Drag::ReviewDivider(*pane));
-        } else if let Some((_, command)) = hit.pending_buttons.iter().find(|b| b.0.contains(at)) {
-            self.execute(*command);
-        } else if hit.files_header.contains(at) {
-            self.review_toggle_files();
-        } else if hit.conv_header.contains(at) {
-            self.review.view.files_header = false;
-            let conv = &mut self.review.view.conv;
-            conv.focused = true;
-            conv.collapsed = !conv.collapsed;
-        } else if hit.conv_list.contains(at) {
-            let row = hit.conv_top + ((at.y - hit.conv_list.y) / 2) as usize;
-            if row < hit.conv_len {
+        match part {
+            ReviewPart::Switcher => self.review_switch(),
+            ReviewPart::Summary => {
+                let view = &mut self.review.view;
+                (view.summary, view.files_header) = (true, true);
+                view.conv.focused = false;
+                view.pending.focused = false;
+                self.review_open_conversation(None);
+            }
+            ReviewPart::Divider(pane) => self.drag_start(super::mouse::Drag::ReviewDivider(*pane)),
+            ReviewPart::Button(command) => self.execute(*command),
+            ReviewPart::FilesHeader => self.review_toggle_files(),
+            ReviewPart::ConvHeader => {
+                self.review.view.files_header = false;
+                let conv = &mut self.review.view.conv;
+                conv.focused = true;
+                conv.collapsed = !conv.collapsed;
+            }
+            ReviewPart::ConvList(Some((row, len))) => {
                 self.review.view.pending.focused = false;
                 self.review.view.conv.focused = true;
-                self.review.view.conv.select(hit.conv_len, row);
+                self.review.view.conv.select(*len, *row);
                 self.review_open_conv();
             }
-        } else if hit.pending_header.contains(at) {
-            self.review.view.conv.focused = false;
-            let pending = &mut self.review.view.pending;
-            pending.focused = true;
-            pending.collapsed = !pending.collapsed;
-        } else if hit.pending_list.contains(at) {
-            let row = hit.pending_top + (at.y - hit.pending_list.y) as usize;
-            if row < hit.pending_len {
+            ReviewPart::PendingHeader => {
+                self.review.view.conv.focused = false;
+                let pending = &mut self.review.view.pending;
+                pending.focused = true;
+                pending.collapsed = !pending.collapsed;
+            }
+            ReviewPart::PendingList(Some((row, len))) => {
                 self.review.view.conv.focused = false;
                 self.review.view.pending.focused = true;
-                self.review.view.pending.select(hit.pending_len, row);
+                self.review.view.pending.select(*len, *row);
                 self.review_open_draft();
             }
-        } else {
-            self.review.view.files_header = false;
-            self.review_click_row((m.column, m.row));
+            ReviewPart::ConvList(None) | ReviewPart::PendingList(None) => {
+                self.review.view.files_header = false;
+            }
+            ReviewPart::File(path) => {
+                self.review.view.files_header = false;
+                self.review_select_file(path);
+            }
+            ReviewPart::Elsewhere => self.review.view.files_header = false,
         }
     }
 
     /// A right-click in the panel: the row under it is selected and focused (nothing opens but a
     /// file row's diff, as a click does) and the menu for what it is opens.
-    pub(super) fn review_menu(&mut self, at: (u16, u16)) {
-        let spot = self.review_spot(at);
+    pub(super) fn review_menu(&mut self, at: (u16, u16), part: Option<&ReviewPart>) {
+        let spot = self.review_spot(part);
         self.ui.focus = Focus::SidePanel;
         self.open_context_menu(
             (at.0, at.1.saturating_add(1)),
@@ -815,43 +813,32 @@ impl App {
         );
     }
 
-    /// What is at `at` in the panel, that row selected and given the keys.
-    fn review_spot(&mut self, at: (u16, u16)) -> ReviewSpot {
-        let Some(hit) = self.hits.review.clone() else {
-            return ReviewSpot::Panel {
-                withdraw: self.can_withdraw_own(),
-            };
+    /// What `part` is in the panel, that row selected and given the keys.
+    fn review_spot(&mut self, part: Option<&ReviewPart>) -> ReviewSpot {
+        let panel = ReviewSpot::Panel {
+            withdraw: self.can_withdraw_own(),
         };
-        let p = Position { x: at.0, y: at.1 };
-        if hit.list.contains(p) && hit.rows.get((p.y - hit.list.y) as usize).is_some() {
-            self.review_click_row(at);
-            return ReviewSpot::File;
-        }
-        if hit.conv_list.contains(p) {
-            let row = hit.conv_top + ((p.y - hit.conv_list.y) / 2) as usize;
-            if row < hit.conv_len {
+        match part {
+            Some(ReviewPart::File(path)) => {
+                self.review_select_file(path);
+                ReviewSpot::File
+            }
+            Some(ReviewPart::ConvList(Some((row, len)))) => {
                 let view = &mut self.review.view;
                 view.pending.focused = false;
                 view.conv.focused = true;
-                view.conv.select(hit.conv_len, row);
-                return self.conv_spot(row);
+                view.conv.select(*len, *row);
+                self.conv_spot(*row)
             }
-        }
-        if hit.pending_list.contains(p) {
-            let row = hit.pending_top + (p.y - hit.pending_list.y) as usize;
-            if row < hit.pending_len {
+            Some(ReviewPart::PendingList(Some((row, len)))) => {
                 let view = &mut self.review.view;
                 view.conv.focused = false;
                 view.pending.focused = true;
-                view.pending.select(hit.pending_len, row);
-                return ReviewSpot::Draft;
+                view.pending.select(*len, *row);
+                ReviewSpot::Draft
             }
-        }
-        if hit.pending_header.contains(p) || hit.pending_buttons.iter().any(|b| b.0.contains(p)) {
-            return ReviewSpot::Pending;
-        }
-        ReviewSpot::Panel {
-            withdraw: self.can_withdraw_own(),
+            Some(ReviewPart::PendingHeader | ReviewPart::Button(_)) => ReviewSpot::Pending,
+            _ => panel,
         }
     }
 
@@ -876,25 +863,21 @@ impl App {
         ReviewSpot::Thread { own, suggestion }
     }
 
-    fn review_click_row(&mut self, at: (u16, u16)) {
-        let Some(hit) = self.hits.review.clone() else { return };
-        let at = Position { x: at.0, y: at.1 };
-        if hit.list.contains(at)
-            && let Some(path) = hit.rows.get((at.y - hit.list.y) as usize)
-        {
-            let path = path.clone();
-            self.review.view.conv.focused = false;
-            self.review.view.pending.focused = false;
-            let (view, files) = self.review.split();
-            view.select_path(files, &path);
-            self.review_open_file(&path);
-        }
+    /// Selects the file row `path` and opens its diff (a click on it, a right-click's selection).
+    fn review_select_file(&mut self, path: &str) {
+        let path = path.to_string();
+        self.review.view.conv.focused = false;
+        self.review.view.pending.focused = false;
+        let (view, files) = self.review.split();
+        view.select_path(files, &path);
+        self.review_open_file(&path);
     }
 
-    /// A drag of `pane`'s divider with the pointer on `row`: the section's top moves to `row`
-    /// (stored as its height, clamped so the files and the other section keep their rows).
-    pub(super) fn drag_review_divider(&mut self, pane: Pane, row: u16) {
-        let Some(body) = self.hits.review.as_ref().map(|h| h.body) else {
+    /// A drag of `pane`'s divider with the pointer `to_bottom` rows above the body's end (`body`
+    /// rows tall): the section's top moves there (stored as its height, clamped so the files and
+    /// the other section keep their rows).
+    pub(super) fn drag_review_divider(&mut self, pane: Pane, point: &DragPoint) {
+        let DragPoint::ReviewSection { to_bottom, body } = *point else {
             return;
         };
         let sections = self.review.sections();
@@ -903,13 +886,13 @@ impl App {
         };
         let wishes = sections.iter().map(|s| s.1).collect::<Vec<_>>();
         let (_, heights) = if self.review.view.files_collapsed {
-            split_collapsed(body.height, &wishes)
+            split_collapsed(body, &wishes)
         } else {
-            split(body.height, &wishes)
+            split(body, &wishes)
         };
         let below: u16 = heights[i + 1..].iter().sum();
-        let want = (body.y + body.height).saturating_sub(below).saturating_sub(row);
-        let height = dragged_height(body.height, &heights, i, want);
+        let want = to_bottom.saturating_sub(below);
+        let height = dragged_height(body, &heights, i, want);
         let section = match pane {
             Pane::Conversations => &mut self.review.view.conv,
             Pane::Pending => &mut self.review.view.pending,
@@ -918,21 +901,8 @@ impl App {
         section.collapsed = false;
     }
 
-    /// Whether `at` is on one of the panel's section dividers (the pointer shows a resize).
-    pub(super) fn review_divider_at(&self, at: Position) -> bool {
-        self.hits
-            .review
-            .as_ref()
-            .is_some_and(|h| h.dividers.iter().any(|d| d.0.contains(at)))
-    }
-
-    /// The wheel over the panel, with the pointer at `at`: the conversations or the files.
-    pub(super) fn review_scroll(&mut self, delta: isize, at: (u16, u16)) {
-        let over_conv = self
-            .hits
-            .review
-            .as_ref()
-            .is_some_and(|h| h.conv_list.contains(Position { x: at.0, y: at.1 }));
+    /// The wheel over the panel: the conversations (`over_conv`) or the files.
+    pub(super) fn review_scroll(&mut self, delta: isize, over_conv: bool) {
         if over_conv {
             let len = self.review.review().map_or(0, |r| r.conv_len());
             self.review.view.conv.scroll_by(len, delta.signum());

@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{MouseButton, MouseEventKind};
 use jtui::tabs::TabMetrics;
 use jtui::touch::{Gesture, HOLD, Press};
 
@@ -16,13 +16,14 @@ use super::mouse::Drag;
 use super::tab_drag::TabDrag;
 use super::{App, Focus};
 use crate::group::{Tab, is_terminal_group};
-use crate::layout::{GroupId, Hit};
+use crate::layout::GroupId;
+use crate::mouse_target::{DragPoint, MouseAction, MouseTarget, TermPoint, ViewPoint};
 
 /// A touch hold in progress: where it began and whether the finger has moved since.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct TouchHold {
-    hit: Hit,
-    at: (u16, u16),
+    pub(super) target: MouseTarget,
+    pub(super) at: (u16, u16),
     moved: bool,
 }
 
@@ -83,16 +84,11 @@ impl App {
 
     /// A left press in the editor, bottom panel or terminal area outside the floating side panel
     /// hides it and goes no further.
-    pub(super) fn touch_dismiss_side(&mut self, m: &MouseEvent) -> bool {
-        if !self.touch() || !self.ui.side_visible || m.kind != MouseEventKind::Down(MouseButton::Left) {
+    pub(super) fn touch_dismiss_side(&mut self, a: &MouseAction) -> bool {
+        if !self.touch() || !self.ui.side_visible || a.kind != MouseEventKind::Down(MouseButton::Left) {
             return false;
         }
-        let r = &self.hits.regions;
-        let p = ratatui::layout::Position { x: m.column, y: m.row };
-        let outside = r.side.is_some_and(|s| !s.contains(p))
-            && (r.editor.contains(p)
-                || r.panel.is_some_and(|a| a.contains(p))
-                || r.terminal.is_some_and(|a| a.contains(p)));
+        let outside = a.outside_side;
         if outside {
             self.hide_side();
         }
@@ -100,10 +96,14 @@ impl App {
     }
 
     /// Whether a press on `hit` is on a tab bar.
-    pub(super) fn is_bar_hit(hit: Hit) -> bool {
+    pub(super) fn is_bar_hit(target: &MouseTarget) -> bool {
         matches!(
-            hit,
-            Hit::Tab(..) | Hit::TabClose(..) | Hit::TabArrow(..) | Hit::NewTab(_) | Hit::TabBar(_)
+            target,
+            MouseTarget::Tab(..)
+                | MouseTarget::TabClose(..)
+                | MouseTarget::TabArrow(..)
+                | MouseTarget::NewTab(_)
+                | MouseTarget::TabBar(_)
         )
     }
 
@@ -118,18 +118,18 @@ impl App {
     /// Whether a press on `hit` is on a view the touch layout reads gestures in: a group's text,
     /// diff, hex or shell, or an Explorer row (the scroll bars, the gutter and the banner are other
     /// hits and act as always).
-    pub(super) fn is_view_hit(hit: Hit) -> bool {
-        matches!(hit, Hit::Editor(_) | Hit::ExplorerRow(_))
+    pub(super) fn is_view_hit(target: &MouseTarget) -> bool {
+        matches!(target, MouseTarget::Editor(_) | MouseTarget::ExplorerRow(_))
     }
 
     /// A finger lands on a bar or a view (`hit`, pressed by `m`): remember the press and start its
     /// hold timer.
-    pub(super) fn touch_press(&mut self, hit: Hit, m: MouseEvent) {
-        self.drag = Some(Drag::Press {
-            hit,
-            gesture: Press::new((m.column, m.row)),
+    pub(super) fn touch_press(&mut self, target: MouseTarget, a: MouseAction) {
+        self.drag_start(Drag::Press {
+            target,
+            gesture: Press::new(a.at),
             deadline: Instant::now() + HOLD,
-            event: m,
+            event: a,
         });
     }
 
@@ -150,35 +150,31 @@ impl App {
 
     /// A mouse event while a touch hold is going (or a fresh press ending it): a drag past the
     /// press's cell makes it a drag, not a menu; a release that never moved opens the menu the right
-    /// button would (a lifted tab dropped where it was). True when it took the release.
-    pub(super) fn touch_hold_event(&mut self, m: &MouseEvent) -> bool {
-        match m.kind {
+    /// button would (a lifted tab dropped where it was). The hold when it took the release: the
+    /// caller then replays the release the ordinary way (it drops a lifted tab where it was, no
+    /// move) and opens the menu.
+    pub(super) fn touch_hold_event(&mut self, a: &MouseAction) -> Option<TouchHold> {
+        match a.kind {
             MouseEventKind::Down(MouseButton::Left) => self.touch_hold = None,
             MouseEventKind::Drag(MouseButton::Left) => {
                 if let Some(h) = &mut self.touch_hold
-                    && (m.column, m.row) != h.at
+                    && a.at != h.at
                 {
                     h.moved = true;
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let Some(h) = self.touch_hold.take() else {
-                    return false;
-                };
+                let h = self.touch_hold.take()?;
                 // A release in another cell is a drag even when the terminal sent no motion; a
                 // prompt that opened meanwhile has the release.
-                if h.moved || (m.column, m.row) != h.at || self.prompt.is_some() {
-                    return false;
+                if h.moved || a.at != h.at || self.prompt.is_some() {
+                    return None;
                 }
-                // The release goes the ordinary way: it drops a lifted tab where it was (no move).
-                self.mouse_event_with(*m, true);
-                self.right_click(h.hit, h.at);
-                self.needs_redraw = true;
-                return true;
+                return Some(h);
             }
             _ => {}
         }
-        false
+        None
     }
 
     /// Whether a touch press is pending (not yet a tap, swipe or hold).
@@ -199,7 +195,7 @@ impl App {
     /// has swiped, does nothing.
     fn hold(&mut self) {
         let Some(Drag::Press {
-            hit, gesture, event, ..
+            target, gesture, event, ..
         }) = &mut self.drag
         else {
             return;
@@ -207,59 +203,58 @@ impl App {
         if gesture.held() != Gesture::Lifted {
             return;
         }
-        let (hit, event) = (*hit, *event);
-        let m = event;
-        if Self::is_view_hit(hit) {
+        let (target, a) = (target.clone(), *event);
+        if Self::is_view_hit(&target) {
             self.drag = None;
-            self.mouse_event_with(m, true);
+            self.route_mouse(target.clone(), a, true);
             self.touch_hold = Some(TouchHold {
-                hit,
-                at: (m.column, m.row),
+                target,
+                at: a.at,
                 moved: false,
             });
             self.needs_redraw = true;
             return;
         }
-        let Hit::Tab(group, index) = hit else {
+        let MouseTarget::Tab(group, index) = target else {
             return;
         };
         self.focus_group(group);
         self.activate_tab(index);
-        self.drag = Some(Drag::Tab(TabDrag {
+        self.drag_start(Drag::Tab(TabDrag {
             from: group,
             index,
             tab: self.any_group(group).and_then(|g| g.tabs.get(index)).map(Tab::identity),
             target: None,
         }));
         self.touch_hold = Some(TouchHold {
-            hit,
-            at: (m.column, m.row),
+            target: MouseTarget::Tab(group, index),
+            at: a.at,
             moved: false,
         });
         self.needs_redraw = true;
     }
 
     /// The finger moved while a press is pending: past `SLOP` it scrolls the bar or the view.
-    pub(super) fn press_moved(&mut self, column: u16, row: u16) {
-        let Some(Drag::Press { hit, gesture, .. }) = &mut self.drag else {
+    pub(super) fn press_moved(&mut self, point: &DragPoint) {
+        let DragPoint::Pointer { at, term, bar_width } = point else {
             return;
         };
-        let hit = *hit;
-        let Gesture::Swipe { dx, dy } = gesture.moved((column, row)) else {
+        let Some(Drag::Press { target, gesture, .. }) = &mut self.drag else {
             return;
         };
-        if Self::is_view_hit(hit) {
-            self.swipe_view(hit, (column, row), dx as isize, dy as isize);
+        let target = target.clone();
+        let Gesture::Swipe { dx, dy } = gesture.moved(*at) else {
+            return;
+        };
+        if Self::is_view_hit(&target) {
+            self.swipe_view(&target, *at, *term, dx as isize, dy as isize);
             return;
         }
         // The tabs follow the finger, column for column: moving left brings later tabs in.
-        let group = Self::bar_group(hit);
+        let group = Self::bar_group(&target);
         let metrics = self.tab_metrics();
         // The width the tabs and arrows share, as drawn; a bar without arrows has nothing to scroll.
-        let area = self
-            .hits
-            .group(group)
-            .and_then(|h| h.tab_arrows.as_ref().map(|a| a.forward.end.saturating_sub(h.tab_bar.x)));
+        let area = *bar_width;
         if let Some(area) = area
             && let Some(g) = self.any_group(group)
         {
@@ -283,14 +278,14 @@ impl App {
     /// following the finger, as the wheel does: a text, diff or hex tab's lines, a shell's
     /// scrollback (or, for a program that reports the mouse, one wheel event per row), the
     /// Explorer's rows.
-    fn swipe_view(&mut self, hit: Hit, at: (u16, u16), dx: isize, dy: isize) {
+    fn swipe_view(&mut self, target: &MouseTarget, at: (u16, u16), term: Option<TermPoint>, dx: isize, dy: isize) {
         let (rows, cols) = (-dy, -dx);
-        let g = match hit {
-            Hit::ExplorerRow(_) => {
+        let g = match target {
+            MouseTarget::ExplorerRow(_) => {
                 self.explorer.scroll_by(rows);
                 return;
             }
-            Hit::Editor(g) => g,
+            MouseTarget::Editor(e) => e.group,
             _ => return,
         };
         if self.any_group(g).is_some_and(|g| g.active_shell().is_some()) {
@@ -301,11 +296,15 @@ impl App {
             } else {
                 MouseEventKind::ScrollDown
             };
-            let wheel = MouseEvent {
-                kind,
-                column: at.0,
-                row: at.1,
-                modifiers: crossterm::event::KeyModifiers::NONE,
+            let wheel = MouseAction::new(kind, at);
+            // The wheel event goes to the shell where the finger is.
+            let over = match term {
+                Some(tp) => MouseTarget::Editor(crate::mouse_target::EditorHit {
+                    group: g,
+                    view: ViewPoint::Terminal(tp),
+                    special: crate::mouse_target::Special::None,
+                }),
+                None => target.clone(),
             };
             // A full-screen program without mouse reporting (less): a cursor key per row.
             if let Some(run) = self.any_group(g).and_then(|g| g.active_shell()).map(|s| &s.run)
@@ -320,7 +319,7 @@ impl App {
             }
             let mut reported = false;
             for _ in 0..rows.abs() {
-                reported = self.terminal_mouse(hit, wheel);
+                reported = self.terminal_mouse(&over, &wheel);
             }
             self.drag = drag;
             if !reported && let Some(shell) = self.any_group(g).and_then(|g| g.active_shell()) {
@@ -345,17 +344,25 @@ impl App {
     }
 
     /// The group whose tab bar `hit` is on.
-    fn bar_group(hit: Hit) -> GroupId {
-        match hit {
-            Hit::Tab(g, _) | Hit::TabClose(g, _) | Hit::TabArrow(g, _) | Hit::NewTab(g) | Hit::TabBar(g) => g,
+    fn bar_group(target: &MouseTarget) -> GroupId {
+        match target {
+            MouseTarget::Tab(g, _)
+            | MouseTarget::TabClose(g, _)
+            | MouseTarget::TabArrow(g, _)
+            | MouseTarget::NewTab(g)
+            | MouseTarget::TabBar(g) => *g,
             _ => unreachable!("not a bar hit"),
         }
     }
 
     /// The finger lifted while a press is pending: a tap acts, anything else (a swipe) does nothing.
-    pub(super) fn press_released(&mut self, column: u16, row: u16) {
+    pub(super) fn press_released(&mut self, point: &DragPoint) {
+        let DragPoint::Pointer { at, .. } = point else {
+            self.drag = None;
+            return;
+        };
         let Some(Drag::Press {
-            hit,
+            target,
             mut gesture,
             event,
             ..
@@ -363,36 +370,38 @@ impl App {
         else {
             return;
         };
-        if gesture.released((column, row)) != Gesture::Tap {
+        if gesture.released(*at) != Gesture::Tap {
             return;
         }
-        if Self::is_view_hit(hit) {
+        if Self::is_view_hit(&target) {
             // A tap is the plain click (cursor, shell click, diff button, double / triple tap).
-            self.mouse_event_with(event, true);
-            let up = MouseEvent {
+            self.route_mouse(target.clone(), event, true);
+            let up = MouseAction {
                 kind: MouseEventKind::Up(MouseButton::Left),
                 ..event
             };
-            self.mouse_event_with(up, true);
+            self.route_mouse(target, up, true);
             return;
         }
-        self.tap(Self::bar_group(hit), hit);
+        self.tap(Self::bar_group(&target), &target);
     }
 
-    fn tap(&mut self, group: GroupId, hit: Hit) {
-        match hit {
-            Hit::Tab(_, index) => {
+    fn tap(&mut self, group: GroupId, target: &MouseTarget) {
+        match target {
+            MouseTarget::Tab(_, index) => {
+                let index = *index;
                 self.focus_group(group);
                 self.activate_tab(index);
             }
-            Hit::TabClose(_, index) => self.close_tab(group, index),
-            Hit::TabArrow(_, forward) => {
+            MouseTarget::TabClose(_, index) => self.close_tab(group, *index),
+            MouseTarget::TabArrow(_, forward) => {
+                let forward = *forward;
                 self.focus_group(group);
                 if let Some(g) = self.any_group_mut(group) {
                     g.scroll_tabs(if forward { 1 } else { -1 });
                 }
             }
-            Hit::NewTab(_) => self.new_tab_in(group),
+            MouseTarget::NewTab(_) => self.new_tab_in(group),
             _ => self.focus_group(group),
         }
     }

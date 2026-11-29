@@ -2,14 +2,14 @@
 //! search and selection while it's open, record-keys mode, Enter's `keybindings.toml` stub, and
 //! its mouse events.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 
 use super::config::ConfigEvent;
-use super::mouse::{Drag, WHEEL_LINES};
+use super::mouse::WHEEL_LINES;
 use super::{App, AppEvent};
 use crate::config::keymap::KeyCombo;
 use crate::keys::KeysView;
-use crate::layout::{Hit, ScrollTarget};
+use crate::mouse_target::{MouseAction, MouseTarget, OverlayPart};
 use crate::terminal::Pointer;
 
 impl App {
@@ -114,22 +114,20 @@ impl App {
     }
 
     /// A mouse event while it's open: the wheel scrolls it, its bar drags, a press on a row
-    /// selects it (a double-click does what Enter does), a press outside it closes it (and does nothing else).
-    pub(super) fn keyboard_shortcuts_mouse(&mut self, m: MouseEvent) {
+    /// selects it (a double-click does what Enter does), a press outside it closes it (and does
+    /// nothing else). Its drags go through `drag_move` / `drag_end`.
+    pub(super) fn keyboard_shortcuts_mouse(&mut self, part: &OverlayPart, a: &MouseAction) {
         self.pointer = Pointer::Default;
-        let target = ScrollTarget::Keys;
-        let Some(hit) = self.hits.keys else {
+        if *part == OverlayPart::Undrawn {
             // Nothing drawn yet: every press is outside it.
-            if matches!(m.kind, MouseEventKind::Down(_)) {
+            if matches!(a.kind, MouseEventKind::Down(_)) {
                 self.keys = None;
             }
             return;
-        };
-        let p = ratatui::layout::Position { x: m.column, y: m.row };
-        let on_bar = hit.scrollbar.is_some_and(|s| s.track.contains(p));
-        match m.kind {
+        }
+        match a.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let delta = if m.kind == MouseEventKind::ScrollUp {
+                let delta = if a.kind == MouseEventKind::ScrollUp {
                     -WHEEL_LINES
                 } else {
                     WHEEL_LINES
@@ -138,32 +136,29 @@ impl App {
                     view.scroll_by(delta);
                 }
             }
-            MouseEventKind::Down(_) if !hit.rect.contains(p) => self.keys = None,
-            MouseEventKind::Down(MouseButton::Left) if on_bar => self.scrollbar_click(target, m.column, m.row),
-            MouseEventKind::Down(MouseButton::Left) if hit.rows.contains(p) => {
-                let count = self.clicks.click(std::time::Instant::now(), m.column, m.row);
+            MouseEventKind::Down(_) if *part == OverlayPart::Outside => self.keys = None,
+            MouseEventKind::Down(MouseButton::Left) if let OverlayPart::Bar(bar) = part => self.scrollbar_click(bar),
+            MouseEventKind::Down(MouseButton::Left) if let OverlayPart::Row(index) = part => {
+                let count = self.clicks.click(std::time::Instant::now(), a.at.0, a.at.1);
                 let mut activate = false;
-                if let Some(view) = &mut self.keys {
-                    let index = view.top + (p.y - hit.rows.y) as usize;
-                    if index < view.rows.len() {
-                        view.select(index);
-                        activate = count == 2;
-                    }
+                if let Some(view) = &mut self.keys
+                    && *index < view.rows.len()
+                {
+                    view.select(*index);
+                    activate = count == 2;
                 }
                 // A double-click is Enter on the row: the `keybindings.toml` stub.
                 if activate {
                     self.open_keybinding_stub();
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(Drag::ScrollBar { target, grab }) = self.drag {
-                    self.scrollbar_drag(target, m.column, m.row, grab);
-                }
-            }
             MouseEventKind::Up(MouseButton::Left) => self.drag = None,
             _ => {}
         }
-        let over = if on_bar { Hit::ScrollBar(target) } else { Hit::Nothing };
-        self.scrollbar_hover(&m, over);
+        let over = match part {
+            OverlayPart::Bar(b) => MouseTarget::ScrollBar(*b),
+            _ => MouseTarget::Nothing,
+        };
+        self.scrollbar_hover(&over);
     }
 }

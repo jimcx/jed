@@ -1,13 +1,13 @@
 //! The keyboard cheat sheet overlay (`app.cheat_sheet`, model in `crate::cheatsheet`): opening
 //! and closing it, and while it's open every key and mouse event (only a prompt comes first).
 
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
 
 use super::App;
-use super::mouse::{Drag, WHEEL_LINES};
+use super::mouse::WHEEL_LINES;
 use crate::cheatsheet::CheatSheet;
 use crate::command::Command;
-use crate::layout::{Hit, ScrollTarget};
+use crate::mouse_target::{MouseAction, MouseTarget, OverlayPart};
 use crate::scrollbar::Scrollable;
 use crate::terminal::Pointer;
 
@@ -47,18 +47,15 @@ impl App {
     }
 
     /// A mouse event while it's open: the wheel scrolls it, its bar drags, a press outside
-    /// closes it (and does nothing else).
-    pub(super) fn cheat_sheet_mouse(&mut self, m: MouseEvent) {
+    /// closes it (and does nothing else). Its drags go through `drag_move` / `drag_end`.
+    pub(super) fn cheat_sheet_mouse(&mut self, part: &OverlayPart, a: &MouseAction) {
         self.pointer = Pointer::Default;
-        let target = ScrollTarget::CheatSheet;
-        let Some(hit) = self.hits.cheat_sheet else {
+        if *part == OverlayPart::Undrawn {
             return;
-        };
-        let p = ratatui::layout::Position { x: m.column, y: m.row };
-        let on_bar = hit.scrollbar.is_some_and(|s| s.track.contains(p));
-        match m.kind {
+        }
+        match a.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let delta = if m.kind == MouseEventKind::ScrollUp {
+                let delta = if a.kind == MouseEventKind::ScrollUp {
                     -WHEEL_LINES
                 } else {
                     WHEEL_LINES
@@ -67,17 +64,15 @@ impl App {
                     sheet.scroll_by(delta);
                 }
             }
-            MouseEventKind::Down(_) if !hit.rect.contains(p) => self.cheat_sheet = None,
-            MouseEventKind::Down(MouseButton::Left) if on_bar => self.scrollbar_click(target, m.column, m.row),
-            MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(Drag::ScrollBar { target, grab }) = self.drag {
-                    self.scrollbar_drag(target, m.column, m.row, grab);
-                }
-            }
+            MouseEventKind::Down(_) if *part == OverlayPart::Outside => self.cheat_sheet = None,
+            MouseEventKind::Down(MouseButton::Left) if let OverlayPart::Bar(bar) = part => self.scrollbar_click(bar),
             MouseEventKind::Up(MouseButton::Left) => self.drag = None,
             _ => {}
         }
-        let over = if on_bar { Hit::ScrollBar(target) } else { Hit::Nothing };
-        self.scrollbar_hover(&m, over);
+        let over = match part {
+            OverlayPart::Bar(b) => MouseTarget::ScrollBar(*b),
+            _ => MouseTarget::Nothing,
+        };
+        self.scrollbar_hover(&over);
     }
 }

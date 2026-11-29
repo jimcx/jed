@@ -15,8 +15,9 @@ use super::{App, AppEvent, Level};
 use crate::buffer::Buffer;
 use crate::edit;
 use crate::forge::{self, DraftComment, DraftReview, NewDraft, Side};
-use crate::layout::{BlockHit, GroupId};
+use crate::layout::GroupId;
 use crate::logs::Tool;
+use crate::mouse_target::BlockPoint;
 use crate::review::ThreadRow;
 use crate::review_anchor::Placement;
 use crate::review_blocks::{self, ThreadButton};
@@ -859,16 +860,15 @@ impl App {
 
     /// A click on a forge thread's block `b` of group `g` at screen `(col, row)`: a button on its
     /// last row.
-    pub(super) fn thread_click(&mut self, g: GroupId, b: &BlockHit, col: u16, row: u16) {
+    pub(super) fn thread_click(&mut self, g: GroupId, b: &BlockPoint) {
         let Some(d) = self.groups.get(g).and_then(|g| g.active_diff()) else {
             return;
         };
         let t = &d.threads.list()[b.thread];
-        let rel = b.first + (row - b.rect.y) as usize;
-        if d.threads.is_collapsed(b.thread) || rel + 2 != review_blocks::height(t, false, b.rect.width as usize) {
+        let (rel, x) = (b.rel, b.x);
+        if d.threads.is_collapsed(b.thread) || rel + 2 != review_blocks::height(t, false, b.width as usize) {
             return;
         }
-        let x = col.saturating_sub(b.rect.x) as usize;
         let Some(button) = review_blocks::thread_buttons(t)
             .into_iter()
             .find(|(cols, _, _)| cols.contains(&x))

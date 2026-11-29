@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::mouse::Drag;
 use super::{App, FileOp, Level};
-use crate::layout::Hit;
+use crate::mouse_target::{DragPoint, MouseTarget, SideHit};
 
 /// An Explorer drag in flight.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,40 +36,41 @@ impl App {
     /// A press on an Explorer row arms a drag (the root row can't move).
     pub(super) fn explorer_drag_start(&mut self, from: PathBuf) {
         if from != self.workspace.root {
-            self.drag = Some(Drag::Explorer(ExplorerDrag { from, target: None }));
+            self.drag_start(Drag::Explorer(ExplorerDrag { from, target: None }));
         }
     }
 
-    /// The folder a drop at (`x`, `y`) lands in, if any.
-    fn explorer_drop_dir(&self, x: u16, y: u16) -> Option<PathBuf> {
-        match self.hits.hit(x, y) {
-            Hit::ExplorerRow(row) => {
+    /// The folder a drop on `target` lands in, if any.
+    fn explorer_drop_dir(&self, target: &MouseTarget) -> Option<PathBuf> {
+        match target {
+            MouseTarget::ExplorerRow(index) => {
                 let rows = self.explorer.rows();
-                let entry = rows.get(self.explorer.scroll + row as usize)?.entry;
+                let entry = rows.get(*index)?.entry;
                 if entry.is_dir {
                     Some(entry.path.clone())
                 } else {
                     entry.path.parent().map(Path::to_path_buf)
                 }
             }
-            Hit::SidePanel if self.ui.side_panel == crate::layout::SidePanel::Explorer => {
+            MouseTarget::SidePanel(SideHit::Plain) if self.ui.side_panel == crate::layout::SidePanel::Explorer => {
                 Some(self.workspace.root.clone())
             }
             _ => None,
         }
     }
 
-    pub(super) fn explorer_drag_to(&mut self, x: u16, y: u16) {
+    pub(super) fn explorer_drag_to(&mut self, point: &DragPoint) {
+        let DragPoint::Target(target) = point else { return };
         let Some(Drag::Explorer(d)) = &self.drag else { return };
-        let target = self.explorer_drop_dir(x, y).filter(|dir| accepts(&d.from, dir));
+        let target = self.explorer_drop_dir(target).filter(|dir| accepts(&d.from, dir));
         if let Some(Drag::Explorer(d)) = &mut self.drag {
             d.target = target;
         }
     }
 
     /// A release: moves the entry into the target folder.
-    pub(super) fn finish_explorer_drag(&mut self, x: u16, y: u16) {
-        self.explorer_drag_to(x, y);
+    pub(super) fn finish_explorer_drag(&mut self, point: &DragPoint) {
+        self.explorer_drag_to(point);
         let Some(Drag::Explorer(d)) = self.drag.take() else {
             return;
         };

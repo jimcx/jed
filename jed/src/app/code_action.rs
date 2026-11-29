@@ -20,7 +20,7 @@
 //!   quickfix`); if there are any, a "Quick Fix…" row ends the diagnostics section, and a click
 //!   on it opens the list with those fixes at the first diagnostic.
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::{CodeActionProviderCapability, ServerCapabilities};
 use serde_json::{Value, json};
 
@@ -31,9 +31,10 @@ use crate::buffer::pos::{self, ByteIdx};
 use crate::code_action::{self, Action, HoverFixes, Place, Popup, Purpose, Source};
 use crate::command::CodeActionCommand;
 use crate::diagnostics::{self, Mark};
-use crate::layout::{GroupId, Hit};
+use crate::layout::GroupId;
 use crate::lsp::ServerId;
 use crate::lsp::rpc::{Id, METHOD_NOT_FOUND, RpcError};
+use crate::mouse_target::{MouseAction, MouseTarget};
 use crate::rename;
 
 /// Wheel rows per notch over the list.
@@ -603,14 +604,14 @@ impl App {
     /// A mouse event, before the completion list and the hover see it: true when the list takes
     /// it (it's over the list: a click applies that row's action, the wheel scrolls). A click or
     /// the wheel elsewhere closes the list.
-    pub(super) fn code_actions_mouse(&mut self, m: &MouseEvent, hit: Hit) -> bool {
+    pub(super) fn code_actions_mouse(&mut self, a: &MouseAction, target: &MouseTarget) -> bool {
         if self.code_actions.popup.is_none() {
             return false;
         }
-        let over = hit == Hit::CodeActions;
-        match m.kind {
+        let over = matches!(target, MouseTarget::CodeActions { .. });
+        match a.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if over => {
-                let delta = if m.kind == MouseEventKind::ScrollUp {
+                let delta = if a.kind == MouseEventKind::ScrollUp {
                     -WHEEL_ROWS
                 } else {
                     WHEEL_ROWS
@@ -621,11 +622,8 @@ impl App {
                 true
             }
             MouseEventKind::Down(MouseButton::Left) if over => {
-                if let Some(h) = self.hits.code_actions
-                    && m.row >= h.rows.y
-                    && m.row < h.rows.y + h.rows.height
-                {
-                    self.accept_code_action(Some(h.top + (m.row - h.rows.y) as usize));
+                if let MouseTarget::CodeActions { row: Some(row) } = target {
+                    self.accept_code_action(Some(*row));
                 }
                 true
             }
@@ -639,16 +637,9 @@ impl App {
     }
 
     /// A click on the lightbulb (the last frame's): the list, as Cmd+. there.
-    pub(super) fn bulb_click(&mut self, m: &MouseEvent) -> bool {
-        let Some((group, rect)) = self.code_actions.bulb_hit else {
-            return false;
-        };
-        if !rect.contains(ratatui::layout::Position { x: m.column, y: m.row }) {
-            return false;
-        }
+    pub(super) fn bulb_click(&mut self, group: GroupId) {
         self.focus_group(group);
         self.ui.focus = Focus::Editor;
         self.quick_fix();
-        true
     }
 }

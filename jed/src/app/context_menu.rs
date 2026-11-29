@@ -13,12 +13,12 @@
 //!   (`Event::FocusLost`) and any command run by other means (`execute`) close it too. No hover
 //!   popup or tab tooltip starts while it is open.
 
-use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyEvent, MouseButton, MouseEventKind};
 
 use super::App;
 use crate::command::{Command, ContextMenuCommand};
 use crate::context_menu::{ContextMenu, MenuItem};
-use crate::layout::Hit;
+use crate::mouse_target::{MouseAction, MouseTarget};
 
 /// What a menu is opened on. `menu_for` is the only place that lists items: a new target adds a
 /// variant and an arm, a new item one line.
@@ -230,12 +230,7 @@ impl App {
     /// A right-click at `at` in the text of group `g`: focus the group (selections untouched) and
     /// open the editor menu at the pointer for the active file. Only on a text tab's text area
     /// (not a shell, diff or hex tab, the gutter, a scroll bar or the banner, which are other hits).
-    pub(super) fn open_editor_menu(&mut self, g: crate::layout::GroupId, at: (u16, u16)) {
-        let in_text = self.any_group(g).is_some_and(|group| group.active_tab().is_some())
-            && self.hits.group(g).is_some_and(|h| {
-                let p = ratatui::layout::Position::new(at.0, at.1);
-                h.text.contains(p) && !h.merge_buttons.iter().any(|(r, _, _)| r.contains(p))
-            });
+    pub(super) fn open_editor_menu(&mut self, g: crate::layout::GroupId, at: (u16, u16), in_text: bool) {
         if !in_text || crate::group::is_terminal_group(g) {
             return;
         }
@@ -319,14 +314,16 @@ impl App {
     }
 
     /// Every mouse event while the menu is open; true when consumed (all of them are).
-    pub(super) fn context_menu_mouse(&mut self, m: &MouseEvent, hit: Hit) -> bool {
+    pub(super) fn context_menu_mouse(&mut self, a: &MouseAction, target: &MouseTarget) -> bool {
         let Some(menu) = &mut self.context_menu else {
             return false;
         };
-        let item = (hit == Hit::ContextMenu)
-            .then(|| self.hits.context_menu.and_then(|h| h.item_at(m.row)))
-            .flatten();
-        match m.kind {
+        let over = matches!(target, MouseTarget::ContextMenu { .. });
+        let item = match target {
+            MouseTarget::ContextMenu { item } => *item,
+            _ => None,
+        };
+        match a.kind {
             MouseEventKind::Moved => {
                 if let Some(i) = item
                     && menu.select(i)
@@ -340,11 +337,11 @@ impl App {
             }
             // A right press elsewhere closes the menu and acts as usual (a tab's right-click
             // opens its own menu in its place).
-            MouseEventKind::Down(MouseButton::Right) if hit != Hit::ContextMenu => {
+            MouseEventKind::Down(MouseButton::Right) if !over => {
                 self.close_context_menu();
                 return false;
             }
-            MouseEventKind::Down(_) if hit != Hit::ContextMenu => self.close_context_menu(),
+            MouseEventKind::Down(_) if !over => self.close_context_menu(),
             MouseEventKind::ScrollUp
             | MouseEventKind::ScrollDown
             | MouseEventKind::ScrollLeft

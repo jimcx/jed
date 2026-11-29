@@ -24,7 +24,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::ServerCapabilities;
 use serde_json::{Value, json};
 
@@ -38,8 +38,9 @@ use crate::buffer::undo::EditKind;
 use crate::command::SuggestCommand;
 use crate::completion::{self, Anchor, Ask, Insertion, Popup, Quick, Trigger};
 use crate::config::complete;
-use crate::layout::{GroupId, Hit};
+use crate::layout::GroupId;
 use crate::lsp::ServerId;
+use crate::mouse_target::{MouseAction, MouseTarget};
 use crate::syntax::Scope;
 
 /// Lines scanned upward for a config file's table header.
@@ -722,14 +723,14 @@ impl App {
     /// A mouse event, before the hover and the rest see it: true when the list takes it (it's
     /// over the list: a click inserts that row's item, the wheel scrolls). A click or the wheel
     /// elsewhere closes the list.
-    pub(super) fn completion_mouse(&mut self, m: &MouseEvent, hit: Hit) -> bool {
+    pub(super) fn completion_mouse(&mut self, a: &MouseAction, target: &MouseTarget) -> bool {
         if self.completion.popup.is_none() {
             return false;
         }
-        let over = hit == Hit::Completion;
-        match m.kind {
+        let over = matches!(target, MouseTarget::Completion { .. });
+        match a.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if over => {
-                let delta = if m.kind == MouseEventKind::ScrollUp {
+                let delta = if a.kind == MouseEventKind::ScrollUp {
                     -WHEEL_ROWS
                 } else {
                     WHEEL_ROWS
@@ -740,11 +741,8 @@ impl App {
                 true
             }
             MouseEventKind::Down(MouseButton::Left) if over => {
-                if let Some(h) = self.hits.completion
-                    && m.row >= h.rows.y
-                    && m.row < h.rows.y + h.rows.height
-                {
-                    self.accept_completion(Some(h.top + (m.row - h.rows.y) as usize));
+                if let MouseTarget::Completion { row: Some(row) } = target {
+                    self.accept_completion(Some(*row));
                 }
                 true
             }

@@ -6,9 +6,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::MouseEvent;
-use ratatui::layout::Position;
-
 use super::{App, AppEvent, Focus, Level};
 use crate::buffer::pos::{self, ByteIdx};
 use crate::buffer::{Buffer, BufferId};
@@ -391,16 +388,9 @@ impl App {
     }
 
     /// A click in the view: the row under it is selected and opened.
-    pub(super) fn tools_click(&mut self, m: MouseEvent) {
+    pub(super) fn tools_click(&mut self, row: Option<&Option<tools_view::RowKey>>) {
         self.ui.focus = Focus::SidePanel;
-        let Some(hit) = self.hits.tools.clone() else { return };
-        let at = Position { x: m.column, y: m.row };
-        if !hit.list.contains(at) {
-            return;
-        }
-        let Some(key) = hit.rows.get((at.y - hit.list.y) as usize) else {
-            return;
-        };
+        let Some(Some(key)) = row else { return };
         let rows = self.tools_rows();
         if self.tools_view.select_key(&rows, key) {
             self.tools_open(&rows);

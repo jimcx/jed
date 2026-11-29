@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{MouseButton, MouseEventKind};
 
 use super::files::Goto;
 use super::mouse::{Drag, wheel_columns};
@@ -25,7 +25,7 @@ use crate::diff_view::{self, DiffTab, Doc, Job, Pair, Source};
 use crate::git::stage::{self, Side};
 use crate::git::{Change, Repo, diff};
 use crate::group::Tab;
-use crate::layout::Hit;
+use crate::mouse_target::{DiffPart, DragPoint, MouseAction, MouseTarget, Special, ViewPoint};
 use crate::palette::{self, Picker};
 use crate::quick_diff::Want;
 use crate::syntax;
@@ -1045,101 +1045,88 @@ impl App {
         self.refresh_git(None);
     }
 
+    /// The pointer moved with a selection in group `g`'s diff tab started: the caret follows it.
+    pub(super) fn diff_drag(&mut self, g: crate::layout::GroupId, point: &DragPoint) {
+        let DragPoint::Diff(cell) = point else { return };
+        if let Some(d) = self.groups.get_mut(g).and_then(|g| g.active_diff_mut()) {
+            // Rows above / below the view clamp to its first / last; the caret's side only.
+            // Columns past the side's text (the divider, the other side) clamp to its edge: no
+            // sideways scroll while dragging.
+            let right = d.caret.right;
+            let col = (cell.dx[right as usize] as usize + d.left_col).min(d.left_col + d.text_width);
+            d.caret_click(d.threads.blocks().row_near(d.top + cell.row), right, col, true);
+        }
+    }
+
     /// The mouse over a group's editor area showing a diff tab: the wheel scrolls it (without
     /// focusing), a click focuses it and puts the cursor on that row, or stages / reverts that change.
     /// False when the group shows no diff tab there, and for other events (moves, drags,
-    /// releases), which go on to the rest of `handle_mouse`.
-    pub(super) fn diff_mouse(&mut self, m: &MouseEvent, hit: Hit) -> bool {
-        if let (MouseEventKind::Drag(MouseButton::Left), Some(Drag::Diff(g))) = (&m.kind, &self.drag) {
-            let g = *g;
-            let rect = self.hits.group(g).and_then(|h| h.diff.clone());
-            if let (Some(h), Some(d)) = (rect, self.groups.get_mut(g).and_then(|g| g.active_diff_mut())) {
-                // Rows above / below the view clamp to its first / last; the caret's side only.
-                let row = (m.row.clamp(h.rows.y, (h.rows.y + h.rows.height).saturating_sub(1)) - h.rows.y) as usize;
-                // Columns past the side's text (the divider, the other side) clamp to its edge: no
-                // sideways scroll while dragging.
-                let right = d.caret.right;
-                let col = diff_col(d, &h, right, m.column).min(d.left_col + d.text_width);
-                d.caret_click(d.threads.blocks().row_near(d.top + row), right, col, true);
-            }
-            return true;
-        }
-        let Hit::Editor(g) = hit else { return false };
+    /// releases), which go on to the rest of the mouse handling.
+    pub(super) fn diff_mouse(&mut self, target: &MouseTarget, a: &MouseAction) -> bool {
+        let MouseTarget::Editor(e) = target else { return false };
+        let g = e.group;
+        let ViewPoint::Diff(point) = &e.view else {
+            return false;
+        };
         let Some(d) = self.groups.get_mut(g).and_then(|g| g.active_diff_mut()) else {
             return false;
         };
-        if let Some(delta) = wheel_columns(m) {
+        if let Some(delta) = wheel_columns(a) {
             d.scroll_columns(delta);
             return true;
         }
-        match m.kind {
+        match a.kind {
             MouseEventKind::ScrollUp => d.scroll_by(-WHEEL_ROWS),
             MouseEventKind::ScrollDown => d.scroll_by(WHEEL_ROWS),
             MouseEventKind::Down(MouseButton::Left) => {
-                let Some(h) = self.hits.group(g).and_then(|h| h.diff.clone()) else {
-                    return true;
-                };
-                let p = ratatui::layout::Position { x: m.column, y: m.row };
-                if h.open_file.is_some_and(|r| r.contains(p)) {
+                if point.part == DiffPart::OpenFile {
                     self.focus_group(g);
                     self.open_diff_source();
                     return true;
                 }
-                if h.comment.is_some_and(|r| r.contains(p)) {
+                if point.part == DiffPart::Comment {
                     self.focus_group(g);
                     self.review_comment();
                     return true;
                 }
                 // A review diff's inline blame hash opens the commit (the caret stays).
-                if let Some(id) = self
-                    .hits
-                    .group(g)
-                    .and_then(|h| h.blame_hash.as_ref())
-                    .filter(|(r, _)| r.contains(p))
-                    .map(|(_, id)| id.clone())
-                {
+                if let Special::BlameHash(id) = &e.special {
                     self.focus_group(g);
-                    self.open_commit(&id, None);
+                    self.open_commit(id, None);
                     return true;
                 }
-                if h.open_version.is_some_and(|r| r.contains(p)) {
+                if point.part == DiffPart::OpenVersion {
                     self.focus_group(g);
                     self.open_file_at_commit();
                     return true;
                 }
-                if h.restore.is_some_and(|r| r.contains(p)) {
+                if point.part == DiffPart::Restore {
                     self.focus_group(g);
                     self.show_file_history(crate::history::HistoryAction::Restore);
                     return true;
                 }
-                let button = h.buttons.iter().find(|(r, _)| r.contains(p)).map(|(_, k)| *k);
-                let revert = h.reverts.iter().find(|(r, _)| r.contains(p)).map(|(_, k)| *k);
-                let apply = h
-                    .moves
-                    .iter()
-                    .find(|(r, _, _)| r.contains(p))
-                    .map(|(_, k, right)| (*k, *right));
+                let (button, revert, apply) = (point.button, point.revert, point.apply);
                 let on_action = button.is_some() || revert.is_some() || apply.is_some();
                 // A thread block: its header's toggle collapses it; the rest is not text.
-                if let Some(b) = h.blocks.iter().find(|b| b.rect.contains(p)) {
+                if let DiffPart::Block(b) = &point.part {
                     let composer = matches!(
                         d.threads.list()[b.thread].role,
                         crate::review_blocks::Role::Composer { .. }
                     );
                     if composer {
                         self.focus_group(g);
-                        self.composer_click(g, b, m.column, m.row);
+                        self.composer_click(g, b);
                         return true;
                     }
-                    if b.toggle.is_some_and(|r| r.contains(p)) {
+                    if b.on_toggle {
                         d.threads.toggle(b.thread);
                     }
                     self.focus_group(g);
-                    self.thread_click(g, b, m.column, m.row);
+                    self.thread_click(g, b);
                     return true;
                 }
-                if h.rows.contains(p) {
-                    let row = d.row_at(d.top + (m.row - h.rows.y) as usize).unwrap_or(usize::MAX);
+                if let Some(cell) = &point.cell {
+                    let row = d.row_at(d.top + cell.row).unwrap_or(usize::MAX);
                     if row < d.rows().len() {
                         if on_action {
                             d.cursor = row;
@@ -1149,12 +1136,12 @@ impl App {
                             let right = if d.inline {
                                 d.rows()[row].right.is_some()
                             } else {
-                                h.divider.is_some_and(|x| m.column > x)
+                                cell.right_of_divider
                             };
-                            let col = diff_col(d, &h, right, m.column);
-                            let extend = m.modifiers.contains(KeyModifiers::SHIFT);
+                            let col = cell.dx[right as usize] as usize + d.left_col;
+                            let extend = a.shift();
                             d.caret_click(row, right, col, extend);
-                            let count = self.clicks.click(Instant::now(), m.column, m.row);
+                            let count = self.clicks.click(Instant::now(), a.at.0, a.at.1);
                             if let Some(d) = self.groups.get_mut(g).and_then(|g| g.active_diff_mut()) {
                                 match count {
                                     2 => d.select_word(),
@@ -1162,10 +1149,9 @@ impl App {
                                     _ => {}
                                 }
                             }
-                            self.drag = Some(Drag::Diff(g));
+                            self.drag_start(Drag::Diff(g));
                             // Cmd+Click (Ctrl+Click on Linux) on a review's code: go to definition.
-                            let go = m.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
-                            if go
+                            if a.ctrl_or_cmd()
                                 && !extend
                                 && count == 1
                                 && self.group().active_diff().is_some_and(|d| d.pair.is_review())
@@ -1196,11 +1182,6 @@ impl App {
         }
         true
     }
-}
-
-/// The display column of the text under screen column `x` on side `right` (0 left of the text).
-fn diff_col(d: &DiffTab, h: &crate::layout::DiffHit, right: bool, x: u16) -> usize {
-    x.saturating_sub(h.text_x[right as usize]) as usize + d.left_col
 }
 
 /// The open buffer of each side of a compare tab (`None`: not a compare; per side `None`: the

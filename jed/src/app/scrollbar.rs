@@ -6,12 +6,11 @@
 //! button is released. Nothing is focused and no cursor or list selection moves, as with the
 //! wheel.
 
-use crossterm::event::MouseEvent;
-
 use super::App;
 use super::mouse::Drag;
 use crate::group::{Tab, is_terminal_group};
-use crate::layout::{Hit, PanelTab, ScrollTarget, SidePanel};
+use crate::layout::{PanelTab, ScrollTarget, SidePanel};
+use crate::mouse_target::{BarPoint, DragPoint, MouseTarget};
 use crate::problems;
 use crate::scrollbar::{Columns, Scroll, Scrollable};
 use crate::tasks::TerminalScroll;
@@ -130,15 +129,6 @@ impl App {
         self.with_scrollable(target, |s| s.set_top(top));
     }
 
-    /// The pointer's cell along `target`'s track (a column of cells, or a row for the horizontal
-    /// bar) and the track's length.
-    fn along(target: ScrollTarget, track: ratatui::layout::Rect, x: u16, y: u16) -> (u16, u16) {
-        match target {
-            ScrollTarget::Columns(_) => (x.saturating_sub(track.x), track.width),
-            _ => (y.saturating_sub(track.y), track.height),
-        }
-    }
-
     /// Thumb positions per track cell: 2 for the vertical bars (half blocks), 1 for the horizontal.
     fn resolution(target: ScrollTarget) -> u16 {
         match target {
@@ -147,18 +137,17 @@ impl App {
         }
     }
 
-    /// A left press on `target`'s scroll bar at (`x`, `y`).
-    pub(super) fn scrollbar_click(&mut self, target: ScrollTarget, x: u16, y: u16) {
-        let Some(hit) = self.hits.scrollbar(target) else { return };
-        let Some(thumb) = hit.thumb else { return };
+    /// A left press on a scroll bar: `bar` is where on its track.
+    pub(super) fn scrollbar_click(&mut self, bar: &BarPoint) {
+        let target = bar.target;
+        let Some(on_thumb) = bar.thumb else { return };
         let Some(scroll) = self.target_scroll(target) else {
             return;
         };
-        let (cell, len) = Self::along(target, hit.track, x, y);
         // The vertical bar's thumb moves in half rows ([`Self::resolution`]).
         let k = Self::resolution(target);
-        let (pos, len) = (cell * k, len * k);
-        let grab = if thumb.contains(cell) {
+        let (pos, len) = (bar.along * k, bar.len * k);
+        let grab = if on_thumb {
             let start = scroll.thumb(len).map_or(0, |t| t.start);
             pos.saturating_sub(start)
         } else {
@@ -167,35 +156,27 @@ impl App {
             self.set_target_top(target, top);
             grab
         };
-        self.drag = Some(Drag::ScrollBar { target, grab });
+        self.drag_start(Drag::ScrollBar { target, grab });
     }
 
-    /// The pointer at (`x`, `y`) while dragging `target`'s thumb by its cell `grab`.
-    pub(super) fn scrollbar_drag(&mut self, target: ScrollTarget, x: u16, y: u16, grab: u16) {
-        let Some(hit) = self.hits.scrollbar(target) else { return };
+    /// The pointer `point` (its cell along the track) while dragging `target`'s thumb by its
+    /// cell `grab`.
+    pub(super) fn scrollbar_drag(&mut self, target: ScrollTarget, point: &DragPoint, grab: u16) {
+        let DragPoint::ScrollBar { along, len } = *point else {
+            return;
+        };
         let Some(scroll) = self.target_scroll(target) else {
             return;
         };
         let k = i32::from(Self::resolution(target));
-        let start = k * match target {
-            ScrollTarget::Columns(_) => i32::from(x) - i32::from(hit.track.x),
-            _ => i32::from(y) - i32::from(hit.track.y),
-        } - i32::from(grab);
-        let len = Self::along(target, hit.track, x, y).1 * k as u16;
-        self.set_target_top(target, scroll.top_at(len, start));
+        let start = k * along - i32::from(grab);
+        self.set_target_top(target, scroll.top_at(len * k as u16, start));
     }
 
     /// Every pointer move: which thumb (if any) it is over.
-    pub(super) fn scrollbar_hover(&mut self, m: &MouseEvent, hit: Hit) {
-        let over = match hit {
-            Hit::ScrollBar(t) => self
-                .hits
-                .scrollbar(t)
-                .filter(|s| {
-                    s.thumb
-                        .is_some_and(|th| th.contains(Self::along(t, s.track, m.column, m.row).0))
-                })
-                .map(|_| t),
+    pub(super) fn scrollbar_hover(&mut self, target: &MouseTarget) {
+        let over = match target {
+            MouseTarget::ScrollBar(b) if b.thumb == Some(true) => Some(b.target),
             _ => None,
         };
         if over != self.ui.scrollbar_hover {
