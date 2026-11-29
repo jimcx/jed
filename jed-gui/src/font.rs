@@ -30,22 +30,23 @@ const MONO_FAMILIES: &[&str] = &[
 
 /// The family `requested` resolves to among `installed`, `preferred` (fontconfig's monospace
 /// match) tried before the known list. `replaced` when `requested` named a family that isn't
-/// installed. When nothing fits, `requested` itself (gpui's own fallback then applies).
+/// installed. Names match ignoring ASCII case (as fontconfig does) and come back in the installed
+/// spelling. When nothing fits, `requested` itself (gpui's own fallback then applies).
 pub fn pick(requested: &str, installed: &[String], preferred: Option<&str>) -> Pick {
-    let has = |name: &str| installed.iter().any(|f| f == name);
-    let generic = requested.trim().is_empty() || requested.eq_ignore_ascii_case(GENERIC);
-    if !generic && has(requested) {
+    let find = |name: &str| installed.iter().find(|f| f.eq_ignore_ascii_case(name.trim()));
+    let generic = requested.trim().is_empty() || requested.trim().eq_ignore_ascii_case(GENERIC);
+    if !generic && let Some(family) = find(requested) {
         return Pick {
-            family: requested.to_string(),
+            family: family.clone(),
             replaced: false,
         };
     }
     let found = preferred
         .into_iter()
         .chain(MONO_FAMILIES.iter().copied())
-        .find(|f| has(f));
+        .find_map(find);
     Pick {
-        family: found.unwrap_or(requested).to_string(),
+        family: found.map_or_else(|| requested.to_string(), String::clone),
         replaced: !generic,
     }
 }
@@ -152,6 +153,15 @@ mod tests {
             kept,
             Pick {
                 family: "Adwaita Sans".into(),
+                replaced: false
+            }
+        );
+        // Case doesn't matter; the installed spelling comes back.
+        let any_case = pick("dejavu sans mono", &installed, None);
+        assert_eq!(
+            any_case,
+            Pick {
+                family: "DejaVu Sans Mono".into(),
                 replaced: false
             }
         );
