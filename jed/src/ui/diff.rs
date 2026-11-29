@@ -190,10 +190,7 @@ pub fn render(
     if area.height == 0 || area.width < 4 {
         return hit;
     }
-    let inline = d.forced_inline() || area.width < diff_view::SIDE_BY_SIDE_MIN;
-    d.set_layout(inline);
-    d.tab_width = tab_width;
-    d.sync_caret();
+    let inline = d.fit(area.width, area.height, tab_width);
     let caret = d.caret;
     let blame = blame.and_then(|buf| blame_label(d, buf));
     let body = Rect {
@@ -201,12 +198,6 @@ pub fn render(
         height: area.height - 1,
         ..area
     };
-    if let Some(doc) = d.doc.clone() {
-        let width = crate::review_blocks::block_width(body.width as usize);
-        let key = d.doc_key();
-        d.threads.fit(doc.aligned(inline), key, width);
-    }
-    d.scroll_to_cursor(body.height as usize);
     hit.rows = body;
 
     // The header: the sides' titles over their columns, the number of changes at the right.

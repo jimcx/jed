@@ -296,6 +296,44 @@ impl View {
         self.left_col = self.scroll_width.scroll(self.left_col, delta, self.width);
     }
 
+    /// Fits the view to a frame: the text area's size in cells and rows (at least 1 each), the
+    /// wrap inputs scrolling reads, the top line re-anchored (the buffer may have changed since
+    /// the last frame; wrapping keeps its sub-row, clamped to the line's rows at this width),
+    /// then the pending `reveal_range`, else `reveal_pos`, else `reveal_cursor`, cleared.
+    /// Both frontends call it every frame with the editor's text size.
+    pub fn fit(&mut self, text_cols: usize, rows: usize, wrapping: bool, tab_width: usize, rope: &Rope, revision: u64) {
+        let height = rows.max(1);
+        let width = text_cols.max(1);
+        let tab = tab_width;
+        // A split resize rewraps the lines: the cursor may have moved off screen, so reveal it again.
+        if wrapping && self.width != width {
+            self.reveal_cursor = true;
+        }
+        self.height = height;
+        self.width = width;
+        self.wrapping = wrapping;
+        self.revision = revision;
+        self.tab_width = tab;
+        let top_row = self.top_row();
+        self.set_top_line(rope, self.top_line());
+        if wrapping {
+            let rows = self.wrap.layout(rope, revision, self.top_line(), width, tab).len();
+            self.set_top(rope, self.top_line(), top_row.min(rows - 1));
+            // The scroll bar reads the total rows without laying the text out itself.
+            self.wrap.total_rows(rope, revision, width, tab);
+        }
+        if let Some((start, end)) = self.reveal_range.take() {
+            self.reveal_in_center(rope, start, end, tab);
+            self.reveal_cursor = false;
+        } else if let Some(p) = self.reveal_pos.take() {
+            self.scroll_to(rope, p, tab);
+            self.reveal_cursor = false;
+        } else if self.reveal_cursor {
+            self.scroll_to_cursor(rope, tab);
+            self.reveal_cursor = false;
+        }
+    }
+
     /// Scrolls just enough to show the primary cursor.
     pub fn scroll_to_cursor(&mut self, rope: &Rope, tab_width: usize) {
         self.scroll_to(rope, self.selections.primary().head, tab_width);
@@ -413,6 +451,55 @@ mod tests {
 
     fn cursor(at: usize) -> Selections {
         Selections::single(Selection::cursor(ByteIdx(at)))
+    }
+
+    /// `fit` writes the frame's size, scrolls to a pending reveal (range before pos before
+    /// cursor) and clears them.
+    #[test]
+    fn fit_reveals_and_clears() {
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let buf = Buffer::from_str(&text);
+        let mut v = View::new();
+        v.fit(40, 10, false, 4, &buf.rope, buf.revision());
+        assert_eq!((v.width, v.height, v.tab_width), (40, 10, 4));
+        v.reveal_cursor = true;
+        v.selections = cursor(text.find("line 50").unwrap());
+        v.fit(40, 10, false, 4, &buf.rope, buf.revision());
+        assert_eq!(v.top_line(), 41, "cursor line 50 at the bottom row");
+        assert!(!v.reveal_cursor);
+        let at = ByteIdx(text.find("line 80").unwrap());
+        v.reveal_pos = Some(at);
+        v.reveal_range = Some((ByteIdx(text.find("line 20").unwrap()), at));
+        v.reveal_cursor = true;
+        v.fit(40, 10, false, 4, &buf.rope, buf.revision());
+        assert_eq!(v.top_line(), 15, "the range wins, centred");
+        assert!(
+            v.reveal_range.is_none() && !v.reveal_cursor,
+            "range taken, cursor flag cleared"
+        );
+        v.reveal_pos = Some(ByteIdx(0));
+        v.fit(40, 0, false, 4, &buf.rope, buf.revision());
+        assert_eq!((v.top_line(), v.height), (0, 1), "a zero size counts as 1");
+    }
+
+    /// The top line is clamped when an edit shrank the buffer; wrapping that changes width
+    /// reveals the cursor again.
+    #[test]
+    fn fit_reanchors_and_rewraps() {
+        let mut buf = Buffer::from_str(&"x\n".repeat(50));
+        let mut v = View::new();
+        v.fit(20, 5, false, 4, &buf.rope, buf.revision());
+        v.set_top_line(&buf.rope, 40);
+        buf = Buffer::from_str("a\nb\n");
+        v.fit(20, 5, false, 4, &buf.rope, buf.revision());
+        assert!(v.top_line() <= 2);
+        let long = Buffer::from_str(&format!("{}\n{}\n", "w".repeat(100), "z"));
+        let mut w = View::new();
+        w.fit(40, 2, true, 4, &long.rope, long.revision());
+        w.selections = cursor(long.rope.len() - 1);
+        w.fit(30, 2, true, 4, &long.rope, long.revision());
+        assert!(w.top_line() > 0 || w.top_row() > 0, "resize revealed the cursor");
+        assert!(!w.reveal_cursor);
     }
 
     /// Two views on one buffer: edits (and undo) through `a` keep `b` on the same text.

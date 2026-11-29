@@ -65,8 +65,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<KeysHit> {
         ..inner
     };
     let view = app.keys.as_mut()?;
-    view.height = list.height as usize;
-    view.set_top(view.top);
+    view.fit(list.height as usize);
     let top = view.top;
     let selected = view.selected;
     let scroll = view.scroll();

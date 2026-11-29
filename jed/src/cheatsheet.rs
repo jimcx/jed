@@ -53,6 +53,14 @@ pub struct CheatSheet {
 }
 
 impl CheatSheet {
+    /// Fits the overlay to a frame: the rows drawn and the tallest column's rows, then the
+    /// scroll re-clamped.
+    pub fn fit(&mut self, height: usize, rows: usize) {
+        self.height = height;
+        self.rows = rows;
+        self.set_top(self.top);
+    }
+
     pub fn new(context: Context) -> Self {
         Self {
             context,
@@ -474,5 +482,14 @@ mod tests {
         c.scroll_by(-100);
         assert_eq!(c.top, 0);
         assert!(c.scroll().shown);
+    }
+
+    /// `fit` records the size drawn and clamps the scroll to the tallest column.
+    #[test]
+    fn fit_clamps_the_scroll_to_the_rows() {
+        let mut c = CheatSheet::new(Context::Editor);
+        c.top = 100;
+        c.fit(5, 12);
+        assert_eq!((c.height, c.rows, c.top), (5, 12, 7));
     }
 }

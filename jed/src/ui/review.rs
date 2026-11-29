@@ -150,8 +150,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
         Content::Loaded(r) => state.drafts.rows(r),
         _ => Vec::new(),
     };
-    state.view.conv.height = 0;
-    state.view.pending.height = 0;
+    state.view.conv.fit(0);
+    state.view.pending.fit(0);
     let region = Rect {
         y,
         height: end - y,
@@ -204,9 +204,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
         };
         let track = scrollbar::take_column(&mut list);
         let files = &review.files;
-        state.view.set_height(files, list.height as usize);
-        state.view.settle(files);
-        state.view.clamp(files.len());
+        state.view.fit(files, list.height as usize);
         let top = state.view.scroll(files.len());
         let selected = state.view.selected_row(files);
         let scroll = state.view.scrollable(files.len());
@@ -279,7 +277,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
     }
 
     // CONVERSATIONS: a divider row (a border, left blank), the header, two-line rows.
-    state.view.conv.height = 0;
+    state.view.conv.fit(0);
     if conv_h > 0 {
         let divider_y = files_end;
         hit.dividers.push((
@@ -308,7 +306,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
             by += 1;
         }
         let rows = (body_end.saturating_sub(by) / 2) as usize;
-        conv.height = rows;
+        conv.fit(rows);
         let top = conv.top(len);
         let selected = conv.selected(len);
         hit.conv_list = Rect {
@@ -448,7 +446,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
             by = (by + 1).min(body_end);
         }
         let rows = body_end.saturating_sub(by) as usize;
-        p.height = rows;
+        p.fit(rows);
         let top = p.top(len);
         let selected = p.selected(len);
         hit.pending_list = Rect {

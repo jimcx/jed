@@ -89,6 +89,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     if screen.height < 4 || screen.width < 30 {
         return;
     }
+    app.screen = (screen.width, screen.height);
     // `[window] title_bar`: the top row; everything else lays out in the rest.
     let title_bar = app.workspace.window().title_bar == Some(true) && screen.height >= 8;
     let area = if title_bar {

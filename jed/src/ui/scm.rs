@@ -99,8 +99,7 @@ fn render_list(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ScmHit>, Opt
     };
     let view = &mut app.scm;
     let rows = view.rows(status);
-    view.set_height(&rows, list.height as usize);
-    view.clamp(&rows);
+    view.fit(&rows, list.height as usize);
     let top = view.scroll(&rows);
     let selected = view.selected_row(&rows);
     let scroll = view.scrollable(&rows).scroll();

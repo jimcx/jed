@@ -168,6 +168,12 @@ impl FileHistoryView {
         self.top = self.scroll();
     }
 
+    /// Fits the list to a frame: the rows drawn, then the scroll re-clamped.
+    pub fn fit(&mut self, height: usize) {
+        self.set_height(height);
+        self.clamp();
+    }
+
     /// The drawn height (each frame); a reveal asked for before the first draw runs now.
     pub fn set_height(&mut self, height: usize) {
         let mut l = self.list();

@@ -276,6 +276,14 @@ impl SearchView {
         self.list.scroll(&results.files)
     }
 
+    /// Fits the results list to a frame: the rows drawn (at least 1), then the scroll
+    /// re-clamped (the list may have shrunk), keeping the same row on top.
+    pub fn fit(&mut self, results: &Results, height: usize) {
+        self.list.set_height(&results.files, height.max(1));
+        let top = self.scroll(results);
+        self.set_scroll(results, top);
+    }
+
     /// Puts row `row` (clamped so the last row can reach the bottom) at the top.
     pub fn set_scroll(&mut self, results: &Results, row: usize) {
         self.list.set_scroll(&results.files, row);
@@ -574,6 +582,22 @@ mod tests {
         let mut v = SearchView::default();
         v.list.height = height;
         v
+    }
+
+    /// `fit` sets the height (at least 1) and re-clamps the scroll when the list shrank.
+    #[test]
+    fn fit_clamps_the_scroll_and_never_sets_a_zero_height() {
+        let mut v = SearchView::default();
+        let big = results(&[("a", 1), ("b", 1), ("c", 1), ("d", 1), ("e", 1), ("f", 1)]);
+        v.fit(&big, 3);
+        v.set_scroll(&big, 100);
+        let top = v.scroll(&big);
+        assert!(top > 0);
+        let small = results(&[("a", 1), ("b", 1)]);
+        v.fit(&small, 10);
+        assert_eq!(v.scroll(&small), 0, "the list fits: the scroll clamps back");
+        v.fit(&small, 0);
+        assert_eq!(v.list.height, 1);
     }
 
     #[test]

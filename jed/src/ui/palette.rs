@@ -95,8 +95,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<PaletteHit> {
         width: inner.width,
         height: (inner.y + inner.height).saturating_sub(y),
     };
-    p.height = list_cap.max(1) as usize;
-    p.scroll = p.scroll.min(p.rows.len().saturating_sub(p.height));
+    p.fit(list_cap);
     let selected_style = theme.get("list.active");
     for (i, row) in p.rows.iter().enumerate().skip(p.scroll).take(rows_area.height as usize) {
         let ry = rows_area.y + (i - p.scroll) as u16;

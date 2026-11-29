@@ -454,6 +454,14 @@ impl ToolsView {
         self.top = self.scroll(rows);
     }
 
+    /// Fits the list to a frame: the rows drawn, the selection settled on the rows, then the
+    /// scroll re-clamped.
+    pub fn fit(&mut self, rows: &[Row], height: usize) {
+        self.set_height(rows, height);
+        self.settle(rows);
+        self.clamp(rows);
+    }
+
     /// The drawn height (each frame); a reveal asked for before the first draw runs now.
     pub fn set_height(&mut self, rows: &[Row], height: usize) {
         let mut l = self.list();
@@ -501,6 +509,30 @@ mod tests {
             name: format!("t{id}"),
             status: Status::Running,
         }
+    }
+
+    /// `fit` sets the height, settles the selection on the rows and re-clamps the scroll.
+    #[test]
+    fn fit_settles_the_selection_and_clamps_the_scroll() {
+        let mut v = ToolsView::default();
+        let rows = vec![server("a"), task(1), task(2), task(3), task(4), Row::Jed { errors: 0 }];
+        v.fit(&rows, 3);
+        v.select(&rows, 4);
+        assert_eq!(v.selected_key(), Some(&RowKey::Task(RunId(4))));
+        // Run 4 closed and the list shrank: the selection moves to the row now at its index,
+        // and the scroll stays within the list.
+        let rows = vec![server("a"), task(1), Row::Jed { errors: 0 }];
+        v.fit(&rows, 3);
+        assert_eq!(v.selected_row(&rows), Some(2));
+        assert_eq!(
+            v.selected_key(),
+            Some(&RowKey::Jed),
+            "settled: the key now names the row at the old index, not the closed run"
+        );
+        assert_eq!(v.scroll(&rows), 0);
+        // Taller than the list: no scroll.
+        v.fit(&rows, 10);
+        assert_eq!(v.scroll(&rows), 0);
     }
 
     #[test]

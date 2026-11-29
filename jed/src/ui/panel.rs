@@ -200,8 +200,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> PanelHits {
     let mut list = list;
     let bar = scrollbar::take_column(&mut list);
     let view = &mut app.problems.list;
-    view.set_height(&files, list.height as usize);
-    view.clamp(&files);
+    view.fit(&files, list.height as usize);
     let top = view.scroll(&files);
     let selected_row = view.selected_row(&files);
     let scroll = view.scrollable(&files).scroll();
@@ -307,8 +306,7 @@ fn locations(
     let mut list = list;
     let bar = scrollbar::take_column(&mut list);
     let Locations { files, list: view, .. } = l;
-    view.set_height(files, list.height as usize);
-    view.clamp(files);
+    view.fit(files, list.height as usize);
     let top = view.scroll(files);
     let selected_row = view.selected_row(files);
     let scroll = view.scrollable(files).scroll();

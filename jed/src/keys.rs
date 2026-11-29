@@ -46,6 +46,12 @@ pub struct KeysView {
 }
 
 impl KeysView {
+    /// Fits the list to a frame: the rows drawn, then the scroll re-clamped.
+    pub fn fit(&mut self, height: usize) {
+        self.height = height;
+        self.set_top(self.top);
+    }
+
     pub fn new(keymap: &Keymap) -> Self {
         let all = build(keymap);
         Self {
@@ -310,5 +316,17 @@ mod tests {
         view.set_top(usize::MAX);
         assert_eq!((view.selected, view.top), (0, 0));
         assert!(!view.scroll().shown);
+    }
+
+    /// `fit` records the rows drawn and pulls a scroll past the end back.
+    #[test]
+    fn fit_clamps_the_scroll_to_the_rows() {
+        let mut v = KeysView::new(&linux());
+        let n = v.rows.len();
+        v.top = n + 50;
+        v.fit(10);
+        assert_eq!((v.height, v.top), (10, n - 10));
+        v.fit(n + 5);
+        assert_eq!(v.top, 0, "everything fits");
     }
 }

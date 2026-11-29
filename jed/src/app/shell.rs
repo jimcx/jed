@@ -243,10 +243,10 @@ impl App {
             .group(self.terminals.active)
             .map(|hit| (hit.editor.height, hit.editor.width))
             .filter(|&(rows, cols)| rows > 0 && cols > 0);
-        let status = self.hits.regions.status;
-        let planned = (status.width > 0)
+        let (width, height) = self.screen;
+        let planned = (width > 0)
             .then(|| {
-                let screen = ratatui::layout::Rect::new(0, 0, status.width, status.y + status.height);
+                let screen = ratatui::layout::Rect::new(0, 0, width, height);
                 let t = crate::layout::compute_with(
                     screen,
                     self.ui.side_visible,
@@ -266,6 +266,23 @@ impl App {
             .flatten()
             .filter(|&(rows, cols)| rows > 0 && cols > 0);
         drawn.or(planned).unwrap_or(tasks::DEFAULT_SIZE)
+    }
+
+    /// Fits the terminal `id` (a shell tab's run, in any group, or a task's) to `rows` x `cols`:
+    /// resizes its screen and PTY. Nothing when no such run is there.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the GUI frontend calls it; the TUI resizes the shell it already holds"
+        )
+    )]
+    pub fn fit_terminal(&mut self, id: tasks::RunId, rows: u16, cols: u16) {
+        if let Some(shell) = self.shell_tabs().find(|s| s.run.id == id) {
+            shell.run.resize(rows, cols);
+        } else if let Some(run) = self.tasks.get(id) {
+            run.resize(rows, cols);
+        }
     }
 
     /// Every shell tab, in the terminal area and in editor groups.

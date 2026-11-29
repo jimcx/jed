@@ -366,6 +366,28 @@ async fn term_area_with_the_bottom_panel() {
     assert_eq!(app.ui.terminal_height, t.height, "the area keeps its height");
 }
 
+/// With no terminal area, the bottom panel's border drag is measured from the status bar's row
+/// (the screen's last), so the panel can't grow past the editor's minimum.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_area_panel_border_drag_without_an_area() {
+    let (_d, root, state) = dirs();
+    let mut app = app_in(&root, &state);
+    app.test_open(Buffer::new_file(&root.join("a.txt")));
+    app.test_execute(Command::TogglePanel);
+    draw(&mut app, 100, 40);
+    assert!(app.hits.regions.terminal.is_none());
+    let panel = app.hits.regions.panel.unwrap();
+    assert_eq!(
+        panel.y + panel.height,
+        app.screen.1 - 1,
+        "the panel ends at the status row"
+    );
+    app.mouse(MouseEventKind::Down(MouseButton::Left), 50, panel.y);
+    app.mouse(MouseEventKind::Drag(MouseButton::Left), 50, panel.y - 3);
+    app.mouse(MouseEventKind::Up(MouseButton::Left), 50, panel.y - 3);
+    assert_eq!(app.ui.panel_height, panel.height + 3);
+}
+
 /// The area shell's scroll bar scrolls its scrollback (`ScrollTarget::Group` of an area group).
 #[tokio::test(flavor = "multi_thread")]
 async fn term_area_scroll_bar_scrolls_the_shell() {

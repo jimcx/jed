@@ -153,9 +153,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> SideHits {
     let drop_target = app.explorer_drop_target();
     let rename = app.inline_rename.clone();
     let explorer = &mut app.explorer;
-    explorer.set_height(tree.height.max(1) as usize);
+    explorer.fit(tree.height as usize);
     let count = explorer.row_count();
-    explorer.scroll = explorer.scroll.min(count.saturating_sub(explorer.height));
     let scroll = Scroll::rows(count, explorer.height, explorer.scroll);
     let bar = bar.map(|track| scrollbar::render(out, track, scroll, look, base, theme));
     let rows = explorer.visible(explorer.scroll, tree.height as usize);
@@ -335,8 +334,7 @@ fn render_file_history(f: &mut Frame, section: Rect, app: &mut App) -> (HistoryH
     }
     let look = scrollbar::look(app, ScrollTarget::FileHistory);
     let view = &mut app.file_history_view;
-    view.set_height(list.height as usize);
-    view.clamp();
+    view.fit(list.height as usize);
     let top = view.scroll();
     let len = view.entries.len();
     let scroll = view.scrollable().scroll();
@@ -453,8 +451,7 @@ pub(super) fn render_history(
     }
     let look = scrollbar::look(app, ScrollTarget::History);
     let history = hist!();
-    history.set_height(list.height as usize);
-    history.clamp();
+    history.fit(list.height as usize);
     let top = history.scroll();
     let len = history.rows().len();
     let scroll = history.scrollable().scroll();

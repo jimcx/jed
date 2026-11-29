@@ -47,9 +47,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<CheatSheetHit>
     let track = scrollbar::take_column(&mut inner);
 
     let sheet = app.cheat_sheet.as_mut()?;
-    sheet.height = inner.height as usize;
-    sheet.rows = rows;
-    sheet.set_top(sheet.top);
+    sheet.fit(inner.height as usize, rows);
     let top = sheet.top;
     let scroll = sheet.scroll();
 

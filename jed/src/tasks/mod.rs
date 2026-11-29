@@ -151,6 +151,15 @@ impl Tasks {
         id
     }
 
+    /// Fits the runs to the task area drawn (`rows` x `cols`): new runs start at that size and
+    /// every running one is resized to it.
+    pub fn fit(&mut self, rows: u16, cols: u16) {
+        self.size = (rows, cols);
+        for run in self.runs.iter().filter(|r| r.status().is_running()) {
+            run.resize(rows, cols);
+        }
+    }
+
     pub fn runs(&self) -> &[Run] {
         &self.runs
     }
@@ -354,5 +363,13 @@ mod tests {
         assert!(signal(a).contains("Kill"), "{}", signal(a));
         assert!(signal(b).contains("Hangup"), "asked to end first: {}", signal(b));
         assert!(exit(t.get(done).unwrap()).success(), "an ended run is left alone");
+    }
+
+    /// `fit` sets the size new runs start at.
+    #[test]
+    fn fit_sets_the_new_run_size() {
+        let mut t = Tasks::default();
+        t.fit(12, 70);
+        assert_eq!(t.size, (12, 70));
     }
 }

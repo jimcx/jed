@@ -144,11 +144,11 @@ impl App {
     /// template uses a `{{NAME}}` the selected environment lacks.
     pub fn start_task(&mut self, template: &Template) -> Option<RunId> {
         tracing::info!(task = %template.name, source = ?template.source, "running task");
-        let status = self.hits.regions.status;
-        if status.width > 0 {
+        let (width, height) = self.screen;
+        if width > 0 {
             // The title bar's row isn't part of what `compute` lays out.
-            let rows = status.y + status.height - self.hits.regions.title.map_or(0, |t| t.height);
-            let screen = ratatui::layout::Rect::new(0, 0, status.width, rows);
+            let rows = height - self.hits.regions.title.map_or(0, |t| t.height);
+            let screen = ratatui::layout::Rect::new(0, 0, width, rows);
             let regions = layout::compute_with(
                 screen,
                 self.ui.side_visible,

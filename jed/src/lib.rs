@@ -75,6 +75,8 @@ mod git_show;
 mod golang_tests;
 mod group;
 mod grouped;
+#[cfg(test)]
+mod gui_b_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;

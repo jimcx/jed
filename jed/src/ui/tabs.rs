@@ -34,30 +34,7 @@ pub struct TabBarHit {
     pub new_tab: Option<std::ops::Range<u16>>,
 }
 
-/// The furthest a bar `width` cells wide (without its `+`) scrolls, given its tabs' `widths`: the
-/// last tabs fill it (the last one whole). Shared by `render` and the touch swipe.
-pub fn max_scroll(widths: &[u32], width: u16, metrics: TabMetrics) -> usize {
-    let total: u32 = widths.iter().sum();
-    let overflow = total > u32::from(width) && width > 2 * metrics.arrow;
-    let inner = u32::from(width) - if overflow { 2 * u32::from(metrics.arrow) } else { 0 };
-    let mut max = widths.len().saturating_sub(1);
-    let mut used = widths.get(max).copied().unwrap_or(0);
-    while max > 0 && used + widths[max - 1] <= inner {
-        used += widths[max - 1];
-        max -= 1;
-    }
-    max
-}
-
-/// The furthest a bar `width` cells wide (without its `+`) scrolls in columns: the last tab's
-/// right edge at the bar's. What a touch swipe stops at.
-pub fn max_offset(widths: &[u32], width: u16, metrics: TabMetrics) -> u32 {
-    let total: u32 = widths.iter().sum();
-    if total <= u32::from(width) || width <= 2 * metrics.arrow {
-        return 0;
-    }
-    total - (u32::from(width) - 2 * u32::from(metrics.arrow))
-}
+pub use crate::group::max_offset;
 
 /// Draws `text` starting at column `x` (left of `lo` when the tab is cut there) on row `y`, only
 /// the characters wholly within `lo..hi`.
@@ -242,29 +219,7 @@ pub fn render(
     } else {
         (bar.x, bar.x + bar.width)
     };
-    let inner = (right - left) as u32;
-    let last = labels.len() - 1;
-    let max_scroll = max_scroll(&widths, bar.width, *metrics);
-
-    // Scroll so the active tab is fully visible, when it or the bar's width changed since the
-    // last reveal; otherwise the bar stays where the wheel or an arrow left it.
-    let active = group.active.min(last);
-    if group.revealed != Some((active, bar.width)) {
-        group.revealed = Some((active, bar.width));
-        if group.scroll >= active {
-            (group.scroll, group.shift) = (active, 0);
-        }
-        let mut used: u32 = widths[group.scroll..=active].iter().sum::<u32>() - u32::from(group.shift);
-        while group.scroll < active && used > inner {
-            used -= widths[group.scroll] - u32::from(group.shift);
-            group.scroll += 1;
-            group.shift = 0;
-        }
-    }
-    if group.scroll >= max_scroll {
-        (group.scroll, group.shift) = (max_scroll, 0);
-    }
-    group.shift = group.shift.min(widths[group.scroll].saturating_sub(1) as u16);
+    let max_scroll = group.fit_tabs(&widths, bar.width, *metrics);
 
     let mut arrows = None;
     if overflow {

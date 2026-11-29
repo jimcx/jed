@@ -144,13 +144,17 @@ fn border_height(row: u16, bottom: u16, min: u16) -> u16 {
 }
 
 impl App {
+    /// The status bar's row: the screen's last (0 before the first draw).
+    pub(super) fn status_row(&self) -> u16 {
+        self.screen.1.saturating_sub(1)
+    }
+
     /// `m` with its cell clamped to the last frame's screen. A terminal can report the pointer
     /// past the window's edge (in its padding, or dragged outside it): there it still means the
     /// edge's cell, so a press just past the right edge lands on the scroll bars in the last
     /// column.
     pub(super) fn clamp_to_screen(&self, mut m: MouseEvent) -> MouseEvent {
-        let status = self.hits.regions.status;
-        let (right, bottom) = (status.x + status.width, status.y + status.height);
+        let (right, bottom) = self.screen;
         if right > 0 && bottom > 0 {
             m.column = m.column.min(right - 1);
             m.row = m.row.min(bottom - 1);
@@ -706,11 +710,11 @@ impl App {
                 // A border's top row follows the pointer; `layout::compute` keeps both minimums.
                 Some(Drag::PanelBorder) => {
                     let regions = &self.hits.regions;
-                    let bottom = regions.terminal.map_or(regions.status.y, |t| t.y);
+                    let bottom = regions.terminal.map_or(self.status_row(), |t| t.y);
                     self.ui.panel_height = border_height(m.row, bottom, MIN_PANEL_HEIGHT);
                 }
                 Some(Drag::TerminalBorder) => {
-                    self.ui.terminal_height = border_height(m.row, self.hits.regions.status.y, MIN_TERMINAL_HEIGHT);
+                    self.ui.terminal_height = border_height(m.row, self.status_row(), MIN_TERMINAL_HEIGHT);
                 }
                 Some(Drag::Divider(d)) => {
                     let groups = if d.terminal {

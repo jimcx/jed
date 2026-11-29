@@ -240,6 +240,12 @@ impl ListState {
         on_it
     }
 
+    /// Fits the list to a frame: the rows drawn, then the scroll re-clamped.
+    pub fn fit<G: Group>(&mut self, groups: &[G], height: usize) {
+        self.set_height(groups, height);
+        self.clamp(groups);
+    }
+
     /// The drawn height (each frame); a reveal asked for before the first draw runs now.
     pub fn set_height<G: Group>(&mut self, groups: &[G], height: usize) {
         self.height = height;
@@ -432,5 +438,17 @@ pub mod tests {
         l.select(&g, 1);
         l.set_height(&g, 3);
         assert_eq!(l.scroll(&g), 0, "the file's row above stays in view");
+    }
+
+    /// `fit` records the height and re-clamps a scroll left past the end by a shorter list.
+    #[test]
+    fn fit_reclamps_the_scroll() {
+        let long = groups(&[("b", 10)]);
+        let mut l = ListState::default();
+        l.set_height(&long, 3);
+        l.set_scroll(&long, 8);
+        let short = groups(&[("b", 4)]);
+        l.fit(&short, 3);
+        assert_eq!((l.height, l.scroll(&short)), (3, 2));
     }
 }

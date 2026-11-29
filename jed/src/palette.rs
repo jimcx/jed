@@ -168,6 +168,12 @@ pub const LOG_LEVELS: [(&str, &str); 6] = [
 ];
 
 impl Palette {
+    /// Fits the list to a frame: the rows drawn (at least 1), then the scroll re-clamped.
+    pub fn fit(&mut self, list_cap: u16) {
+        self.height = list_cap.max(1) as usize;
+        self.scroll = self.scroll.min(self.rows.len().saturating_sub(self.height));
+    }
+
     pub fn new(picker: Picker, text: &str) -> Self {
         Self {
             picker,
@@ -1166,5 +1172,19 @@ mod tests {
         assert_eq!(by_id.len(), 1);
         assert!(by_id[0].label_hits.is_empty() && !by_id[0].detail_hits.is_empty());
         assert!(language_rows("zzz", &all, Language::Rust).is_empty());
+    }
+
+    /// `fit` keeps at least one row and pulls the scroll back to the last full page.
+    #[test]
+    fn fit_clamps_the_scroll() {
+        let mut p = Palette::new(Picker::QuickOpen, ">");
+        p.rows = command_rows("", &Command::all(), |_| None);
+        let n = p.rows.len();
+        assert!(n > 10);
+        p.scroll = n;
+        p.fit(6);
+        assert_eq!((p.height, p.scroll), (6, n - 6));
+        p.fit(0);
+        assert_eq!(p.height, 1);
     }
 }

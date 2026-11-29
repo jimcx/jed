@@ -297,6 +297,10 @@ pub struct App {
     pub ui: UiState,
     /// Where things were drawn in the last frame, for mouse hit-testing.
     pub hits: HitMap,
+    /// The window's (columns, rows) as of the last frame; (0, 0) before the first draw. Set by
+    /// the frontend's render (`ui::render` from `Frame::area`); geometry that needs the screen
+    /// (clamping the mouse, planning a new terminal's size) reads it, not `hits`.
+    pub screen: (u16, u16),
     /// The Explorer row being renamed in place (`app/inline_rename.rs`).
     pub inline_rename: Option<inline_rename::InlineRename>,
     /// The border layer's resolved cells, kept until the layout changes.
@@ -618,6 +622,7 @@ impl App {
                 scrollbar_hover: None,
             },
             hits: HitMap::default(),
+            screen: (0, 0),
             inline_rename: None,
             borders: Default::default(),
             keymap: Keymap::default_for(Platform::current()),

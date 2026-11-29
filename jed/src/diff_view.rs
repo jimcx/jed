@@ -1420,6 +1420,25 @@ impl DiffTab {
         self.doc.as_ref().map_or(&[][..], |d| d.hunks.as_slice())
     }
 
+    /// Fits the tab to a frame of `width` cells and `height` rows (the header row included;
+    /// at least 1 row and 4 cells): picks side by side or inline, syncs the caret, lays out the
+    /// review threads at the block width and scrolls to the cursor. Returns whether the layout
+    /// is inline.
+    pub fn fit(&mut self, width: u16, height: u16, tab_width: usize) -> bool {
+        let inline = self.forced_inline() || width < SIDE_BY_SIDE_MIN;
+        self.set_layout(inline);
+        self.tab_width = tab_width;
+        self.sync_caret();
+        let body = usize::from(height.saturating_sub(1));
+        if let Some(doc) = self.doc.clone() {
+            let block = crate::review_blocks::block_width(usize::from(width));
+            let key = self.doc_key();
+            self.threads.fit(doc.aligned(inline), key, block);
+        }
+        self.scroll_to_cursor(body);
+        inline
+    }
+
     /// Drawing found the layout to use: the cursor and scroll move to the same lines in it; a
     /// cursor on a change's first row (opening, next / previous change) stays on that change's
     /// first row, so where a first load lands doesn't depend on whether it was drawn before.
@@ -2273,5 +2292,22 @@ mod tests {
             Some(&rust(text, text)),
         );
         assert_ne!(doc.left.spans(), rust(text, text).left.spans());
+    }
+
+    /// `fit` picks the layout from the width and scrolls the cursor into the body (the frame
+    /// less its header row).
+    #[test]
+    fn fit_picks_the_layout_and_scrolls_to_the_cursor() {
+        let text: String = (0..60).map(|i| format!("line {i}\n")).collect();
+        let changed = text.replace("line 40", "LINE 40");
+        let mut t = DiffTab::new(1, "/r/f.txt".into(), Pair::UNSTAGED);
+        let g = t.begin(None);
+        assert!(t.finish(g, Ok(Doc::new(text.into(), changed.into()).unwrap())));
+        assert!(!t.fit(SIDE_BY_SIDE_MIN, 11, 4), "wide enough: side by side");
+        assert!(t.fit(SIDE_BY_SIDE_MIN - 1, 11, 8), "narrow: inline");
+        assert_eq!(t.tab_width, 8);
+        t.cursor = 40;
+        t.fit(SIDE_BY_SIDE_MIN - 1, 11, 8);
+        assert!(t.top <= 40 && 40 < t.top + 10, "the cursor is in the 10 body rows");
     }
 }

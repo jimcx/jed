@@ -10,6 +10,7 @@ use crate::markdown_tab::MarkdownTab;
 use crate::shell::ShellTab;
 use crate::tasks::RunId;
 use crate::view::View;
+use jtui::tabs::TabMetrics;
 
 /// A text editor tab: a buffer and this tab's view of it.
 pub struct TextTab {
@@ -168,6 +169,64 @@ pub struct Group {
     /// the active tab only when one of them changes, so the wheel and the bar's arrows can
     /// scroll it away from the active tab.
     pub revealed: Option<(usize, u16)>,
+}
+
+impl Group {
+    /// Fits the tab bar to a frame: `widths` are the tabs' widths and `bar_width` the cells the
+    /// tabs and arrows share (without the `+`). Scrolls so the active tab is fully visible when
+    /// it or the bar's width changed since the last reveal (otherwise the bar stays where the
+    /// wheel or an arrow left it), then clamps `scroll` and `shift`. Returns the furthest the
+    /// bar scrolls (`max_scroll`). `widths` is not empty.
+    pub fn fit_tabs(&mut self, widths: &[u32], bar_width: u16, metrics: TabMetrics) -> usize {
+        let total: u32 = widths.iter().sum();
+        let overflow = total > u32::from(bar_width) && bar_width > 2 * metrics.arrow;
+        let inner = u32::from(bar_width) - if overflow { 2 * u32::from(metrics.arrow) } else { 0 };
+        let last = widths.len() - 1;
+        let max_scroll = max_scroll(widths, bar_width, metrics);
+        let active = self.active.min(last);
+        if self.revealed != Some((active, bar_width)) {
+            self.revealed = Some((active, bar_width));
+            if self.scroll >= active {
+                (self.scroll, self.shift) = (active, 0);
+            }
+            let mut used: u32 = widths[self.scroll..=active].iter().sum::<u32>() - u32::from(self.shift);
+            while self.scroll < active && used > inner {
+                used -= widths[self.scroll] - u32::from(self.shift);
+                self.scroll += 1;
+                self.shift = 0;
+            }
+        }
+        if self.scroll >= max_scroll {
+            (self.scroll, self.shift) = (max_scroll, 0);
+        }
+        self.shift = self.shift.min(widths[self.scroll].saturating_sub(1) as u16);
+        max_scroll
+    }
+}
+
+/// The furthest a bar `width` cells wide (without its `+`) scrolls, given its tabs' `widths`: the
+/// last tabs fill it (the last one whole). Shared by `render` and the touch swipe.
+pub fn max_scroll(widths: &[u32], width: u16, metrics: TabMetrics) -> usize {
+    let total: u32 = widths.iter().sum();
+    let overflow = total > u32::from(width) && width > 2 * metrics.arrow;
+    let inner = u32::from(width) - if overflow { 2 * u32::from(metrics.arrow) } else { 0 };
+    let mut max = widths.len().saturating_sub(1);
+    let mut used = widths.get(max).copied().unwrap_or(0);
+    while max > 0 && used + widths[max - 1] <= inner {
+        used += widths[max - 1];
+        max -= 1;
+    }
+    max
+}
+
+/// The furthest a bar `width` cells wide (without its `+`) scrolls in columns: the last tab's
+/// right edge at the bar's. What a touch swipe stops at.
+pub fn max_offset(widths: &[u32], width: u16, metrics: TabMetrics) -> u32 {
+    let total: u32 = widths.iter().sum();
+    if total <= u32::from(width) || width <= 2 * metrics.arrow {
+        return 0;
+    }
+    total - (u32::from(width) - 2 * u32::from(metrics.arrow))
 }
 
 impl Group {
@@ -1083,5 +1142,31 @@ mod tests {
         assert_eq!(gs.get(first).unwrap().active, 1, "still on 3");
         assert_eq!(buffers(gs.get(second).unwrap()), [1]);
         assert_eq!(gs.active, second, "the target is active");
+    }
+
+    /// `fit_tabs` reveals the active tab when it or the bar width changed, leaves a scrolled bar
+    /// alone otherwise, and clamps the scroll and shift.
+    #[test]
+    fn fit_tabs_reveals_the_active_tab_then_leaves_the_bar_alone() {
+        use jtui::tabs::TabMetrics;
+        let m = TabMetrics::NORMAL;
+        let widths = [10, 10, 10, 10, 10];
+        let mut g = group(5);
+        g.active = 4;
+        let max = g.fit_tabs(&widths, 25, m);
+        assert_eq!((g.scroll, max), (3, 3), "the last tabs fill the bar");
+        assert_eq!(g.revealed, Some((4, 25)));
+        g.scroll = 0;
+        g.fit_tabs(&widths, 25, m);
+        assert_eq!(g.scroll, 0, "the wheel's position stays while nothing changed");
+        g.active = 0;
+        g.scroll = 2;
+        g.shift = 7;
+        g.fit_tabs(&widths, 25, m);
+        assert_eq!((g.scroll, g.shift), (0, 0), "a new active tab scrolls into view");
+        g.scroll = 4;
+        g.shift = 9;
+        g.fit_tabs(&widths, 25, m);
+        assert_eq!((g.scroll, g.shift), (3, 0), "never past max_scroll");
     }
 }

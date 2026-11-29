@@ -26,12 +26,7 @@ pub fn render(f: &mut Frame, panel: Rect, info: Rect, app: &mut App, id: RunId) 
     if content.width == 0 || content.height == 0 {
         return None;
     }
-    app.tasks.size = (content.height, content.width);
-    for run in app.tasks.runs() {
-        if run.status().is_running() {
-            run.resize(content.height, content.width);
-        }
-    }
+    app.tasks.fit(content.height, content.width);
     let run = app.tasks.get(id)?;
     let focused =
         app.ui.focus == Focus::Panel && app.prompt.is_none() && app.palette.is_none() && app.cheat_sheet.is_none();

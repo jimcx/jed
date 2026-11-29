@@ -808,6 +808,11 @@ impl Default for Conversations {
 }
 
 impl Conversations {
+    /// Fits the list to a frame: the rows (not lines) drawn, 0 when it isn't.
+    pub fn fit(&mut self, rows: usize) {
+        self.height = rows;
+    }
+
     fn list(&self) -> ListScroll {
         ListScroll {
             top: self.top,
@@ -948,6 +953,14 @@ impl ReviewView {
         self.top = self.scroll(len);
     }
 
+    /// Fits the FILES list to a frame: the rows drawn, the selection settled on the files, then
+    /// the scroll re-clamped.
+    pub fn fit(&mut self, files: &[FileChange], height: usize) {
+        self.set_height(files, height);
+        self.settle(files);
+        self.clamp(files.len());
+    }
+
     /// The drawn height (each frame); a reveal asked for before the first draw runs now.
     pub fn set_height(&mut self, files: &[FileChange], height: usize) {
         self.height = height;
@@ -989,6 +1002,23 @@ mod tests {
             host: "git.example.com".into(),
             path: "alice/project".into(),
         }
+    }
+
+    /// `fit` sets the files list's height and clamps the scroll to a shrunken list;
+    /// `Conversations::fit` sets the rows drawn (0 when the section isn't).
+    #[test]
+    fn fit_clamps_the_files_and_sets_the_conversation_rows() {
+        let mut view = ReviewView::default();
+        let files: Vec<_> = (0..8).map(|i| file(&format!("f{i}"), "")).collect();
+        view.fit(&files, 3);
+        view.scroll_by(files.len(), 100);
+        assert!(view.scroll(files.len()) > 0);
+        view.fit(&files[..2], 3);
+        assert_eq!(view.scroll(2), 0);
+        view.conv.fit(4);
+        assert_eq!(view.conv.height, 4);
+        view.conv.fit(0);
+        assert_eq!(view.conv.height, 0);
     }
 
     #[test]

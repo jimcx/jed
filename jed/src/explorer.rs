@@ -438,6 +438,14 @@ impl Explorer {
         }
     }
 
+    /// Fits the list to a frame: the rows drawn (at least 1), and the scroll clamped to the
+    /// rows now listed.
+    pub fn fit(&mut self, height: usize) {
+        self.set_height(height.max(1));
+        let count = self.row_count();
+        self.scroll = self.scroll.min(count.saturating_sub(self.height));
+    }
+
     /// The drawn height (each frame); a reveal asked for before the first draw runs now.
     pub fn set_height(&mut self, height: usize) {
         let mut l = self.list();
@@ -1097,5 +1105,19 @@ mod tests {
         assert_eq!(x.selected_index(), Some(n - 1));
         x.move_selection(isize::MIN);
         assert_eq!(x.selected_index(), Some(0));
+    }
+
+    /// `fit` records the height (at least 1) and pulls the scroll back to the last full page.
+    #[test]
+    fn fit_clamps_the_scroll() {
+        let (_d, root) = tree();
+        let mut ex = Explorer::new(root.clone());
+        ex.set_children(&root, list_dir(&root, &Override::empty()).unwrap());
+        let n = ex.row_count();
+        ex.scroll = n + 5;
+        ex.fit(2);
+        assert_eq!((ex.height, ex.scroll), (2, n - 2));
+        ex.fit(0);
+        assert_eq!(ex.height, 1);
     }
 }

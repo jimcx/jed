@@ -1,7 +1,7 @@
 ---
 id: gui
 name: Native GUI (gpui)
-summary: a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI (gui-a groundwork done)
+summary: a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI (gui-a groundwork and gui-b fitting done)
 status: in-progress
 priority: 0
 dependencies: []
@@ -33,7 +33,7 @@ A second frontend, `jed-gui`, drawing jed in a native window with gpui (Zed's GP
       - For later subtasks: jed's modules are still private, so `jed-gui` reaches `App` only once something is made `pub`. gpui turns on serde_json `preserve_order` for the workspace (not for `cargo build -p jed`): nothing may compare JSON text. Cargo 1.100's build layout moved test exes, so tests find workspace binaries through `jterm::testing::workspace_bin(name)`.
       - Measured: warm `scripts/check` +~10 s, cold `cargo build -p jed-gui` 1m46s, `target/` 11 → 24 GB, so `scripts/check --no-gui` leaves `jed-gui` out of clippy and tests.
       - Deferred: check `cargo build -p jed-gui` and the window on macOS (Metal shaders need full Xcode, else the `runtime_shaders` feature) and the Ubuntu apt list on a real CI run; a gpui entry in `jed/NOTICES.md` when `jed-gui` ships (gui-k).
-    - gui-b: fitting. Every render-time writeback becomes a model method taking plain sizes, called by `ui/`:
+    - ✅ gui-b: fitting. Every render-time writeback becomes a model method taking plain sizes, called by `ui/`:
       - `View::fit(text_cols, rows, wrapping, tab_width, rope, revision)`: the top-line re-anchor and the `reveal_*` handling now in `ui/editor.rs`
       - list `set_height` and scroll clamps (side, search, panel, scm, tools, review, palette, keys, cheat sheet)
       - tab bar reveal
@@ -43,6 +43,9 @@ A second frontend, `jed-gui`, drawing jed in a native window with gpui (Zed's GP
       - an `App::screen` size replacing the reads of `hits.regions.status`
 
       State-only unit tests for each.
+      - Done: `View::fit` (view.rs) holds the editor's size / wrap writes, re-anchor and reveals; lists fit through one `fit(.., height)` each (`Explorer`, `GitHistory`, `FileHistoryView`, `SearchView`, `ListState` for Problems / Locations, `ScmView`, `ToolsView` and `ReviewView` (both settle), `Conversations`, `Palette`, `KeysView`, `CheatSheet`); `Group::fit_tabs(widths, bar_width, metrics)` in group.rs (with `max_scroll` / `max_offset`, re-exported by `ui/tabs.rs`); `DiffTab::fit(width, height, tab_width) -> inline`; `Tasks::fit(rows, cols)`; `App::fit_terminal(RunId, rows, cols)`; `App::screen: (cols, rows)`, set by `ui::render` after its too-small return, with `App::status_row()` replacing the `hits.regions.status` reads. End-to-end tests in `jed/src/gui_b_tests.rs`.
+      - For later subtasks: the TUI's shell tab still calls `shell.run.resize` itself (its area comes from the borrowed group), so `fit_terminal` is `expect(dead_code)` outside tests until jed-gui calls it. `start_task` still reads `hits.regions.title` for the title row. `fit_commit_tabs` already took widths and is unchanged; the GUI measures a group's text width itself.
+      - Deferred: state-only `fit` tests of their own for `ScmView`, `GitHistory` and `FileHistoryView` (set-then-clamp wrappers, covered by the TUI tests).
     - gui-c: mouse targets. Each `app/*` mouse handler splits into the TUI resolving a `HitMap` hit to a `MouseTarget` (editor position, tab, divider, scroll thumb, list row, button, …) and a shared `App::mouse(target, MouseAction)`. Click counting stays shared. Drags (selection, tab, divider, scroll thumb, explorer) become `App::drag_start` / `drag_move` / `drag_end`. `HitMap` becomes TUI-only. State-only tests drive the targets directly.
     - gui-d: theme and event loop.
       - Theme: `jtui::theme` / `style` store a neutral `Style { fg, bg, mods }` with RGB colours. `theme.get` converts to ratatui at the edge, so `ui/` is unchanged.

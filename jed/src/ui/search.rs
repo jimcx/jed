@@ -204,10 +204,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<SearchHit>, O
         height: bottom.saturating_sub(y + 1),
     };
     let bar = scrollbar::take_column(&mut list);
-    view.list.set_height(&results.files, list.height.max(1) as usize);
-    // Clamp (the list may have shrunk), keeping the same row on top.
-    let top = view.scroll(results);
-    view.set_scroll(results, top);
+    view.fit(results, list.height as usize);
     let top = view.scroll(results);
     let selected_row = view.selected_row(results);
     let out = f.buffer_mut();
