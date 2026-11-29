@@ -1,13 +1,16 @@
 #!/bin/sh
-# Build the release binaries (jed and jmux, one cargo build) and copy them into ~/.local/bin (or $1 / $PREFIX_BIN).
-# Usage: scripts/install [--only jed|jmux] [dest]
+# Build the release binaries (jed, jmux and jed-gui, one cargo build) and copy them into ~/.local/bin (or $1 / $PREFIX_BIN).
+# --no-gui leaves out jed-gui (the gpui frontend: slow cold build, needs the Wayland/X11 dev libraries on Linux).
+# Usage: scripts/install [--no-gui] [--only jed|jmux|jed-gui] [dest]
 set -eu
 cd "$(dirname "$0")/.."
-usage() { echo "usage: scripts/install [--only jed|jmux] [dest]" >&2; exit 2; }
+usage() { echo "usage: scripts/install [--no-gui] [--only jed|jmux|jed-gui] [dest]" >&2; exit 2; }
 only=""
+gui=1
 dest=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --no-gui) gui=0; shift ;;
     --only) [ $# -ge 2 ] || usage; only="$2"; [ -n "$only" ] || usage; shift 2 ;;
     --only=*) only="${1#--only=}"; [ -n "$only" ] || usage; shift ;;
     -*) usage ;;
@@ -15,8 +18,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$only" in
-  "") bins="jed jmux" ;;
-  jed|jmux) bins="$only" ;;
+  "") bins="jed jmux"; [ "$gui" = 0 ] || bins="$bins jed-gui" ;;
+  jed|jmux|jed-gui) bins="$only" ;;
   *) usage ;;
 esac
 dest="${dest:-${PREFIX_BIN:-$HOME/.local/bin}}"

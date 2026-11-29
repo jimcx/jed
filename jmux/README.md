@@ -7,7 +7,7 @@ handling is jed's (shared through `crates/jterm`), so the keys and the feel matc
 ## Install
 
 ```sh
-scripts/install                  # builds jed and jmux, copies both into ~/.local/bin (or $1 / $PREFIX_BIN)
+scripts/install                  # builds jed, jmux and jed-gui, copies them into ~/.local/bin (or $1 / $PREFIX_BIN)
 scripts/install --only jmux      # just jmux (--only jed: just jed)
 cargo build --release -p jmux    # just jmux, uninstalled: target/release/jmux
 ```

@@ -47,7 +47,7 @@ Platforms: macOS first, Linux too. Windows is not supported.
 ```sh
 cargo build --release -p jed -p jmux    # target/release/jed and target/release/jmux, one build
 ./target/release/jed [--touch] [<folder> | <file>[:line[:col]]]
-scripts/install                         # build, strip and copy both into ~/.local/bin (or $1 / $PREFIX_BIN); --only jed|jmux
+scripts/install                         # build, strip and copy jed, jmux and jed-gui into ~/.local/bin (or $1 / $PREFIX_BIN); --no-gui, --only jed|jmux|jed-gui
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`; rustup picks it up.

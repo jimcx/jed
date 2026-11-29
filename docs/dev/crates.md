@@ -1,7 +1,7 @@
 # Crates
 
 The repository is one cargo workspace (root `Cargo.toml`): the root is a virtual workspace and jed is the `jed/` package (`jed/src/`, the
-default member, so plain `cargo build --release` builds only `target/release/jed`; CI and `scripts/install` build `-p jed -p jmux` in one invocation so shared dependencies compile once); the libraries are
+default member, so plain `cargo build --release` builds only `target/release/jed`; CI builds `-p jed -p jmux` and `scripts/install` adds `-p jed-gui` (unless `--no-gui`), in one invocation so shared dependencies compile once); the libraries are
 `crates/*`; `jmux/` (a tmux-like multiplexer, design in `jmux/PLAN.md`) is a member too. Tests that need the repository root (docs, scripts) use `test_util::repo_root()` (`jed/src/test_util.rs`), not `CARGO_MANIFEST_DIR`.
 
 | Crate | Path | Holds |
