@@ -18,7 +18,6 @@ use super::{App, AppEvent, Focus, Timer};
 use crate::buffer::file::Eol;
 use crate::buffer::pos::{self, ByteIdx};
 use crate::buffer::undo::EditKind;
-use crate::edit::RenderWhitespace;
 use crate::edit::WordWrap;
 use crate::editor_rows::{EditorRows, Overlay, editor_rows};
 use crate::mouse_target::{DragPoint, EditorHit, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
@@ -128,19 +127,7 @@ impl App {
     /// does): the way a frontend starts a feature without a key (a menu, a test).
     pub fn run_command(&mut self, cmd: crate::command::Command) {
         self.needs_redraw = true;
-        let here = self.nav_begin();
-        self.execute(cmd);
-        self.nav_end(here, true);
-        self.sync_views();
-        self.refresh_find();
-        self.check_completion();
-        self.check_requests();
-        self.check_hover();
-        self.check_code_actions();
-        self.check_semantic();
-        self.check_pull();
-        self.check_peek();
-        self.sync_terminal_focus();
+        self.input_turn(|app| app.execute(cmd));
     }
 
     /// Whether something asked for a redraw since the last call (clears it, as a frame would).
@@ -175,20 +162,7 @@ impl App {
         let blame = self.blame.on;
         let tab = self.groups.active_group_mut().active_tab_mut()?;
         let buf = self.buffers.get_mut(tab.buffer)?;
-        // Find highlights, when the widget's matches are for this text.
-        let find = (self.find.visible && self.find.is_current(tab.buffer, buf.revision())).then_some(&self.find);
-        let overlay = Overlay {
-            focused,
-            find,
-            // A log or a commit is read, not edited: no whitespace glyphs.
-            whitespace: if !buf.has_file() && !buf.is_untitled() {
-                RenderWhitespace::None
-            } else {
-                whitespace
-            },
-            blame,
-            wrapping,
-        };
+        let overlay = Overlay::for_tab(focused, &self.find, true, tab.buffer, buf, whitespace, blame, wrapping);
         Some(editor_rows(
             buf,
             &mut tab.view,
@@ -262,6 +236,16 @@ impl App {
     /// while dragging): a drag in progress takes its moves and release (`drag_move` / `drag_end`),
     /// everything else goes to `mouse_on` over what is under the pointer.
     pub fn editor_mouse(&mut self, grid: EditorGrid, x: i32, y: i32, action: MouseAction) {
+        use crossterm::event::MouseEventKind;
+        // As `handle_event` takes a mouse event in: a move draws only if its handler says so.
+        if action.kind != MouseEventKind::Moved {
+            self.needs_redraw = true;
+        }
+        self.note_input();
+        self.input_turn(|app| app.editor_mouse_in(grid, x, y, action));
+    }
+
+    fn editor_mouse_in(&mut self, grid: EditorGrid, x: i32, y: i32, action: MouseAction) {
         use crossterm::event::{MouseButton, MouseEventKind};
         let dragging = self.drag.is_some();
         match action.kind {
@@ -306,6 +290,27 @@ impl App {
         (col < text_cols.max(1)).then_some((col, row))
     }
 
+    /// How many cells wide bytes `start..end` are in the active text tab (tabs expanded, wide
+    /// characters 2); 0 when they span lines or there is no text tab.
+    pub fn editor_cells_between(&mut self, start: ByteIdx, end: ByteIdx) -> usize {
+        let Some(tab) = self.groups.active_group_mut().active_tab_mut() else {
+            return 0;
+        };
+        let Some(buf) = self.buffers.get(tab.buffer) else {
+            return 0;
+        };
+        let rope = &buf.rope;
+        if pos::line_of(rope, start) != pos::line_of(rope, end) {
+            return 0;
+        }
+        let tab_width = self.settings.for_buffer(buf).tab_width;
+        let (a, b) = (
+            pos::display_col(rope, start, tab_width),
+            pos::display_col(rope, end, tab_width),
+        );
+        b.0.saturating_sub(a.0)
+    }
+
     /// The primary selection's (anchor, head) in the active text tab, when the editor takes
     /// typing (what an input method reports as the selection).
     pub fn ime_selection(&self) -> Option<(ByteIdx, ByteIdx)> {
@@ -332,6 +337,19 @@ impl App {
         text: &str,
         select: Option<(usize, usize)>,
     ) -> Option<(ByteIdx, ByteIdx)> {
+        let mut placed = None;
+        self.needs_redraw = true;
+        self.note_input();
+        self.input_turn(|app| placed = app.ime_replace_in(range, text, select));
+        placed
+    }
+
+    fn ime_replace_in(
+        &mut self,
+        range: Option<(ByteIdx, ByteIdx)>,
+        text: &str,
+        select: Option<(usize, usize)>,
+    ) -> Option<(ByteIdx, ByteIdx)> {
         if !self.ime_ready() {
             return None;
         }
@@ -345,23 +363,18 @@ impl App {
             ByteIdx(buf.rope.floor_char_boundary(start)),
             ByteIdx(buf.rope.floor_char_boundary(end)),
         );
-        let text = if buf.eol == Eol::Crlf && text.contains('\n') {
-            text.replace("\r\n", "\n").replace('\n', "\r\n")
-        } else {
-            text.to_string()
-        };
-        let utf16_to_byte = |units: usize| {
-            let mut seen = 0;
-            for (i, c) in text.char_indices() {
-                seen += c.len_utf16();
-                if seen > units {
-                    return i;
-                }
-            }
-            text.len()
+        let original = text;
+        let crlf = buf.eol == Eol::Crlf && text.contains('\n');
+        let to_crlf = |t: &str| t.replace("\r\n", "\n").replace('\n', "\r\n");
+        let text = if crlf { to_crlf(text) } else { text.to_string() };
+        // The method's offsets are into the text it sent; the line break conversion above
+        // lengthens what comes before them.
+        let converted = |units: usize| {
+            let at = pos::utf16_to_byte_in(original, units);
+            if crlf { to_crlf(&original[..at]).len() } else { at }
         };
         let (anchor, head) = match select {
-            Some((a, b)) => (start.0 + utf16_to_byte(a), start.0 + utf16_to_byte(b)),
+            Some((a, b)) => (start.0 + converted(a), start.0 + converted(b)),
             None => (start.0 + text.len(), start.0 + text.len()),
         };
         let before = view.selections.clone();

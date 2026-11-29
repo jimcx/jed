@@ -37,8 +37,9 @@ pub fn modifiers(m: &Modifiers) -> KeyModifiers {
 }
 
 /// The key event for `k`, `None` for a key jed has no code for (a bare modifier, a media key).
-/// `shift` and a letter give the lowercase letter with SHIFT (the keymap folds the case); a
-/// shifted key without a chord gives the character it types.
+/// Without a chord (Ctrl, Alt or the platform key) the character typed comes through (Shift+a is
+/// `A`, Shift+1 is `!`, with SHIFT kept); with a chord the key itself (Ctrl+Shift+a is `a`), which
+/// the keymap folds the case of.
 pub fn key_event(k: &Keystroke) -> Option<KeyEvent> {
     let m = &k.modifiers;
     let mods = modifiers(m);

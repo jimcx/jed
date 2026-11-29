@@ -18,8 +18,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::blame;
-use crate::buffer::Buffer;
 use crate::buffer::pos::{self, ByteIdx, DisplayCol};
+use crate::buffer::{Buffer, BufferId};
 use crate::conflict::Choice;
 use crate::diagnostics::{self, Severity};
 use crate::edit::{CursorStyle, RenderWhitespace, SemanticHighlighting, Settings};
@@ -43,6 +43,36 @@ pub struct Overlay<'a> {
     pub blame: bool,
     /// Long lines wrap at the text width (`App::word_wrap`), drawn on screen rows.
     pub wrapping: bool,
+}
+
+impl<'a> Overlay<'a> {
+    /// The overlay for buffer `id`'s tab (`buf`): the find widget when it's `find_here` (this is the
+    /// active group), visible and its matches are for this text; no whitespace glyphs on a log or
+    /// a commit (a buffer with no file that isn't untitled: read, not edited). Both frontends
+    /// build theirs here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_tab(
+        focused: bool,
+        find: &'a FindWidget,
+        find_here: bool,
+        id: BufferId,
+        buf: &Buffer,
+        whitespace: RenderWhitespace,
+        blame: bool,
+        wrapping: bool,
+    ) -> Self {
+        Overlay {
+            focused,
+            find: (find_here && find.visible && find.is_current(id, buf.revision())).then_some(find),
+            whitespace: if !buf.has_file() && !buf.is_untitled() {
+                RenderWhitespace::None
+            } else {
+                whitespace
+            },
+            blame,
+            wrapping,
+        }
+    }
 }
 
 /// Spaces and tabs only, as VS Code's renderer (other Unicode spaces aren't whitespace here).

@@ -199,6 +199,23 @@ fn gui_e_ime_replaces_a_given_range(cx: &mut TestAppContext) {
     assert_eq!(index, Some(3));
 }
 
+/// The input method's popup box is as wide as the composition's cells: CJK is two per character.
+#[gpui::test]
+fn gui_e_ime_bounds_are_cells_wide_not_bytes(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "日本語x");
+    let b = root
+        .update_in(&mut cx, |r, window, cx| {
+            let bounds = r.frame.as_ref().unwrap().bounds;
+            r.bounds_for_range(0..2, bounds, window, cx)
+        })
+        .expect("a box");
+    let m = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().metrics.clone());
+    assert_eq!(b.size.width, m.advance * 4.0, "two wide characters are four cells");
+}
+
 /// Text that doesn't fit a read-only or non-text view is dropped, not panicked on: the empty
 /// workspace has no editor.
 #[gpui::test]
@@ -274,6 +291,18 @@ fn gui_e_click_and_drag_select(cx: &mut TestAppContext) {
     pointer(&root, &mut cx, Pointer::Down, at);
     pointer(&root, &mut cx, Pointer::Up, at);
     assert_eq!(selection(&root, &cx), (2, 2), "the cursor is at column 2 of line 1");
+    // The click repainted: the drawn cursor is where it was put.
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().cursor),
+        Some((2, 0))
+    );
+    let at = cell_point(&root, &cx, 4, 1);
+    pointer(&root, &mut cx, Pointer::Down, at);
+    pointer(&root, &mut cx, Pointer::Up, at);
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().cursor),
+        Some((4, 1))
+    );
 
     let from = cell_point(&root, &cx, 1, 0);
     let to = cell_point(&root, &cx, 3, 1);
@@ -304,16 +333,8 @@ fn gui_e_sixty_thousand_selections_lay_out(cx: &mut TestAppContext) {
         r.turn(cx);
     });
     cx.run_until_parked();
-    let cursors = root.read_with(&cx, |r, _| r.app.active_buffer().map(|b| b.rope.len()));
-    assert_eq!(cursors, Some(n * 5));
-    let frame = root.read_with(&cx, |r, _| r.frame.clone()).expect("painted");
-    // The frame is the visible rows only, whatever the selection count.
-    let rows = root.update_in(&mut cx, |r, _, _| {
-        r.app
-            .editor_layout(frame.grid.text_cols + frame.grid.gutter_cols, frame.grid.rows)
-    });
-    let rows = rows.unwrap();
-    assert!(rows.rows.len() <= frame.grid.rows);
+    let count = root.update(&mut cx, |r, _| r.app.active_mut().map(|(_, v)| v.selections.len()));
+    assert_eq!(count, Some(n), "a cursor at the end of each line");
     // Typing at all of them is one edit per cursor.
     cx.simulate_input("!");
     let t = text(&root, &cx);

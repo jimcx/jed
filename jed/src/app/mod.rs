@@ -1259,8 +1259,32 @@ impl App {
             Event::Key(_) | Event::Mouse(_) | Event::Paste(_) | Event::FocusGained => self.note_input(),
             _ => {}
         }
+        self.input_turn(|app| app.handle_event_body(ev));
+    }
+
+    /// One input as the app takes it in, the steps around `f` (the input's own handling): note
+    /// the view's state before it, record a jump for back / forward, and afterwards let the other
+    /// views follow its edits (`sync_views`, which also feeds Cmd+U / ends a Cmd+D session), then
+    /// the find results and every request / popup check. Every input path (`handle_event`, the
+    /// GUI's pointer and input method, `run_command`) goes through here.
+    pub(super) fn input_turn(&mut self, f: impl FnOnce(&mut Self)) {
         self.note_pre_event();
         let here = self.nav_begin();
+        f(self);
+        self.nav_end(here, true);
+        self.sync_views();
+        self.refresh_find();
+        self.check_completion();
+        self.check_requests();
+        self.check_hover();
+        self.check_code_actions();
+        self.check_semantic();
+        self.check_pull();
+        self.check_peek();
+        self.sync_terminal_focus();
+    }
+
+    fn handle_event_body(&mut self, ev: Event) {
         let ev = match ev {
             Event::Mouse(m) => Event::Mouse(self.clamp_to_screen(m)),
             ev => ev,
@@ -1418,17 +1442,6 @@ impl App {
             }
             _ => {}
         }
-        self.nav_end(here, true);
-        self.sync_views();
-        self.refresh_find();
-        self.check_completion();
-        self.check_requests();
-        self.check_hover();
-        self.check_code_actions();
-        self.check_semantic();
-        self.check_pull();
-        self.check_peek();
-        self.sync_terminal_focus();
     }
 
     /// Edits go through the active tab's view; every other view on an edited buffer
@@ -2079,19 +2092,7 @@ impl App {
 
     /// Runs a command as a key bound to it would.
     pub fn test_execute(&mut self, cmd: Command) {
-        let here = self.nav_begin();
-        self.execute(cmd);
-        self.nav_end(here, true);
-        self.sync_views();
-        self.refresh_find();
-        self.check_completion();
-        self.check_requests();
-        self.check_hover();
-        self.check_code_actions();
-        self.check_semantic();
-        self.check_pull();
-        self.check_peek();
-        self.sync_terminal_focus();
+        self.run_command(cmd);
     }
 
     pub fn handle_test_event(&mut self, ev: Event) {

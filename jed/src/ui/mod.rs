@@ -39,7 +39,7 @@ use ratatui::layout::Rect;
 
 use crate::app::{App, Focus};
 use crate::diff_view::DiffTab;
-use crate::edit::{RenderWhitespace, WordWrap};
+use crate::edit::WordWrap;
 use crate::git::HunkKind;
 use crate::group::Tab;
 use crate::layout::{self, GroupHit, HitMap, ScrollTarget, SplitDir};
@@ -449,20 +449,16 @@ pub fn render(f: &mut Frame, app: &mut App) {
         {
             Some((tab, buf)) => {
                 // Find highlights in the active group, when the widget's matches are for this text.
-                let find = (is_active && app.find.visible && app.find.is_current(tab.buffer, buf.revision()))
-                    .then_some(&app.find);
-                let overlay = editor::Overlay {
+                let overlay = editor::Overlay::for_tab(
                     focused,
-                    find,
-                    // A log or a commit is read, not edited: no whitespace glyphs (an untitled buffer is edited).
-                    whitespace: if !buf.has_file() && !buf.is_untitled() {
-                        RenderWhitespace::None
-                    } else {
-                        whitespace
-                    },
-                    blame: app.blame.on,
+                    &app.find,
+                    is_active,
+                    tab.buffer,
+                    buf,
+                    whitespace,
+                    app.blame.on,
                     wrapping,
-                };
+                );
                 let (drawn, buttons, hash) =
                     editor::render(f, editor_area, buf, &mut tab.view, &app.theme, &app.settings, overlay);
                 text = drawn;

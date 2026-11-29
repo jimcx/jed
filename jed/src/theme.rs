@@ -9,11 +9,8 @@ use jtui::theme::{rgb, squiggle};
 
 pub struct Theme {
     base: jtui::theme::Theme,
-    /// `syntax::KEYS`' styles in order, resolved once when the theme is built (indexed by a
-    /// highlight's index); `get` would hash and look up every key every frame.
-    #[cfg_attr(not(test), allow(dead_code))] // the tests check the table; drawing reads the neutral one
-    token_styles: Vec<Style>,
-    /// The same, neutral (`editor_rows`).
+    /// `syntax::KEYS`' neutral styles in order, resolved once when the theme is built (indexed by
+    /// a highlight's index; `editor_rows`); `get` would hash and look up every key every frame.
     token_neutral: Vec<Neutral>,
 }
 
@@ -29,12 +26,6 @@ impl std::ops::Deref for Theme {
 }
 
 impl Theme {
-    /// The style of each `syntax::KEYS` entry, in order.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn token_styles(&self) -> &[Style] {
-        &self.token_styles
-    }
-
     /// The neutral style of each `syntax::KEYS` entry, in order.
     pub fn token_neutral(&self) -> &[Neutral] {
         &self.token_neutral
@@ -95,21 +86,8 @@ impl Theme {
             jtui::theme::widget_entries().into_iter().chain(own_entries()),
             truecolor,
         );
-        let token_styles = crate::syntax::KEYS
-            .iter()
-            .map(|k| {
-                base.find(k).unwrap_or_else(|| {
-                    tracing::warn!(key = k, "missing theme key");
-                    Style::default()
-                })
-            })
-            .collect();
         let token_neutral = crate::syntax::KEYS.iter().map(|k| base.neutral(k)).collect();
-        Self {
-            base,
-            token_styles,
-            token_neutral,
-        }
+        Self { base, token_neutral }
     }
 }
 
@@ -539,12 +517,12 @@ mod tests {
     #[test]
     fn token_styles_match_get_and_are_built_once() {
         let theme = Theme::dark_plus(true);
-        let t = theme.token_styles();
+        let t = theme.token_neutral();
         assert_eq!(t.len(), crate::syntax::KEYS.len());
         for (k, st) in crate::syntax::KEYS.iter().zip(t) {
-            assert_eq!(theme.find(k), Some(*st), "{k}");
+            assert_eq!(theme.style(k), Some(*st), "{k}");
         }
-        assert!(std::ptr::eq(t.as_ptr(), theme.token_styles().as_ptr()));
+        assert!(std::ptr::eq(t.as_ptr(), theme.token_neutral().as_ptr()));
     }
 
     /// Every highlight key has a colour, distinct in 256-colour mode for the main token kinds.

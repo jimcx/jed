@@ -453,9 +453,9 @@ async fn review_followups_secondary_cursors_are_drawn_where_the_heads_are() {
 #[test]
 fn review_followups_token_styles_are_built_with_the_theme() {
     let theme = crate::theme::Theme::dark_plus(true);
-    let a = theme.token_styles().as_ptr();
-    assert_eq!(theme.token_styles().len(), crate::syntax::KEYS.len());
-    assert_eq!(a, theme.token_styles().as_ptr(), "the same table every frame");
+    let a = theme.token_neutral().as_ptr();
+    assert_eq!(theme.token_neutral().len(), crate::syntax::KEYS.len());
+    assert_eq!(a, theme.token_neutral().as_ptr(), "the same table every frame");
 }
 
 /// A cursor on every line, with selections (forward ones ending at the line end, backward ones headed

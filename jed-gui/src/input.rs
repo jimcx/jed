@@ -132,7 +132,7 @@ impl EntityInputHandler for Root {
         let (start, end) = self.bytes_of(&range)?;
         let (cols, rows) = (frame.grid.text_cols, frame.grid.rows);
         let cell = self.app.editor_cell_of(start, rows, cols).or(frame.cursor)?;
-        let width = if end > start { (end.0 - start.0).min(cols) } else { 1 };
+        let width = self.app.editor_cells_between(start, end).clamp(1, cols);
         let at = frame.text_cell_origin(cell.0, cell.1);
         Some(Bounds::new(
             at,

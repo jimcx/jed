@@ -43,7 +43,7 @@ async fn gui_e_scratch_app_lays_out_the_editor() {
     for motion in [Motion::Down, Motion::LineEnd] {
         app.test_execute(Command::Move { motion, select: false });
     }
-    let layout = app.editor_layout(40, 8).unwrap();
+    let layout = app.editor_layout(40, 20).unwrap();
     assert_eq!(layout.cursor, Some((5, 1)));
     assert!(layout.rows[1].runs.iter().all(|r| r.kind == RunKind::Text));
 }
@@ -143,4 +143,86 @@ fn gui_e_utf16_ranges_map_onto_the_buffer() {
         start,
         "the middle of a surrogate pair"
     );
+}
+
+/// The grid `editor_layout(40, 8)` gives, for the pointer helpers.
+fn grid(app: &mut App) -> crate::app::EditorGrid {
+    let l = app.editor_layout(40, 20).unwrap();
+    crate::app::EditorGrid {
+        gutter_cols: l.gutter_cols,
+        text_cols: l.text_cols,
+        rows: 20,
+    }
+}
+
+fn click(app: &mut App, g: crate::app::EditorGrid, col: usize, row: usize) {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let at = ((g.gutter_cols + col) as u16, row as u16);
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        let action = crate::mouse_target::MouseAction::new(kind, at);
+        app.editor_mouse(g, at.0 as i32, at.1 as i32, action);
+    }
+}
+
+/// A click asks for a repaint and goes through the same steps as any input: it ends a Cmd+D
+/// session (`track_selections`) and a far jump is a Go Back stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_e_a_click_takes_the_input_steps() {
+    let (_dir, mut app) = scratch_app("foo foo foo\n");
+    app.begin();
+    app.before_frame();
+    let g = grid(&mut app);
+    app.take_redraw();
+    click(&mut app, g, 2, 0);
+    assert!(app.take_redraw(), "a click asks for a repaint");
+    app.run_command(Command::AddNextMatch);
+    app.run_command(Command::AddNextMatch);
+    assert_eq!(app.active_mut().unwrap().1.selections.len(), 2, "a Cmd+D session grew");
+    click(&mut app, g, 8, 0);
+    app.run_command(Command::AddNextMatch);
+    assert_eq!(
+        app.active_mut().unwrap().1.selections.len(),
+        1,
+        "the click ended the session: the next Cmd+D starts a new one at the third foo"
+    );
+
+    let (_dir, mut app) = scratch_app(&"line\n".repeat(100));
+    app.begin();
+    app.before_frame();
+    let g = grid(&mut app);
+    let start = app.ime_selection().unwrap();
+    click(&mut app, g, 1, 15);
+    assert_ne!(app.ime_selection().unwrap(), start);
+    app.run_command(Command::NavBack);
+    assert_eq!(app.ime_selection().unwrap(), start, "the click left a back stop");
+}
+
+/// The input method's offsets are into the text it sent: on a CRLF file the line breaks it
+/// inserts get a `\r`, and the selection it asks for lands after the same characters.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_e_ime_selection_offsets_survive_the_crlf_conversion() {
+    let (_dir, mut app) = scratch_app("a\r\nb");
+    app.begin();
+    app.before_frame();
+    let placed = app.ime_replace(Some((ByteIdx(0), ByteIdx(0))), "x\ny", Some((2, 3)));
+    assert_eq!(placed, Some((ByteIdx(0), ByteIdx(4))));
+    assert_eq!(app.active_buffer().unwrap().rope.to_string(), "x\r\nya\r\nb");
+    // "x\n" is 3 bytes once converted; the method selected the `y`.
+    assert_eq!(app.ime_selection(), Some((ByteIdx(3), ByteIdx(4))));
+    assert_eq!(pos::utf16_to_byte_in("a😀", 1), 1);
+    assert_eq!(pos::utf16_to_byte_in("a😀", 2), 1, "inside a surrogate pair");
+    assert_eq!(pos::utf16_to_byte_in("a😀", 9), 5);
+}
+
+/// Cells wide of a byte range: CJK is two cells for three bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_e_cells_between_counts_display_width() {
+    let (_dir, mut app) = scratch_app("日本語x\nab\n");
+    app.begin();
+    assert_eq!(app.editor_cells_between(ByteIdx(0), ByteIdx(6)), 4);
+    assert_eq!(app.editor_cells_between(ByteIdx(0), ByteIdx(0)), 0);
+    assert_eq!(app.editor_cells_between(ByteIdx(0), ByteIdx(14)), 0, "across lines");
 }

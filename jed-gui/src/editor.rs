@@ -145,6 +145,8 @@ pub struct Laid {
     frame: Frame,
     rows: Option<EditorRows>,
     cursor_color: Hsla,
+    /// The theme's `editor` style: the background of a view that isn't text.
+    editor: Style,
     cursor_style: CursorStyle,
 }
 
@@ -188,15 +190,16 @@ impl Element for EditorElement {
         };
         let metrics = Metrics::measure(window, &family, font_size);
         let (cols, height) = metrics.cells(bounds);
-        let (rows, cursor_color, cursor_style) = self.root.update(cx, |root, _| {
+        let (rows, cursor_color, cursor_style, editor) = self.root.update(cx, |root, _| {
             let rows = root.app.editor_layout(cols, height);
-            let color = root
-                .app
-                .theme
+            let theme = &root.app.theme;
+            let editor = theme.neutral("editor");
+            let color = theme
                 .neutral("editorCursor.foreground")
                 .fg
-                .map_or(gpui::white(), hsla);
-            (rows, color, root.app.settings.cursor_style)
+                .or(editor.fg)
+                .map_or_else(Hsla::default, hsla);
+            (rows, color, root.app.settings.cursor_style, editor)
         });
         let grid = EditorGrid {
             gutter_cols: rows.as_ref().map_or(0, |r| r.gutter_cols),
@@ -213,6 +216,7 @@ impl Element for EditorElement {
             frame,
             rows,
             cursor_color,
+            editor,
             cursor_style,
         }
     }
@@ -236,7 +240,7 @@ impl Element for EditorElement {
         match &laid.rows {
             Some(rows) => paint_rows(rows, laid, window, cx),
             // Not a text tab: the other tab kinds are later subtasks.
-            None => window.paint_quad(fill(bounds, gpui::rgb(0x1e1e1e))),
+            None => window.paint_quad(fill(bounds, laid.editor.bg.map_or_else(Hsla::default, hsla))),
         }
         self.root.update(cx, |root, _| root.app.after_frame());
     }
@@ -248,12 +252,13 @@ fn hsla(c: Rgb) -> Hsla {
 }
 
 /// A style's colours with `base` for what it leaves open: (foreground, background if any).
-/// Reversed swaps them, the editor's own colours standing in for an open side.
+/// Reversed swaps them, the editor's own colours standing in for an open side (a theme with
+/// neither gives transparent black: colours come from the theme only).
 fn colors(style: &Style, base: &Style) -> (Hsla, Option<Hsla>) {
-    let fg = style.fg.or(base.fg).map_or(gpui::white(), hsla);
+    let fg = style.fg.or(base.fg).map_or_else(Hsla::default, hsla);
     if style.mods.contains(Mods::REVERSED) {
-        let swapped_fg = style.bg.or(base.bg).map_or(gpui::black(), hsla);
-        return (swapped_fg, Some(style.fg.or(base.fg).map_or(gpui::white(), hsla)));
+        let swapped_fg = style.bg.or(base.bg).map_or_else(Hsla::default, hsla);
+        return (swapped_fg, Some(fg));
     }
     (fg, style.bg.map(hsla))
 }
@@ -368,13 +373,13 @@ fn paint_rows(rows: &EditorRows, laid: &Laid, window: &mut Window, cx: &mut App)
     let origin = f.bounds.origin;
     let width = f.bounds.size.width;
     let text_x = origin.x + m.advance * rows.gutter_cols as f32;
-    window.paint_quad(fill(f.bounds, rows.base.bg.map_or(gpui::black(), hsla)));
+    window.paint_quad(fill(f.bounds, rows.base.bg.map_or_else(Hsla::default, hsla)));
     let ruler_color = rows.ruler_style.fg.or(rows.ruler_style.bg).map(hsla);
     for (i, row) in rows.rows.iter().enumerate() {
         let y = origin.y + m.line_height * i as f32;
         if row.style.bg.is_some() && row.style.bg != rows.base.bg {
             let bounds = gpui::Bounds::new(point(origin.x, y), size(width, m.line_height));
-            window.paint_quad(fill(bounds, row.style.bg.map_or(gpui::black(), hsla)));
+            window.paint_quad(fill(bounds, row.style.bg.map_or_else(Hsla::default, hsla)));
         }
         if let Some((text, style)) = &row.number {
             paint_text(
@@ -442,7 +447,10 @@ fn paint_rows(rows: &EditorRows, laid: &Laid, window: &mut Window, cx: &mut App)
                     .get(row)
                     .and_then(|r| r.runs.iter().find_map(|run| char_at(run, col)));
                 if let Some(g) = under {
-                    let inverse = Style::new().fg(rows.base.bg.unwrap_or(Rgb(0, 0, 0)));
+                    let inverse = Style {
+                        fg: rows.base.bg,
+                        ..Style::new()
+                    };
                     paint_text(
                         g,
                         col,

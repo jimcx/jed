@@ -304,6 +304,19 @@ pub fn utf16_to_byte(rope: &Rope, from: ByteIdx, units: usize) -> ByteIdx {
     ByteIdx(at)
 }
 
+/// `utf16_to_byte` within a string: the byte offset of `units` UTF-16 code units into `text`
+/// (clamped to its end; inside a surrogate pair it rounds down).
+pub fn utf16_to_byte_in(text: &str, units: usize) -> usize {
+    let mut seen = 0;
+    for (i, c) in text.char_indices() {
+        seen += c.len_utf16();
+        if seen > units {
+            return i;
+        }
+    }
+    text.len()
+}
+
 /// `from_lsp_pos` for many positions (a server's diagnostics): lines come from a `LineWalker`,
 /// so positions in increasing line order need no line lookup each; any order is correct.
 pub struct LspReader<'a> {
