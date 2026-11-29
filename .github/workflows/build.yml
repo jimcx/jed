@@ -47,6 +47,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # jed-gui's gpui needs these to build (docs/dev/crates.md, "Building jed-gui").
+      - name: Install gpui build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          # Gitea job containers run as root without sudo; GitHub's runners have sudo.
+          sudo=$(command -v sudo || true)
+          $sudo apt-get update
+          $sudo apt-get install -y --no-install-recommends clang cmake pkg-config libasound2-dev \
+            libfontconfig-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+
       - name: Format
         run: cargo fmt --all --check
 

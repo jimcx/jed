@@ -10,9 +10,19 @@ default member, so plain `cargo build --release` builds only `target/release/jed
 | `jterm` | `crates/jterm` | The terminal engine: PTY run, `vt100` screen and scrollback, command records, selection, search, key / mouse encoding, shell tab model, shell integration snippets, drawing a screen |
 | `fakesh` | `crates/fakesh` | Test-only shell with fixed behaviour (prompt `$ `, bracketed paste on, a few builtins) for the terminal tests: `jterm::testing::fake_shell()`; [testing.md](testing.md#terminal-tests-the-fake-shell) |
 | `jed` | `.` | The editor |
+| `jed-gui` | `jed-gui` | The native GUI frontend (binary `jed-gui`; gpui, jed's `App` and, later, its modules): groundwork so far, an empty window titled "jed" |
 | `jmux` | `jmux` | The multiplexer (binary `jmux`): `protocol` (frames and messages), `session` (socket directory); server and client follow |
 
-`jterm` depends on `jtui`; neither depends on jed or jmux.
+`jterm` depends on `jtui`; neither depends on jed or jmux. `jed` is a library (`jed/src/lib.rs`, every module) plus a tiny `main.rs` calling `jed::run_tui`; `jed-gui` depends on the library (modules stay private until it needs them).
+
+## Building jed-gui
+
+`jed-gui` draws with [gpui](https://github.com/zed-industries/zed/tree/main/crates/gpui) (Zed's GPU UI framework, Apache-2.0; nothing is taken from Zed's GPL crates). The crates.io release is stale, so `gpui` and `gpui_platform` are git dependencies pinned to one `rev` of `zed-industries/zed` (all lines in `jed-gui/Cargo.toml`). To bump it: change every `rev`, `cargo update -p gpui`, build, fix the API changes, check Zed's `rust-toolchain.toml` against ours. Its dependency tree turns on some features for the whole workspace (serde_json's `preserve_order`), so tests mustn't depend on key order (`cargo build -p jed` alone, as CI's release build does, has serde_json's sorted maps; the workspace build and `jed-gui` have insertion order). A cold build adds about 100 s to clippy and 100 s to the test build and roughly 13 GB to `target/`; `scripts/check --no-gui` skips it.
+
+- **Fedora:** `sudo dnf install clang cmake pkgconf-pkg-config alsa-lib-devel fontconfig-devel freetype-devel openssl-devel vulkan-loader-devel wayland-devel libxcb-devel libX11-devel libxkbcommon-devel libxkbcommon-x11-devel` (plus a Vulkan driver, e.g. `mesa-vulkan-drivers`).
+- **Ubuntu / Debian:** `sudo apt install clang cmake pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev` (CI installs these on Linux).
+- **macOS:** Xcode itself (not only the command line tools): gpui's Metal shaders are compiled at build time with `xcrun metal`, so run `sudo xcode-select -s /Applications/Xcode.app`, accept the licence, and install the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`) if `metal` is missing. No other packages. (Only the command line tools: enable gpui_platform's `runtime_shaders` feature, which compiles the shaders at run time instead; not the default.)
+- Run it with `cargo run -p jed-gui` (Wayland, else X11).
 
 `jtui` holds: `paths` (per-app XDG dirs, `~` display, `file:line:col`), `url`, `socket` (socket dir
 for a pid), `clipboard` (arboard / OSC 52 / in-process `memory()`, `base64` / `base64_decode`, `osc52_sequence(text)`: the OSC 52 bytes for a process that sends them on, as jmux's server does), `clicks` (`ClickTracker`: single / double / triple), `touch` (`Press::new(at)` / `moved` / `held` / `released` -> `Gesture` { `Idle`, `Tap`, `Swipe { dx, dy }`, `Lifted`, `Drag`, `Drop` }: a finger's press on a bar or a view as a state machine with no clock, the app runs the `HOLD` timer; `SLOP`: jmux's touch terminals and menu, jed's bars and views), `tabs` (`TabMetrics { rows, pad, close, arrow, new_tab }`, `NORMAL` and `TOUCH`: a tab bar's height, padding and target widths (`new_tab`: the `+` at the bar's end, 0 for none), `tab_width(title)`; jmux's bars read it, jed's touch layout will), `terminal` (host terminal
@@ -189,7 +199,7 @@ directory, tests pass a temp dir) and the server:
   groups, the palette, sessions, settings contents, default key bindings, theme colours.
 - **Moving a jed module into a crate:** move the file to `crates/<c>/src/`, `pub mod` it in that
   crate's `lib.rs`, and leave a re-export at the old path in jed (`pub use jtui::scrollbar;` in
-  `main.rs`, or `pub use jtui::scrollbar::*;` in a stub module) so `crate::scrollbar::…` keeps working.
+  `lib.rs`, or `pub use jtui::scrollbar::*;` in a stub module) so `crate::scrollbar::…` keeps working.
 - **Dependencies:** versions shared by several members live in the root `[workspace.dependencies]`;
   members use `{ workspace = true }`. `edition.workspace = true`.
 - **Root config covers every member:** `rustfmt.toml`, `rust-toolchain.toml`, `[patch.crates-io]`

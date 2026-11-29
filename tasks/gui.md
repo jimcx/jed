@@ -1,8 +1,8 @@
 ---
 id: gui
 name: Native GUI (gpui)
-summary: a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI
-status: open
+summary: a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI (gui-a groundwork done)
+status: in-progress
 priority: 0
 dependencies: []
 ---
@@ -28,7 +28,11 @@ A second frontend, `jed-gui`, drawing jed in a native window with gpui (Zed's GP
     - `#[gpui::test]` tests in `jed-gui` drive each view through commands and the mouse and check `App` state.
   - Deferred: Windows; gpui-component widgets (gpui and gpui-component must come from one source, which is fragile while gpui is git-only); proportional fonts in the editor (the `gui_proportional_fonts` task); smooth or pixel scrolling (line-granular at first; the `gui_smooth_scroll` task); a GUI theme picker beyond the TUI's
   - Subtasks (one agent and one commit each):
-    - gui-a: groundwork. Bump `rust-toolchain.toml` to the Rust version gpui needs (1.100) and fix new lints. Split jed into a lib and a bin (`jed/src/lib.rs` holds the modules and tests; `main.rs` parses args and calls `jed::run_tui`). Add a `jed-gui/` workspace member with gpui pinned to a git commit that opens an empty window. Document the Fedora and macOS build dependencies in `docs/dev/crates.md`. Measure what gpui adds to `scripts/check`, and add a `--no-gui` option if it is large.
+    - ✅ gui-a: groundwork. Bump `rust-toolchain.toml` to the Rust version gpui needs (1.100) and fix new lints. Split jed into a lib and a bin (`jed/src/lib.rs` holds the modules and tests; `main.rs` parses args and calls `jed::run_tui`). Add a `jed-gui/` workspace member with gpui pinned to a git commit that opens an empty window. Document the Fedora and macOS build dependencies in `docs/dev/crates.md`. Measure what gpui adds to `scripts/check`, and add a `--no-gui` option if it is large.
+      - Done: toolchain 1.100 (three new `needless_range_loop` fixes); `jed/src/lib.rs` holds every module, the arg parsing and `pub fn run_tui()` (test modules register there now; `main.rs` is 5 lines); `jed-gui/` pins `gpui` / `gpui_platform` to zed rev `9fa23a0c` (Wayland + X11 on Linux), opens an empty window titled `jed::APP`, has a plain and a `#[gpui::test]` test; build deps in `docs/dev/crates.md` ("Building jed-gui"); CI installs them on Linux.
+      - For later subtasks: jed's modules are still private, so `jed-gui` reaches `App` only once something is made `pub`. gpui turns on serde_json `preserve_order` for the workspace (not for `cargo build -p jed`): nothing may compare JSON text. Cargo 1.100's build layout moved test exes, so tests find workspace binaries through `jterm::testing::workspace_bin(name)`.
+      - Measured: warm `scripts/check` +~10 s, cold `cargo build -p jed-gui` 1m46s, `target/` 11 → 24 GB, so `scripts/check --no-gui` leaves `jed-gui` out of clippy and tests.
+      - Deferred: check `cargo build -p jed-gui` and the window on macOS (Metal shaders need full Xcode, else the `runtime_shaders` feature) and the Ubuntu apt list on a real CI run; a gpui entry in `jed/NOTICES.md` when `jed-gui` ships (gui-k).
     - gui-b: fitting. Every render-time writeback becomes a model method taking plain sizes, called by `ui/`:
       - `View::fit(text_cols, rows, wrapping, tab_width, rope, revision)`: the top-line re-anchor and the `reveal_*` handling now in `ui/editor.rs`
       - list `set_height` and scroll clamps (side, search, panel, scm, tools, review, palette, keys, cheat sheet)

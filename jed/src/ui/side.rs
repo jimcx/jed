@@ -360,7 +360,8 @@ fn render_file_history(f: &mut Frame, section: Rect, app: &mut App) -> (HistoryH
         out.set_stringn(list.x + 1, list.y, &text, list.width.saturating_sub(1) as usize, dim);
     } else {
         let now = history::now_ms();
-        for i in top..(top + list.height as usize).min(len) {
+        let end = (top + list.height as usize).min(len);
+        for (i, e) in view.entries.iter().enumerate().take(end).skip(top) {
             let y = list.y + (i - top) as u16;
             let style = if selected == Some(i) {
                 base.patch(selected_style)
@@ -370,7 +371,6 @@ fn render_file_history(f: &mut Frame, section: Rect, app: &mut App) -> (HistoryH
             if selected == Some(i) {
                 out.set_style(Rect { y, height: 1, ..list }, style);
             }
-            let e = &view.entries[i];
             let mut x = list.x;
             let end = list.x + list.width;
             for (text, style) in [
@@ -502,7 +502,9 @@ pub(super) fn render_history(
             if selected == Some(i) {
                 out.set_style(Rect { y, height: 1, ..list }, style);
             }
-            draw_commit(out, list, y, &history.commits[i], style, theme, now);
+            if let Some(commit) = history.commits.get(i) {
+                draw_commit(out, list, y, commit, style, theme, now);
+            }
         }
     }
     hit.list = list;

@@ -424,15 +424,16 @@ impl MarkdownTab {
     pub fn copy_text(&self) -> Option<String> {
         let (s, e) = self.selection()?;
         let mut out = Vec::new();
-        for line in s.0..=e.0.min(self.rows().saturating_sub(1)) {
-            if self.doc.lines[line].kind == Kind::CodeLabel {
+        let last = e.0.min(self.rows().saturating_sub(1));
+        for (line, row) in self.doc.lines.iter().enumerate().take(last + 1).skip(s.0) {
+            if row.kind == Kind::CodeLabel {
                 continue;
             }
             let from = if line == s.0 { s.1 } else { 0 };
             let to = if line == e.0 { e.1 } else { usize::MAX };
             let mut col = 0;
             let mut piece = String::new();
-            for ch in self.doc.lines[line].text().chars() {
+            for ch in row.text().chars() {
                 if col >= from && col < to {
                     piece.push(ch);
                 }

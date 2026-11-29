@@ -8,16 +8,19 @@ use std::path::PathBuf;
 /// The prompt `fakesh` draws (root or not).
 pub const FAKE_PROMPT: &str = "$ ";
 
+/// The workspace binary `name` in the target profile directory (`target/<profile>/<name>`), found
+/// by walking up from the test executable: its `deps/` directory sits at different depths under
+/// cargo's old and new build layouts. `None` when it isn't built.
+pub fn workspace_bin(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors().skip(1).map(|d| d.join(name)).find(|p| p.is_file())
+}
+
 /// The `fakesh` binary (`crates/fakesh`), next to the test executable's `deps` directory like
 /// the other workspace binaries. `cargo test --workspace` builds it (the crate has an integration
 /// test); `cargo test -p jmux` alone does not.
 pub fn fake_shell() -> PathBuf {
-    let exe = std::env::current_exe().expect("the test executable's path");
-    let path = exe
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("target/<profile>/deps")
-        .join("fakesh");
+    let path = workspace_bin("fakesh").unwrap_or_else(|| PathBuf::from("fakesh (not built)"));
     assert!(
         path.exists(),
         "{} is not built: run `cargo build -p fakesh` (or `scripts/check`, which builds the workspace)",
@@ -84,5 +87,14 @@ mod tests {
         }
         assert!(!line_is("$ echo mine", "mine"));
         assert!(!line_is("mine2", "mine"));
+    }
+
+    #[test]
+    fn workspace_bin_finds_a_binary_above_the_test_executable_and_none_for_a_missing_one() {
+        assert_eq!(workspace_bin("no-such-workspace-binary"), None);
+        // A file named like the test executable's own directory is found by walking up from it.
+        let exe = std::env::current_exe().unwrap();
+        let sibling = exe.parent().unwrap().join(exe.file_name().unwrap());
+        assert_eq!(workspace_bin(exe.file_name().unwrap().to_str().unwrap()), Some(sibling));
     }
 }

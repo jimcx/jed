@@ -1608,11 +1608,11 @@ mod tests {
         assert_eq!(v["variables"], json!({"id":"PRRC_a","body":"new"}));
         let v: Value = serde_json::from_str(&seen[1].body).unwrap();
         assert_eq!(v["variables"], json!({"id":"PRRC_a"}));
-        assert_eq!(
-            seen[2].body,
-            r#"{"body":"Changes requested","event":"REQUEST_CHANGES"}"#
-        );
-        assert_eq!(seen[3].body, r#"{"body":"","event":"APPROVE"}"#);
+        // Compared as values: other workspace members turn on serde_json's `preserve_order`
+        // (gpui does), so the key order of the text depends on which members are built.
+        let body = |i: usize| serde_json::from_str::<Value>(&seen[i].body).unwrap();
+        assert_eq!(body(2), json!({"body":"Changes requested","event":"REQUEST_CHANGES"}));
+        assert_eq!(body(3), json!({"body":"","event":"APPROVE"}));
         assert_eq!(seen[4].method, "DELETE");
         assert!(matches!(gh.discard_pending(&repo, 7, "8"), Err(ForgeError::Parse(_))));
         assert!(matches!(

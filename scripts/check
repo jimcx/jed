@@ -1,10 +1,12 @@
 #!/bin/sh
-# Usage: scripts/check [fmt|clippy|test] [cargo test args...]
+# Usage: scripts/check [--no-gui] [fmt|clippy|test] [cargo test args...]
 # The pre-commit checks with only what matters printed, so agents' context
 # isn't filled with build noise: fmt's diff, clippy's warnings, and for tests
 # the failures and the "test result" lines (progress dots and passing tests
 # dropped). With no first argument it runs all three, stopping at the first
 # failure. Everything covers the whole workspace (jed, jmux and crates/*). Extra args go to `cargo test --workspace` (e.g. `scripts/check test milestone_9`).
+# `--no-gui` (first argument) leaves jed-gui out of clippy and the tests: gpui is a big dependency
+# (a cold build adds minutes and about 13 GB of target/), so work that doesn't touch jed-gui can skip it.
 # Tests run under scripts/timeout (900 s, $CHECK_TIMEOUT to change it).
 # Exits non-zero when a check fails.
 #
@@ -44,6 +46,13 @@ unset JED_IPC
 state=target/check
 bg_running() { [ -f "$state.pid" ] && kill -0 "$(cat "$state.pid")" 2>/dev/null; }
 
+# `--no-gui` first: leave jed-gui out of clippy and the tests. `--bg` forwards it to its run.
+excl=
+if [ "$1" = --no-gui ]; then
+    shift
+    excl="--exclude jed-gui"
+fi
+
 case "$1" in
     --profile)
         shift
@@ -65,6 +74,7 @@ case "$1" in
         ;;
     --bg)
         shift
+        [ -n "$excl" ] && set -- --no-gui "$@"
         if bg_running; then
             echo "check: already running in the background (pid $(cat "$state.pid")); use scripts/check wait"
             exit 1
@@ -108,7 +118,7 @@ fmt() {
 }
 
 clippy() {
-    cargo clippy -q --workspace --all-targets -- -D warnings >"$out" 2>&1 && { echo "clippy: ok"; return 0; }
+    cargo clippy -q --workspace $excl --all-targets -- -D warnings >"$out" 2>&1 && { echo "clippy: ok"; return 0; }
     head -120 "$out"
     echo "clippy: FAILED"
     return 1
@@ -119,7 +129,7 @@ tests() {
     # harness runs a test per CPU at once: CPUs² threads plus the PTYs' own, past a CI
     # container's process limit ("can't spawn worker thread", EAGAIN). Two workers are plenty.
     TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-2}" \
-        "$dir/timeout" "${CHECK_TIMEOUT:-900}" cargo test -q --workspace "$@" >"$out" 2>&1
+        "$dir/timeout" "${CHECK_TIMEOUT:-900}" cargo test -q --workspace $excl "$@" >"$out" 2>&1
     status=$?
     # Compile errors, failure sections and result lines; not the progress dots.
     grep -v -E '^[.FiE]+( [0-9]+/[0-9]+)?$|^running [0-9]+ tests?$|^$' "$out" | grep -v -E '^test .* \.\.\. ok$' | tail -150

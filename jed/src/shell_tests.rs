@@ -980,15 +980,14 @@ fn shell_text(app: &App) -> String {
 }
 
 /// The real `jed` executable: unit tests get no `CARGO_BIN_EXE_jed`, so fall back to the target
-/// dir's binary (`<target>/<profile>/deps/jed-<hash>` → `<target>/<profile>/jed`).
+/// dir's binary (`<target>/<profile>/jed`, found from the test executable).
 fn jed_binary() -> Option<PathBuf> {
     if let Some(path) = option_env!("CARGO_BIN_EXE_jed")
         && Path::new(path).is_file()
     {
         return Some(path.into());
     }
-    let path = std::env::current_exe().ok()?.parent()?.parent()?.join("jed");
-    path.is_file().then_some(path)
+    jterm::testing::workspace_bin("jed")
 }
 
 /// `jed_binary`, or a printed skip note and `None`: a test needing the real binary passes

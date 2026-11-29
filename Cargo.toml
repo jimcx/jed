@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "jed", "jmux"]
+members = ["crates/*", "jed", "jed-gui", "jmux"]
 default-members = ["jed"]
 resolver = "3"
 

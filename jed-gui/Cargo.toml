@@ -1,0 +1,24 @@
+[package]
+name = "jed-gui"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "jed-gui"
+path = "src/main.rs"
+
+# gpui is Zed's GPU UI framework (Apache-2.0), pinned to one commit of zed-industries/zed (the
+# crates.io release is stale). Bump `rev` on every gpui line together; docs/dev/crates.md has the
+# steps. `gpui_platform` picks the platform crate: Wayland and X11 on Linux, Metal on macOS.
+[dependencies]
+jed = { path = "../jed" }
+gpui = { git = "https://github.com/zed-industries/zed.git", rev = "9fa23a0cf0d173f29afc19998b029855ba298326" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed.git", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", default-features = false, features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed.git", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", default-features = false }
+
+[dev-dependencies]
+gpui = { git = "https://github.com/zed-industries/zed.git", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", features = ["test-support"] }

@@ -1211,7 +1211,7 @@ async fn syntax_plugins_workspace_cannot_add_a_plugin() {
     }
     assert!(!any_build_toml(&root));
     // The one place plugins are loaded from (whitespace dropped, so formatting can't matter).
-    let main: String = include_str!("main.rs").split_whitespace().collect();
+    let main: String = include_str!("lib.rs").split_whitespace().collect();
     assert_eq!(main.matches("load_and_register(").count(), 1);
     assert!(main.contains("plugin::load_and_register(&paths::config_dir().join(\"languages\"))"));
 }

@@ -950,10 +950,7 @@ async fn jmux_server_rename_session_moves_the_socket_and_refuses_a_taken_name() 
 
 /// The `jmux` binary next to the test binary (cargo builds it for `tests/cli.rs`).
 fn jmux_exe() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let path = exe.parent().unwrap().parent().unwrap().join("jmux");
-    assert!(path.exists(), "{} is not built", path.display());
-    path
+    jterm::testing::workspace_bin("jmux").expect("the jmux binary is not built")
 }
 
 /// A script in `dir` that runs the jmux binary with `SHELL` the fake shell, so servers started
