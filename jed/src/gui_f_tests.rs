@@ -301,3 +301,36 @@ async fn gui_f_every_group_has_rows_and_only_the_focused_one_a_cursor() {
     let line: String = other.rows[0].runs.iter().map(|r| r.text.replace('·', " ")).collect();
     assert!(line.starts_with("text of "), "{line}");
 }
+
+/// A tab released above or left of the window (jed-gui forwards a release anywhere) is over
+/// nothing: it neither moves within the bar nor splits a group.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_f_a_tab_released_outside_the_window_stays() {
+    let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt"]).await;
+    let before = bar_texts(&app.workspace_frame(80, 20), 0);
+    for (x, y) in [(2, -3), (-3, 10)] {
+        let frame = app.workspace_frame(80, 20);
+        let tab = frame.groups[0].tab_bar.hit.tabs[1];
+        act(&mut app, &frame, MouseEventKind::Down(MouseButton::Left), tab.x0 + 1, 0);
+        app.workspace_mouse(
+            &frame,
+            x,
+            y,
+            MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0)),
+        );
+        app.workspace_mouse(
+            &frame,
+            x,
+            y,
+            MouseAction::new(MouseEventKind::Up(MouseButton::Left), (0, 0)),
+        );
+        let after = app.workspace_frame(80, 20);
+        assert_eq!(after.groups.len(), 1, "released at ({x}, {y}): no split");
+        assert_eq!(
+            bar_texts(&after, 0),
+            before,
+            "released at ({x}, {y}): the tabs kept their order"
+        );
+        assert!(after.groups[0].shade.is_none());
+    }
+}

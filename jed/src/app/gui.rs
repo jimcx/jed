@@ -458,9 +458,10 @@ impl App {
     }
 
     /// What the pointer is over at window cell (`x`, `y`) of `frame`: a divider, a group's tab,
-    /// its `×`, scroll arrow, `+` or bar, or its editor's text.
+    /// its `×`, scroll arrow, `+` or bar, or its editor's text. Nothing left of or above the
+    /// window (a release there is forwarded while dragging).
     pub fn workspace_target(&mut self, frame: &WorkspaceFrame, x: i32, y: i32) -> MouseTarget {
-        if self.prompt.is_some() {
+        if self.prompt.is_some() || x < 0 || y < 0 {
             return MouseTarget::Nothing;
         }
         let (px, py) = cell_u16(x, y);
@@ -503,6 +504,9 @@ impl App {
         let (px, py) = cell_u16(x, y);
         match self.drag.clone() {
             Some(Drag::Divider(d)) => DragPoint::Divider(d.ratio_at(px, py)),
+            // Off the window's left or top edge a tab is over nothing (clamping would put it
+            // on the first group's bar or an editor's left band).
+            Some(Drag::Tab(_)) if x < 0 || y < 0 => DragPoint::Tab(None),
             Some(Drag::Tab(d)) => {
                 let shell = self
                     .groups
