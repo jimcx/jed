@@ -703,6 +703,13 @@ pub struct Popup {
 }
 
 impl Popup {
+    /// Fits the list to a frame: `shown` rows drawn. Keys keep the selection in view
+    /// (`move_by`); the wheel may scroll it out, so `top` is pulled back into range.
+    pub fn fit(&mut self, shown: usize) {
+        self.rows = shown;
+        self.top = self.top.min(self.shown.len().saturating_sub(shown));
+    }
+
     pub fn new(anchor: Anchor, generation: u64, items: Vec<Item>, incomplete: bool, asked: String) -> Self {
         Self {
             anchor,
@@ -1363,5 +1370,23 @@ mod tests {
         insert(&mut buf, &mut view, &ins);
         assert_eq!(buf.rope.to_string(), "foobar xfoobar\nfoobar bar");
         assert_eq!(heads(&view), [(6, 6), (14, 14), (21, 21)]);
+    }
+
+    /// `fit` records the rows drawn and pulls a scroll past the end back.
+    #[test]
+    fn fit_clamps_the_scroll() {
+        let items = parse(&json!([
+            { "label": "a1" }, { "label": "a2" }, { "label": "a3" }, { "label": "a4" }, { "label": "a5" },
+        ]))
+        .0;
+        let a = anchor("a", 1);
+        let items = place(items, &a);
+        let mut p = Popup::new(a, 1, items, false, String::new());
+        let rope = p.anchor.rope.clone();
+        p.refilter(&rope, ByteIdx(1), &mut Filter::default(), false);
+        assert_eq!(p.shown.len(), 5);
+        p.top = 40;
+        p.fit(2);
+        assert_eq!((p.rows, p.top), (2, 3));
     }
 }

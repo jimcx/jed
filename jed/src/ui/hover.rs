@@ -73,9 +73,7 @@ pub fn render(f: &mut Frame, app: &mut App, groups: &[GroupHit]) -> Option<Rect>
     let out = f.buffer_mut();
     let inner = popup::frame(out, rect, base, border);
     let shown = inner.height as usize;
-    popup.rows = rows.len();
-    popup.shown = shown;
-    popup.top = popup.top.min(rows.len().saturating_sub(shown));
+    popup.fit(rows.len(), shown);
     popup.link_row = None;
     let x0 = inner.x + 1;
     for (r, row) in rows.iter().skip(popup.top).take(shown).enumerate() {

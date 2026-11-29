@@ -80,9 +80,7 @@ pub fn render(f: &mut Frame, app: &mut App, groups: &[GroupHit]) -> Option<Compl
     let out = f.buffer_mut();
     let inner = popup::frame(out, rect, base, border);
     let shown = inner.height as usize;
-    popup.rows = shown;
-    // Keys keep the selection in view (`Popup::move_by`); the wheel may scroll it out.
-    popup.top = popup.top.min(popup.shown.len().saturating_sub(shown));
+    popup.fit(shown);
     let mut hits = Vec::new();
     for r in 0..shown {
         let Some(&index) = popup.shown.get(popup.top + r) else {

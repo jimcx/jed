@@ -69,8 +69,7 @@ pub fn render(f: &mut Frame, app: &mut App, groups: &[GroupHit]) -> Option<Compl
     let out = f.buffer_mut();
     let inner = popup::frame(out, rect, base, border);
     let shown = inner.height as usize;
-    popup.rows = shown;
-    popup.top = popup.top.min(popup.actions.len().saturating_sub(shown));
+    popup.fit(shown);
     for r in 0..shown {
         let index = popup.top + r;
         let Some(action) = popup.actions.get(index) else {

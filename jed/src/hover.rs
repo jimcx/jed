@@ -459,6 +459,14 @@ pub struct Popup {
 }
 
 impl Popup {
+    /// Fits the popup to a frame: `rows` wrapped rows in all, `shown` of them on screen; the
+    /// first row shown is pulled back into range.
+    pub fn fit(&mut self, rows: usize, shown: usize) {
+        self.rows = rows;
+        self.shown = shown;
+        self.top = self.top.min(rows.saturating_sub(shown));
+    }
+
     /// Scrolls its content by `delta` rows, within what the last frame drew.
     pub fn scroll_by(&mut self, delta: isize) {
         let max = self.rows.saturating_sub(self.shown);
@@ -659,5 +667,30 @@ mod tests {
             ]
         );
         assert_eq!(width(&lines), 23);
+    }
+
+    /// `fit` records the rows in all and shown and pulls a scroll past the end back.
+    #[test]
+    fn fit_clamps_the_scroll() {
+        let mut p = Popup {
+            group: GroupId::default(),
+            buffer: BufferId::default(),
+            revision: 0,
+            scroll: (0, 0, 0),
+            anchor: ByteIdx(0),
+            range: (ByteIdx(0), ByteIdx(0)),
+            lines: Vec::new(),
+            fixes_at: 0,
+            diagnostics: None,
+            link_row: None,
+            mouse: false,
+            top: 30,
+            rows: 0,
+            shown: 0,
+        };
+        p.fit(12, 5);
+        assert_eq!((p.rows, p.shown, p.top), (12, 5, 7));
+        p.fit(3, 5);
+        assert_eq!(p.top, 0);
     }
 }

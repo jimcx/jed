@@ -227,6 +227,12 @@ pub struct Popup {
 }
 
 impl Popup {
+    /// Fits the list to a frame: `shown` rows drawn, `top` pulled back into range.
+    pub fn fit(&mut self, shown: usize) {
+        self.rows = shown;
+        self.top = self.top.min(self.actions.len().saturating_sub(shown));
+    }
+
     /// The list of `actions` (not empty), the first enabled one selected.
     pub fn new(
         (group, buffer, revision): (GroupId, BufferId, u64),
@@ -454,5 +460,22 @@ mod tests {
         assert_eq!(c.get(b, 3, r), None, "the old revision's are gone");
         c.forget(b);
         assert_eq!(c.get(b, 4, (ByteIdx(2), ByteIdx(2))), None);
+    }
+
+    /// `fit` records the rows drawn and pulls a scroll past the end back.
+    #[test]
+    fn fit_clamps_the_scroll() {
+        let actions = parse(&json!([{ "title": "a" }, { "title": "b" }, { "title": "c" }, { "title": "d" }]));
+        let source = Source {
+            server: ServerId::test(1),
+            encoding: PosEncoding::Utf8,
+            resolve: false,
+        };
+        let mut p = Popup::new((0, 1, 0), ByteIdx(0), ByteIdx(0), source, actions);
+        p.top = 9;
+        p.fit(3);
+        assert_eq!((p.rows, p.top), (3, 1));
+        p.fit(10);
+        assert_eq!(p.top, 0, "all fit");
     }
 }

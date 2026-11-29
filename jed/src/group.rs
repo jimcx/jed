@@ -178,9 +178,7 @@ impl Group {
     /// wheel or an arrow left it), then clamps `scroll` and `shift`. Returns the furthest the
     /// bar scrolls (`max_scroll`). `widths` is not empty.
     pub fn fit_tabs(&mut self, widths: &[u32], bar_width: u16, metrics: TabMetrics) -> usize {
-        let total: u32 = widths.iter().sum();
-        let overflow = total > u32::from(bar_width) && bar_width > 2 * metrics.arrow;
-        let inner = u32::from(bar_width) - if overflow { 2 * u32::from(metrics.arrow) } else { 0 };
+        let inner = inner_width(widths, bar_width, metrics);
         let last = widths.len() - 1;
         let max_scroll = max_scroll(widths, bar_width, metrics);
         let active = self.active.min(last);
@@ -207,9 +205,7 @@ impl Group {
 /// The furthest a bar `width` cells wide (without its `+`) scrolls, given its tabs' `widths`: the
 /// last tabs fill it (the last one whole). Shared by `render` and the touch swipe.
 pub fn max_scroll(widths: &[u32], width: u16, metrics: TabMetrics) -> usize {
-    let total: u32 = widths.iter().sum();
-    let overflow = total > u32::from(width) && width > 2 * metrics.arrow;
-    let inner = u32::from(width) - if overflow { 2 * u32::from(metrics.arrow) } else { 0 };
+    let inner = inner_width(widths, width, metrics);
     let mut max = widths.len().saturating_sub(1);
     let mut used = widths.get(max).copied().unwrap_or(0);
     while max > 0 && used + widths[max - 1] <= inner {
@@ -222,11 +218,27 @@ pub fn max_scroll(widths: &[u32], width: u16, metrics: TabMetrics) -> usize {
 /// The furthest a bar `width` cells wide (without its `+`) scrolls in columns: the last tab's
 /// right edge at the bar's. What a touch swipe stops at.
 pub fn max_offset(widths: &[u32], width: u16, metrics: TabMetrics) -> u32 {
-    let total: u32 = widths.iter().sum();
-    if total <= u32::from(width) || width <= 2 * metrics.arrow {
+    if !tabs_overflow(widths, width, metrics) {
         return 0;
     }
-    total - (u32::from(width) - 2 * u32::from(metrics.arrow))
+    widths.iter().sum::<u32>() - inner_width(widths, width, metrics)
+}
+
+/// Whether tabs of `widths` don't fit a bar `width` cells wide (without its `+`) and the bar is
+/// wide enough to show `‹` / `›` arrows at its ends.
+pub fn tabs_overflow(widths: &[u32], width: u16, metrics: TabMetrics) -> bool {
+    widths.iter().sum::<u32>() > u32::from(width) && width > 2 * metrics.arrow
+}
+
+/// The cells the tabs share in a bar `width` wide: all of it, less the two arrows' when the tabs
+/// overflow.
+pub fn inner_width(widths: &[u32], width: u16, metrics: TabMetrics) -> u32 {
+    u32::from(width)
+        - if tabs_overflow(widths, width, metrics) {
+            2 * u32::from(metrics.arrow)
+        } else {
+            0
+        }
 }
 
 impl Group {

@@ -210,10 +210,9 @@ pub fn render(
     }
     let width = |name: &str| tab_width(name, metrics);
     let widths: Vec<u32> = labels.iter().map(|l| width(&l.name) as u32).collect();
-    let total: u32 = widths.iter().sum();
 
     // Tabs wider than the bar: `‹` / `›` at its ends scroll it, the tabs between them.
-    let overflow = total > bar.width as u32 && bar.width > 2 * metrics.arrow;
+    let overflow = crate::group::tabs_overflow(&widths, bar.width, *metrics);
     let (left, right) = if overflow {
         (bar.x + metrics.arrow, bar.x + bar.width - metrics.arrow)
     } else {
