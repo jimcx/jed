@@ -385,3 +385,89 @@ async fn gui_c_back_and_forward_buttons_clear_the_tab_tooltip_rest() {
     app.mouse(MouseEventKind::Down(MouseButton::Back), x, y);
     assert!(app.tab_tip.deadline().is_none(), "any other event clears the rest");
 }
+
+/// A target resolved before an edit shortened the text (a touch tap replays the press made up to
+/// a hold earlier; a reload or format may land in between): the click clamps into the text and
+/// the gutter marker lookup stays in range, instead of panicking on a position past the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_c_a_target_older_than_an_edit_clamps_into_the_text() {
+    let (_d, mut app) = text_app("alpha beta\ngamma delta\nthird line here\n");
+    let mut stale = text_target(&mut app, 2, 8);
+    if let MouseTarget::Editor(EditorHit {
+        view: ViewPoint::Text(Some(tp)),
+        ..
+    }) = &mut stale
+    {
+        tp.marker_col = true;
+    }
+    app.test_execute(Command::SelectAll);
+    app.test_execute(Command::DeleteLeft);
+    assert_eq!(app.active_buffer().unwrap().rope.len(), 0);
+    for (i, count) in [1u8, 2, 3].into_iter().enumerate() {
+        let at = (40 + i as u16 * 7, 12);
+        for _ in 0..count {
+            app.mouse_on(stale.clone(), MouseAction::new(DOWN, at));
+        }
+        assert_eq!(selection(&mut app), (0, 0), "click count {count}");
+    }
+    // A box selection to the stale line clamps too.
+    app.mouse_on(
+        stale,
+        MouseAction {
+            at: (5, 5),
+            ..with(DOWN, KeyModifiers::SHIFT | KeyModifiers::ALT)
+        },
+    );
+    assert_eq!(selection(&mut app), (0, 0));
+}
+
+/// An Explorer row dragged onto a folder row moves the file into it; the drop target is what
+/// the frontend resolves under the pointer (`DragPoint::Target`), the release moves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_c_an_explorer_drag_moves_a_file_into_the_folder_under_the_pointer() {
+    let (_d, root, state) = dirs();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::write(root.join("top.txt"), "x").unwrap();
+    let mut app = shell_app(&root, &state);
+    let index = |app: &App, name: &str| {
+        app.explorer
+            .rows()
+            .iter()
+            .position(|r| r.entry.path.file_name().is_some_and(|n| n == name))
+    };
+    assert!(
+        app.settle(|a| index(a, "top.txt").is_some() && index(a, "sub").is_some())
+            .await
+    );
+    let over = MouseTarget::Nothing;
+    // Onto the folder's row.
+    let (file, folder) = (index(&app, "top.txt").unwrap(), index(&app, "sub").unwrap());
+    app.mouse_on(MouseTarget::ExplorerRow(file), action(DOWN));
+    let drop = DragPoint::Target(Box::new(MouseTarget::ExplorerRow(folder)));
+    app.drag_move(&over, drop.clone(), action(DRAG));
+    app.drag_end(&over, drop, action(UP));
+    assert!(
+        app.settle(|_| root.join("sub").join("top.txt").exists() && !root.join("top.txt").exists())
+            .await
+    );
+    // Onto the side panel's blank space: the workspace root, so it moves back out.
+    let inner = |a: &App| {
+        a.explorer
+            .rows()
+            .iter()
+            .position(|r| r.entry.path == root.join("sub").join("top.txt"))
+    };
+    assert!(app.settle(|a| index(a, "sub").is_some()).await);
+    let folder = index(&app, "sub").unwrap();
+    app.mouse_on(MouseTarget::ExplorerRow(folder), MouseAction::new(DOWN, (60, 20)));
+    assert!(app.settle(|a| inner(a).is_some()).await);
+    let nested = inner(&app).unwrap();
+    app.mouse_on(MouseTarget::ExplorerRow(nested), MouseAction::new(DOWN, (70, 25)));
+    let drop = DragPoint::Target(Box::new(MouseTarget::SidePanel(SideHit::Plain)));
+    app.drag_move(&over, drop.clone(), action(DRAG));
+    app.drag_end(&over, drop, action(UP));
+    assert!(
+        app.settle(|_| root.join("top.txt").exists() && !root.join("sub").join("top.txt").exists())
+            .await
+    );
+}

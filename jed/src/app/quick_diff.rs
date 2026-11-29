@@ -752,7 +752,7 @@ impl App {
         };
         self.buffers
             .get(tab.buffer)
-            .is_some_and(|buf| buf.quick_diff.at_line(&buf.rope, line).is_some())
+            .is_some_and(|buf| line < pos::line_count(&buf.rope) && buf.quick_diff.at_line(&buf.rope, line).is_some())
     }
 
     /// First in the mouse chain (after the hover's): events over the peek stop there (a click on

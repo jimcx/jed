@@ -1081,7 +1081,12 @@ impl App {
         if alt && shift {
             // Shift+Alt+click / drag: a box from the current selection's anchor (VS Code).
             if let Some(tp) = tp {
-                self.column_select_to((tp.line, tp.col));
+                // The buffer may have shrunk since the target was resolved (a replayed touch
+                // press): the line is clamped to the text.
+                let last = self
+                    .active_buffer()
+                    .map_or(0, |b| pos::line_count(&b.rope).saturating_sub(1));
+                self.column_select_to((tp.line.min(last), tp.col));
                 self.drag_start(Drag::Column);
             }
             return;
@@ -1092,6 +1097,9 @@ impl App {
         let Some((buf, view)) = self.active_mut() else { return };
         buf.seal_undo();
         let rope = &buf.rope;
+        // The buffer may have changed since the target was resolved (a replayed touch press, a
+        // reload): the byte is pulled into the text, as `drag_move` does.
+        let at = ByteIdx(rope.floor_char_boundary(at.0.min(rope.len())));
         // A commit tab's stat line: a click opens that file's change.
         let stat = buf.commit.as_ref().and_then(|c| c.file_at(pos::line_of(rope, at)));
         let (start, end) = match count {
