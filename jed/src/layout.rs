@@ -215,7 +215,8 @@ pub fn compute_with(
 }
 
 /// Where each clickable thing was drawn in the last frame: the terminal frontend's, written by
-/// `ui::render` and read only by `app/mouse_hit.rs` (a pixel frontend has its own geometry).
+/// `ui::render`. Read for the mouse only by `app/mouse_hit.rs` (a pixel frontend has its own geometry);
+/// the other readers are sizing (`commit_tabs`, `shell`, `tasks`) and `tab_drag`'s draw-time shade.
 #[derive(Debug, Clone, Default)]
 pub struct HitMap {
     pub regions: Regions,

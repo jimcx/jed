@@ -471,3 +471,29 @@ async fn gui_c_an_explorer_drag_moves_a_file_into_the_folder_under_the_pointer()
             .await
     );
 }
+
+/// An open cheat sheet has every mouse event first, the back / forward buttons too: a Back press
+/// inside it does nothing, one outside closes it, and neither navigates the editor under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_c_back_buttons_belong_to_an_open_overlay() {
+    use crate::mouse_target::OverlayPart;
+    const BACK: MouseEventKind = MouseEventKind::Down(MouseButton::Back);
+    let (_d, mut app) = text_app("x\n");
+    app.test_execute(Command::NewUntitledFile);
+    assert_eq!(app.group().active, 1);
+    // Without an overlay Back navigates to the first file.
+    app.mouse_on(MouseTarget::Nothing, action(BACK));
+    assert_eq!(app.group().active, 0, "Back navigates when nothing is open");
+    let g = app.groups.active;
+    app.mouse_on(MouseTarget::Tab(g, 1), action(DOWN));
+    assert_eq!(app.group().active, 1);
+
+    app.test_execute(Command::CheatSheet);
+    assert!(app.cheat_sheet.is_some());
+    app.mouse_on(MouseTarget::CheatSheet(OverlayPart::Inside), action(BACK));
+    assert_eq!(app.group().active, 1, "a Back press inside the sheet does nothing");
+    assert!(app.cheat_sheet.is_some());
+    app.mouse_on(MouseTarget::CheatSheet(OverlayPart::Outside), action(BACK));
+    assert_eq!(app.group().active, 1, "one outside only closes it");
+    assert!(app.cheat_sheet.is_none());
+}

@@ -208,6 +208,21 @@ impl App {
         if !replay {
             self.tab_tip_mouse(&a, &target);
         }
+        // An open overlay (cheat sheet, Keyboard Shortcuts, palette) has every event first,
+        // before the touch hold, a program's report or the back / forward buttons.
+        let overlay = matches!(
+            target,
+            MouseTarget::CheatSheet(_) | MouseTarget::Keys(_) | MouseTarget::Palette(_)
+        );
+        if overlay {
+            let point = self.drag_point(a.at.0, a.at.1);
+            match a.kind {
+                MouseEventKind::Drag(MouseButton::Left) if self.drag.is_some() => self.drag_move(&target, point, a),
+                MouseEventKind::Up(MouseButton::Left) if self.drag.is_some() => self.drag_end(&target, point, a),
+                _ => self.mouse_on_with(target, a, replay),
+            }
+            return;
+        }
         let back_forward = matches!(
             a.kind,
             MouseEventKind::Down(MouseButton::Back | MouseButton::Forward)
@@ -682,6 +697,9 @@ impl App {
     /// `replay`: a touch press (tap or hold) replayed as the plain click, so it skips the touch
     /// branch that would record it again.
     pub(super) fn mouse_on_with(&mut self, target: MouseTarget, a: MouseAction, replay: bool) {
+        if self.overlay_mouse(&target, &a) {
+            return;
+        }
         // The mouse's back / forward buttons navigate wherever the pointer is, and over a terminal
         // or a popup too, so they are handled before anything looks at the target. A drag while one
         // is held and its release are consumed here too: the button is jed's, so a terminal
@@ -700,9 +718,6 @@ impl App {
             | MouseEventKind::Up(MouseButton::Back)
             | MouseEventKind::Up(MouseButton::Forward) => return,
             _ => {}
-        }
-        if self.overlay_mouse(&target, &a) {
-            return;
         }
         if !replay {
             self.tab_tip_mouse(&a, &target);
