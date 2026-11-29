@@ -1,0 +1,398 @@
+//! What the GUI frontend (jed-gui) calls beside `handle_event` / `mouse_on`: the event loop's
+//! steps it can't borrow from `run` (waiting for background results and timers without holding
+//! the `App`), the editor's layout, and the quit / redraw flags. The TUI's `run` uses the same
+//! `handle_app_event` / `on_timer`; the opaque `Wake` and `Deadline` keep `AppEvent` and `Timer`
+//! private.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+use tokio::sync::mpsc;
+
+use ratatui::layout::Rect;
+
+use super::mouse::Drag;
+use super::mouse_hit::text_point_at;
+use super::{App, AppEvent, Focus, Timer};
+use crate::buffer::file::Eol;
+use crate::buffer::pos::{self, ByteIdx};
+use crate::buffer::undo::EditKind;
+use crate::edit::RenderWhitespace;
+use crate::edit::WordWrap;
+use crate::editor_rows::{EditorRows, Overlay, editor_rows};
+use crate::mouse_target::{DragPoint, EditorHit, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
+use crate::selection::{Selection, Selections};
+
+/// What woke the event loop: a background result or a timer that came due. Hand it to
+/// `App::handle_wake`.
+pub struct Wake(WakeKind);
+
+enum WakeKind {
+    Event(Box<AppEvent>),
+    Timer(Timer),
+}
+
+/// A wait for the app's earliest pending deadline (`App::deadline`); it borrows nothing from the
+/// app. Forever when none is pending. Must be created and polled with the tokio runtime entered.
+pub struct Deadline(Pin<Box<dyn Future<Output = Timer>>>);
+
+/// The receiving end of the background results, taken out of the `App` (`App::detach_events`) so
+/// a task can wait on it while the app stays in its entity.
+pub struct EventSource {
+    rx: mpsc::UnboundedReceiver<AppEvent>,
+}
+
+impl EventSource {
+    /// Waits for the next background result or `deadline`, whichever is first. `None` when every
+    /// sender is gone (the app was dropped). Cancel-safe: dropping the future loses nothing, so
+    /// the caller can start over with a fresh `Deadline` when input changed the app's timers.
+    pub async fn wait(&mut self, deadline: &mut Deadline) -> Option<Wake> {
+        tokio::select! {
+            ev = self.rx.recv() => ev.map(|ev| Wake(WakeKind::Event(Box::new(ev)))),
+            timer = &mut deadline.0 => Some(Wake(WakeKind::Timer(timer))),
+        }
+    }
+
+    /// A result that is already queued, if any (to drain a burst into one frame).
+    pub fn try_next(&mut self) -> Option<Wake> {
+        self.rx.try_recv().ok().map(|ev| Wake(WakeKind::Event(Box::new(ev))))
+    }
+}
+
+impl App {
+    /// Starts the background work (watching, the first listing, language servers): once, from
+    /// inside the entered runtime.
+    pub fn begin(&mut self) {
+        self.start();
+    }
+
+    /// Turns off the watchers (the files, the config): for a scratch app in a test.
+    pub fn disable_file_watching(&mut self) {
+        self.watch_files = false;
+    }
+
+    /// Takes the background results' receiver out of the app: after this `pump_app_events` finds
+    /// nothing and the caller feeds `Wake`s from the source to `handle_wake`.
+    pub fn detach_events(&mut self) -> EventSource {
+        let (_, parked) = mpsc::unbounded_channel();
+        EventSource {
+            rx: std::mem::replace(&mut self.rx, parked),
+        }
+    }
+
+    /// The wait for the earliest pending deadline (the fs-event batch, debounces, hover and
+    /// completion rests, crash backups, …). Create it after each turn: the deadlines move.
+    pub fn deadline(&self) -> Deadline {
+        Deadline(Box::pin(self.next_timer()))
+    }
+
+    /// Takes in what woke the loop: a background result or a due timer.
+    pub fn handle_wake(&mut self, wake: Wake) {
+        match wake.0 {
+            WakeKind::Event(ev) => self.handle_app_event(*ev),
+            WakeKind::Timer(timer) => self.on_timer(timer),
+        }
+    }
+
+    /// Takes in every background result already queued (when the receiver wasn't detached): what
+    /// a test calls between steps. Returns how many.
+    pub fn pump_app_events(&mut self) -> usize {
+        let mut n = 0;
+        while let Ok(ev) = self.rx.try_recv() {
+            self.handle_app_event(ev);
+            n += 1;
+        }
+        n
+    }
+
+    /// Runs the timers whose deadline has passed (the tokio runtime must be entered). Returns how
+    /// many fired.
+    pub fn fire_due_timers(&mut self) -> usize {
+        let mut n = 0;
+        // A handler can re-arm its timer; the bound keeps a handler that never settles from
+        // spinning.
+        while n < 64 {
+            let mut wait = Box::pin(self.next_timer());
+            let mut cx = Context::from_waker(Waker::noop());
+            match wait.as_mut().poll(&mut cx) {
+                Poll::Ready(timer) => self.on_timer(timer),
+                Poll::Pending => break,
+            }
+            n += 1;
+        }
+        n
+    }
+
+    /// Runs `cmd` as a key bound to it would, with the steps after it (what the TUI's key handling
+    /// does): the way a frontend starts a feature without a key (a menu, a test).
+    pub fn run_command(&mut self, cmd: crate::command::Command) {
+        self.needs_redraw = true;
+        let here = self.nav_begin();
+        self.execute(cmd);
+        self.nav_end(here, true);
+        self.sync_views();
+        self.refresh_find();
+        self.check_completion();
+        self.check_requests();
+        self.check_hover();
+        self.check_code_actions();
+        self.check_semantic();
+        self.check_pull();
+        self.check_peek();
+        self.sync_terminal_focus();
+    }
+
+    /// Whether something asked for a redraw since the last call (clears it, as a frame would).
+    pub fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.needs_redraw)
+    }
+
+    /// Makes the fs-change batch timer due now (tests of `fire_due_timers`).
+    #[cfg(test)]
+    pub fn test_arm_fs_timer_now(&mut self) {
+        self.fs_deadline = Some(tokio::time::Instant::now() - std::time::Duration::from_millis(50));
+    }
+
+    /// Asks for a redraw (the window resized, a frontend setting changed).
+    pub fn request_redraw(&mut self) {
+        self.needs_redraw = true;
+    }
+
+    /// Whether a command asked to quit: the frontend then calls `shutdown` and closes its window.
+    pub fn should_quit(&self) -> bool {
+        self.should_quit
+    }
+
+    /// Lays out the active group's active text tab in `cols` x `rows` cells (gutter included):
+    /// what the TUI's `ui::editor` draws, from the same `editor_rows` model. Fits the view to the
+    /// size (revealing the cursor as asked). `None` when the active tab is not a text editor.
+    pub fn editor_layout(&mut self, cols: usize, rows: usize) -> Option<EditorRows> {
+        // Only the focused group shows the cursor.
+        let focused = self.editor_takes_input();
+        let wrapping = self.word_wrap() == WordWrap::On;
+        let whitespace = self.render_whitespace();
+        let blame = self.blame.on;
+        let tab = self.groups.active_group_mut().active_tab_mut()?;
+        let buf = self.buffers.get_mut(tab.buffer)?;
+        // Find highlights, when the widget's matches are for this text.
+        let find = (self.find.visible && self.find.is_current(tab.buffer, buf.revision())).then_some(&self.find);
+        let overlay = Overlay {
+            focused,
+            find,
+            // A log or a commit is read, not edited: no whitespace glyphs.
+            whitespace: if !buf.has_file() && !buf.is_untitled() {
+                RenderWhitespace::None
+            } else {
+                whitespace
+            },
+            blame,
+            wrapping,
+        };
+        Some(editor_rows(
+            buf,
+            &mut tab.view,
+            &self.theme,
+            &self.settings,
+            overlay,
+            cols,
+            rows,
+        ))
+    }
+
+    /// The editor has the keyboard: it is focused and no prompt, palette or overlay is open.
+    fn editor_takes_input(&self) -> bool {
+        self.ui.focus == Focus::Editor
+            && self.prompt.is_none()
+            && self.palette.is_none()
+            && self.cheat_sheet.is_none()
+            && self.keys.is_none()
+    }
+
+    /// The place in the active text tab's text under the cell (`x`, `y`) of `grid`; `clamp` pulls
+    /// a cell outside the text area to its edge (a drag), else a cell above or below it gives
+    /// `None` and one left of the text means its first column.
+    fn grid_point(&mut self, grid: EditorGrid, x: i32, y: i32, clamp: bool) -> Option<TextPoint> {
+        let text = Rect {
+            x: grid.gutter_cols.min(u16::MAX as usize) as u16,
+            y: 0,
+            width: grid.text_cols.min(u16::MAX as usize) as u16,
+            height: grid.rows.min(u16::MAX as usize) as u16,
+        };
+        let (x, y) = (
+            x.clamp(0, i32::from(u16::MAX)) as u16,
+            y.clamp(0, i32::from(u16::MAX)) as u16,
+        );
+        let tab = self.groups.active_group_mut().active_tab_mut()?;
+        let buf = self.buffers.get(tab.buffer)?;
+        let tab_width = self.settings.for_buffer(buf).tab_width;
+        text_point_at(&buf.rope, &mut tab.view, text, x, y, clamp, tab_width)
+    }
+
+    /// What the pointer is over at cell (`x`, `y`) of the editor drawn in `grid` (the gutter
+    /// included, from the area's top left): the active text tab's text, for `mouse_on`. Nothing
+    /// when the active tab is not a text editor or a prompt has the screen.
+    pub fn editor_target(&mut self, grid: EditorGrid, x: i32, y: i32) -> MouseTarget {
+        if self.prompt.is_some() {
+            return MouseTarget::Nothing;
+        }
+        let group = self.groups.active;
+        if self.groups.active_group().active_tab().is_none() {
+            return MouseTarget::Nothing;
+        }
+        MouseTarget::Editor(EditorHit {
+            group,
+            view: ViewPoint::Text(self.grid_point(grid, x, y, false)),
+            special: Special::None,
+        })
+    }
+
+    /// What the drag in progress needs from the pointer at cell (`x`, `y`) of `grid` (may lie
+    /// outside it): the text position for a text drag, else nothing.
+    pub fn editor_drag_point(&mut self, grid: EditorGrid, x: i32, y: i32) -> DragPoint {
+        match self.drag {
+            Some(Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column) => {
+                DragPoint::Text(self.grid_point(grid, x, y, true))
+            }
+            _ => DragPoint::None,
+        }
+    }
+
+    /// A pointer event over the editor drawn in `grid`, at cell (`x`, `y`) (it may lie outside
+    /// while dragging): a drag in progress takes its moves and release (`drag_move` / `drag_end`),
+    /// everything else goes to `mouse_on` over what is under the pointer.
+    pub fn editor_mouse(&mut self, grid: EditorGrid, x: i32, y: i32, action: MouseAction) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let dragging = self.drag.is_some();
+        match action.kind {
+            MouseEventKind::Drag(MouseButton::Left) if dragging => {
+                let point = self.editor_drag_point(grid, x, y);
+                let target = self.editor_target(grid, x, y);
+                self.drag_move(&target, point, action);
+            }
+            MouseEventKind::Up(MouseButton::Left) if dragging => {
+                let point = self.editor_drag_point(grid, x, y);
+                let target = self.editor_target(grid, x, y);
+                self.drag_end(&target, point, action);
+            }
+            _ => {
+                let target = self.editor_target(grid, x, y);
+                self.mouse_on(target, action);
+            }
+        }
+    }
+
+    /// The byte under cell (`x`, `y`) of `grid`, clamped into the text area (an input method's
+    /// "character at this point").
+    pub fn editor_byte_at(&mut self, grid: EditorGrid, x: i32, y: i32) -> Option<ByteIdx> {
+        self.grid_point(grid, x, y, true).map(|p| p.at)
+    }
+
+    /// The cell (column in the text area, row) of `at` in the active text tab when it is on
+    /// screen and the text isn't wrapping (an input method's popup goes there); `None` otherwise.
+    pub fn editor_cell_of(&mut self, at: ByteIdx, rows: usize, text_cols: usize) -> Option<(usize, usize)> {
+        let tab = self.groups.active_group_mut().active_tab_mut()?;
+        let buf = self.buffers.get(tab.buffer)?;
+        let view = &tab.view;
+        if view.wrapping {
+            return None;
+        }
+        let tab_width = self.settings.for_buffer(buf).tab_width;
+        let line = pos::line_of(&buf.rope, at);
+        let row = line.checked_sub(view.top_line()).filter(|r| *r < rows)?;
+        let col = pos::display_col(&buf.rope, at, tab_width)
+            .0
+            .checked_sub(view.left_col)?;
+        (col < text_cols.max(1)).then_some((col, row))
+    }
+
+    /// The primary selection's (anchor, head) in the active text tab, when the editor takes
+    /// typing (what an input method reports as the selection).
+    pub fn ime_selection(&self) -> Option<(ByteIdx, ByteIdx)> {
+        if !self.editor_takes_input() {
+            return None;
+        }
+        let tab = self.groups.active_group().active_tab()?;
+        let sel = tab.view.selections.primary();
+        Some((sel.anchor, sel.head))
+    }
+
+    /// Whether typed text goes into the active text tab (focused, writable, nothing open over it).
+    pub fn ime_ready(&mut self) -> bool {
+        self.editor_takes_input() && self.groups.active_group().active_tab().is_some() && self.active_writable()
+    }
+
+    /// An input method replaces `range` (default: the primary selection) of the active text tab
+    /// with `text`, as one edit through `Buffer::edit`, and selects `select` (UTF-16 offsets into
+    /// `text`; default: a cursor after it). Several selections collapse to the primary. Returns
+    /// the range the text now occupies, or `None` when the editor doesn't take text.
+    pub fn ime_replace(
+        &mut self,
+        range: Option<(ByteIdx, ByteIdx)>,
+        text: &str,
+        select: Option<(usize, usize)>,
+    ) -> Option<(ByteIdx, ByteIdx)> {
+        if !self.ime_ready() {
+            return None;
+        }
+        let (buf, view) = self.active_mut()?;
+        let len = buf.rope.len();
+        let (start, end) = match range {
+            Some((a, b)) => (a.0.min(b.0).min(len), a.0.max(b.0).min(len)),
+            None => (view.selections.primary().start().0, view.selections.primary().end().0),
+        };
+        let (start, end) = (
+            ByteIdx(buf.rope.floor_char_boundary(start)),
+            ByteIdx(buf.rope.floor_char_boundary(end)),
+        );
+        let text = if buf.eol == Eol::Crlf && text.contains('\n') {
+            text.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            text.to_string()
+        };
+        let utf16_to_byte = |units: usize| {
+            let mut seen = 0;
+            for (i, c) in text.char_indices() {
+                seen += c.len_utf16();
+                if seen > units {
+                    return i;
+                }
+            }
+            text.len()
+        };
+        let (anchor, head) = match select {
+            Some((a, b)) => (start.0 + utf16_to_byte(a), start.0 + utf16_to_byte(b)),
+            None => (start.0 + text.len(), start.0 + text.len()),
+        };
+        let before = view.selections.clone();
+        let mut changes = crate::buffer::change::ChangeSet::with_capacity(1, text.len());
+        changes.push(start, end, &text);
+        let after = Selections::single(Selection::new(ByteIdx(anchor), ByteIdx(head)));
+        view.auto_closed.follow(buf.revision(), &changes);
+        buf.edit(changes, before, after.clone(), EditKind::Insert);
+        view.auto_closed.edited(buf.revision(), &after);
+        view.selections = after;
+        view.reveal_cursor = true;
+        self.needs_redraw = true;
+        Some((start, ByteIdx(start.0 + text.len())))
+    }
+
+    /// An input method commits `text` with nothing marked: typed like keys (so completion, pairs
+    /// and the focused field, prompt or palette see it as typing).
+    pub fn ime_type(&mut self, text: &str) {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        for c in text.chars() {
+            let code = if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) };
+            self.handle_event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        }
+    }
+}
+
+/// The editor's grid in cells, as the frontend laid it out: the gutter's and the text area's
+/// width and the rows (the area's top left is cell 0, 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorGrid {
+    pub gutter_cols: usize,
+    pub text_cols: usize,
+    pub rows: usize,
+}

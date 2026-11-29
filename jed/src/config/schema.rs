@@ -49,6 +49,11 @@ pub enum ValueKind {
         pow2: bool,
     },
     Str,
+    /// A number (integer or float) in `min..=max`.
+    Float {
+        min: i64,
+        max: i64,
+    },
     /// One of these strings.
     Enum(&'static [&'static str]),
     IntList,
@@ -256,6 +261,16 @@ const SETTINGS_KEYS: &[KeySchema] = &[
         "Save review comments in the forge's pending review (off: local drafts, posted by Submit Review)",
     ),
     key(
+        "font_family",
+        ValueKind::Str,
+        "jed-gui only: the editor font (a family name or monospace)",
+    ),
+    key(
+        "font_size",
+        ValueKind::Float { min: 6, max: 96 },
+        "jed-gui only: the editor font size in points",
+    ),
+    key(
         "scrollback_compression",
         ValueKind::Bool,
         "Keep old scrollback lines compressed (less memory, a little CPU)",
@@ -415,6 +430,19 @@ pub fn check(kind: ValueKind, value: &toml::Value) -> Result<(), String> {
             }
         }
         (ValueKind::Int { .. }, _) => wrong("an integer"),
+        (ValueKind::Float { min, max }, V::Float(_) | V::Integer(_)) => {
+            let n = match value {
+                V::Float(f) => *f,
+                V::Integer(i) => *i as f64,
+                _ => unreachable!(),
+            };
+            if n >= min as f64 && n <= max as f64 {
+                Ok(())
+            } else {
+                Err(format!("must be from {min} to {max}"))
+            }
+        }
+        (ValueKind::Float { .. }, _) => wrong("a number"),
         (ValueKind::Str, V::String(_)) => Ok(()),
         (ValueKind::Str, _) => wrong("a string"),
         (ValueKind::Enum(options), V::String(s)) => {
@@ -627,6 +655,7 @@ mod tests {
         match kind {
             ValueKind::Bool => "true".into(),
             ValueKind::Int { max, .. } => max.min(16).to_string(),
+            ValueKind::Float { max, .. } => max.min(16).to_string(),
             ValueKind::Str => "\"x\"".into(),
             ValueKind::Enum(o) => format!("\"{}\"", o[0]),
             ValueKind::IntList => "[80]".into(),

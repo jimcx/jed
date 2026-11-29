@@ -274,6 +274,36 @@ pub fn from_lsp_pos(rope: &Rope, pos: LspPos, encoding: PosEncoding) -> ByteIdx 
     }
 }
 
+/// The UTF-16 code units in `from..to` (clamped to the text; `to` before `from` counts none): what
+/// an input method's ranges are measured in. Whole-document offsets are `from == ByteIdx(0)`.
+pub fn byte_to_utf16(rope: &Rope, from: ByteIdx, to: ByteIdx) -> usize {
+    let to = to.0.min(rope.len());
+    let from = from.0.min(to);
+    rope.slice(from..to)
+        .chunks()
+        .map(|c| c.chars().map(char::len_utf16).sum::<usize>())
+        .sum()
+}
+
+/// The byte offset `units` UTF-16 code units after `from` (clamped to the text's end). A count
+/// that lands inside a surrogate pair rounds down to the char's start, so the result is always a
+/// char boundary.
+pub fn utf16_to_byte(rope: &Rope, from: ByteIdx, units: usize) -> ByteIdx {
+    let from = from.0.min(rope.len());
+    let mut seen = 0;
+    let mut at = from;
+    for chunk in rope.slice(from..).chunks() {
+        for c in chunk.chars() {
+            seen += c.len_utf16();
+            if seen > units {
+                return ByteIdx(at);
+            }
+            at += c.len_utf8();
+        }
+    }
+    ByteIdx(at)
+}
+
 /// `from_lsp_pos` for many positions (a server's diagnostics): lines come from a `LineWalker`,
 /// so positions in increasing line order need no line lookup each; any order is correct.
 pub struct LspReader<'a> {
@@ -1566,6 +1596,43 @@ mod tests {
         assert_eq!(peek.line_indent(ByteIdx(at("x").0 + 1), 100).as_deref(), Some("  \t  "));
         assert_eq!(peek.line_indent(at("x"), 4), None);
         assert_eq!(peek.line_indent(at("x"), 5).as_deref(), Some("  \t  "));
+    }
+
+    #[test]
+    fn utf16_offsets_convert_both_ways() {
+        // "é" is 2 bytes / 1 unit, "😀" 4 bytes / 2 units.
+        let text = "aé😀b\nx😀";
+        let rope = Rope::from_str(text);
+        let at = |s: &str| ByteIdx(text.find(s).unwrap());
+        let zero = ByteIdx(0);
+        assert_eq!(byte_to_utf16(&rope, zero, at("é")), 1);
+        assert_eq!(byte_to_utf16(&rope, zero, at("😀")), 2);
+        assert_eq!(byte_to_utf16(&rope, zero, at("b")), 4);
+        assert_eq!(byte_to_utf16(&rope, zero, ByteIdx(text.len())), 9);
+        assert_eq!(
+            byte_to_utf16(&rope, at("é"), at("b")),
+            3,
+            "from a start inside the text"
+        );
+        assert_eq!(byte_to_utf16(&rope, at("b"), at("é")), 0, "backwards counts none");
+        assert_eq!(byte_to_utf16(&rope, zero, ByteIdx(999)), 9, "clamped");
+        assert_eq!(utf16_to_byte(&rope, zero, 0), zero);
+        assert_eq!(utf16_to_byte(&rope, zero, 1), at("é"));
+        assert_eq!(utf16_to_byte(&rope, zero, 2), at("😀"));
+        assert_eq!(
+            utf16_to_byte(&rope, zero, 3),
+            at("😀"),
+            "inside a surrogate pair rounds down"
+        );
+        assert_eq!(utf16_to_byte(&rope, zero, 4), at("b"));
+        assert_eq!(utf16_to_byte(&rope, zero, 99), ByteIdx(text.len()), "clamped");
+        assert_eq!(utf16_to_byte(&rope, at("é"), 3), at("b"));
+        for i in 0..=text.len() {
+            if text.is_char_boundary(i) {
+                let n = byte_to_utf16(&rope, zero, ByteIdx(i));
+                assert_eq!(utf16_to_byte(&rope, zero, n), ByteIdx(i), "round trip at {i}");
+            }
+        }
     }
 
     #[test]

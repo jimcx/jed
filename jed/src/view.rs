@@ -170,6 +170,7 @@ impl crate::scrollbar::Scrollable for TextScroll<'_> {
 }
 
 impl View {
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let selections = Selections::single(Selection::cursor(ByteIdx(0)));
         Self {

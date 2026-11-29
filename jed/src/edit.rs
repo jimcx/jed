@@ -104,6 +104,11 @@ pub struct Settings {
     /// Code Review: a saved comment goes to the forge's pending review (else it stays a local
     /// draft until Submit Review): `[settings] review_drafts_on_forge`.
     pub review_drafts_on_forge: bool,
+    /// The GUI's editor font (a family name or `monospace`): `[settings] font_family`. The
+    /// terminal ignores it.
+    pub font_family: String,
+    /// The GUI's font size in points: `[settings] font_size`. The terminal ignores it.
+    pub font_size: f32,
 }
 
 /// What the spell checker looks at (`spell_scope`): `[settings] spell_check_scope`.
@@ -216,6 +221,8 @@ impl Default for Settings {
             spell_check_off_languages: Vec::new(),
             scrollback_compression: true,
             review_drafts_on_forge: true,
+            font_family: "monospace".to_string(),
+            font_size: 14.0,
         }
     }
 }

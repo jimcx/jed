@@ -23,7 +23,7 @@ mod review;
 mod scm;
 mod scrollbar;
 mod search;
-mod semantic;
+pub(crate) mod semantic;
 mod side;
 mod splash;
 mod status;
@@ -32,7 +32,7 @@ pub(crate) mod tabs;
 mod task;
 mod title;
 mod tools;
-mod walk;
+pub(crate) mod walk;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;

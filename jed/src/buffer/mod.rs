@@ -336,6 +336,7 @@ impl Buffer {
     }
 
     #[cfg(test)]
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(text: &str) -> Self {
         let loaded = file::decode(text.as_bytes().to_vec()).unwrap();
         Self::from_loaded(loaded, PathBuf::from("/test.txt"))

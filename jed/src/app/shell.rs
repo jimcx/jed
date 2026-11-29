@@ -270,13 +270,6 @@ impl App {
 
     /// Fits the terminal `id` (a shell tab's run, in any group, or a task's) to `rows` x `cols`:
     /// resizes its screen and PTY. Nothing when no such run is there.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the GUI frontend calls it; the TUI resizes the shell it already holds"
-        )
-    )]
     pub fn fit_terminal(&mut self, id: tasks::RunId, rows: u16, cols: u16) {
         if let Some(shell) = self.shell_tabs().find(|s| s.run.id == id) {
             shell.run.resize(rows, cols);

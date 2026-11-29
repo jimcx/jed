@@ -6,7 +6,7 @@
 //! `semantic.readonly` and `semantic.deprecated` patched over the type's, and `Theme::dim`
 //! for regions the server marked inactive (`ui::editor` dims their foreground).
 
-use ratatui::style::Style;
+use jtui::style::Style;
 
 use crate::semantic::{Kind, mods};
 use crate::theme::Theme;
@@ -20,7 +20,7 @@ pub struct Styles {
 
 impl Styles {
     pub fn new(theme: &Theme) -> Self {
-        let key = |name: &str| theme.find(&format!("semantic.{name}"));
+        let key = |name: &str| theme.style(&format!("semantic.{name}"));
         Self {
             by_kind: std::array::from_fn(|i| key(Kind::NAMES[i])),
             constructor: key("constructor"),
@@ -58,22 +58,22 @@ mod tests {
     fn styles_follow_the_theme_keys() {
         let theme = Theme::dark_plus(true);
         let st = Styles::new(&theme);
-        let ctor = theme.get("semantic.constructor");
+        let ctor = theme.neutral("semantic.constructor");
         assert_eq!(st.get(Kind::Class, mods::CONSTRUCTOR_OR_DESTRUCTOR), Some(ctor));
         assert_eq!(st.get(Kind::Class, 0), None, "a plain class keeps tree-sitter's colour");
         assert_eq!(st.get(Kind::Function, 0), None);
         assert_eq!(st.get(Kind::Variable, 0), None);
-        assert_eq!(st.get(Kind::Macro, 0), Some(theme.get("semantic.macro")));
-        assert_eq!(st.get(Kind::Parameter, 0), Some(theme.get("semantic.parameter")));
+        assert_eq!(st.get(Kind::Macro, 0), Some(theme.neutral("semantic.macro")));
+        assert_eq!(st.get(Kind::Parameter, 0), Some(theme.neutral("semantic.parameter")));
         assert_eq!(
             st.get(Kind::Variable, mods::READONLY),
-            Some(theme.get("semantic.readonly"))
+            Some(theme.neutral("semantic.readonly"))
         );
         // Readonly over a parameter: the readonly colour wins, the rest is kept.
         let both = st.get(Kind::Parameter, mods::READONLY).unwrap();
-        assert_eq!(both.fg, theme.get("semantic.readonly").fg);
+        assert_eq!(both.fg, theme.neutral("semantic.readonly").fg);
         let dep = st.get(Kind::Function, mods::DEPRECATED).unwrap();
-        assert!(dep.add_modifier.contains(ratatui::style::Modifier::CROSSED_OUT));
+        assert!(dep.mods.contains(jtui::style::Mods::CROSSED_OUT));
         assert_eq!(st.get(Kind::Unknown, 0), None);
     }
 }

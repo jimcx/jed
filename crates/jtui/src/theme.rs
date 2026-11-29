@@ -91,6 +91,40 @@ impl Theme {
         self.styles.get(key).map(|e| e.0)
     }
 
+    /// `key`'s neutral style, the default (and a `missing theme key` warning) when undefined: what
+    /// `get` is for the neutral style.
+    pub fn neutral(&self, key: &str) -> Neutral {
+        self.style(key).unwrap_or_else(|| {
+            tracing::warn!(key, "missing theme key");
+            Neutral::new()
+        })
+    }
+
+    /// `dim` for a neutral style: the same blend, from the colours as the terminal shows them
+    /// (the nearest of 256 without truecolor), so the TUI's cells come out the same.
+    pub fn dim_neutral(&self, style: Neutral) -> Neutral {
+        let truecolor = self.truecolor();
+        let shown = |c: Rgb| {
+            if truecolor {
+                c
+            } else {
+                match rgb_of(Color::Indexed(to_ansi256(c.0, c.1, c.2))) {
+                    Some((r, g, b)) => Rgb(r, g, b),
+                    None => c,
+                }
+            }
+        };
+        let editor = self.neutral("editor");
+        match style.fg.or(editor.fg).zip(editor.bg) {
+            Some((fg, bg)) => {
+                let (f, b) = (shown(fg), shown(bg));
+                let mix = |f: u8, b: u8| ((f as u16 + b as u16) / 2) as u8;
+                style.fg(Rgb(mix(f.0, b.0), mix(f.1, b.1), mix(f.2, b.2)))
+            }
+            None => style.patch(self.neutral("semantic.inactive")),
+        }
+    }
+
     /// `style` dimmed for code the server says is compiled out: its foreground (the editor's when
     /// it has none) blended halfway into the editor background, so the syntax colours stay
     /// recognisable. Without an RGB colour to blend (one of the terminal's 16) it takes

@@ -32,6 +32,8 @@
 //! | `spell_check_ignore_words` | str list | `[]` | Extra words accepted everywhere (case-insensitive)   |
 //! | `spell_check_off_languages` | str list | `[]` | Language ids not spell-checked, e.g. `["log"]`       |
 //! | `scrollback_compression` | bool | true  | Keep old scrollback lines zstd-compressed (less memory)     |
+//! | `font_family` | str | `"monospace"` | The GUI's editor font (jed-gui only; a family name or `monospace`) |
+//! | `font_size` | float | 14 | The GUI's editor font size in points, 6 to 96 (jed-gui only) |
 //! | `review_drafts_on_forge` | bool | true | A saved review comment goes to the forge's pending review     |
 //! | `[lsp] idle_stop_minutes` | int | 60 | Stop the language servers after this long without input, restart them on the next (0: never). Its own key beside `[lsp.<id>]`, not under `[settings]`; `.workspace`'s wins |
 //!
@@ -126,6 +128,10 @@ pub struct SettingsOverrides {
     pub scrollback_compression: Option<bool>,
     /// Saved review comments go to the forge's pending review.
     pub review_drafts_on_forge: Option<bool>,
+    /// The GUI's editor font family.
+    pub font_family: Option<String>,
+    /// The GUI's editor font size in points.
+    pub font_size: Option<f32>,
 }
 
 fn spell_check_language<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -251,6 +257,12 @@ impl SettingsOverrides {
         }
         if let Some(on) = self.review_drafts_on_forge {
             s.review_drafts_on_forge = on;
+        }
+        if let Some(family) = &self.font_family {
+            s.font_family = family.clone();
+        }
+        if let Some(size) = self.font_size {
+            s.font_size = size.clamp(6.0, 96.0);
         }
     }
 }
@@ -467,6 +479,8 @@ pub const TEMPLATE: &str = "\
 # spell_check_off_languages = []  # language ids not checked, e.g. [\"log\"]
 # scrollback_compression = true  # keep old scrollback lines compressed: less memory, a little CPU
 # review_drafts_on_forge = true  # a saved review comment goes to the forge's pending review
+# font_family = \"monospace\"  # jed-gui only: the editor font
+# font_size = 14  # jed-gui only: the editor font size in points (6 to 96)
 
 # The language server for a language id (a built-in one's, such as python, or a syntax plugin's),
 # in every workspace. A trusted .workspace [lsp.<id>] wins over this; this wins over the built-in
@@ -606,6 +620,8 @@ mod tests {
                 scrollback: Some(50),
                 scrollback_compression: None,
                 review_drafts_on_forge: None,
+                font_family: None,
+                font_size: None,
                 word_wrap: Some(WordWrap::On),
                 tabs_at_bottom: Some(true),
                 touch_layout: Some(true),
@@ -890,6 +906,8 @@ mod tests {
             scrollback: Some(5_000),
             scrollback_compression: Some(false),
             review_drafts_on_forge: Some(true),
+            font_family: Some("Menlo".into()),
+            font_size: Some(13.5),
             word_wrap: Some(WordWrap::Off),
             tabs_at_bottom: Some(false),
             touch_layout: Some(false),

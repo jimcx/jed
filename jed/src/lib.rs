@@ -49,6 +49,7 @@ mod disk;
 #[cfg(test)]
 mod drag_tabs_tests;
 mod edit;
+mod editor_rows;
 mod explorer;
 mod field;
 mod file_history_view;
@@ -81,6 +82,8 @@ mod gui_b_tests;
 mod gui_c_tests;
 #[cfg(test)]
 mod gui_d_tests;
+#[cfg(test)]
+mod gui_e_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
@@ -502,19 +505,120 @@ fn ipc_request(args: &Args, jed_ipc: Option<std::ffi::OsString>) -> Option<(Path
     Some((socket, request))
 }
 
-pub fn run_tui() -> ExitCode {
+/// Everything a frontend loads before it has a screen: the command line's mode, root and file, the
+/// settings, plugins, keymap and logging. Both frontends build it with `load` (the same arguments
+/// and files), then make the `App` with `into_app` inside the tokio runtime they enter.
+pub struct Loaded {
+    mode: app::Mode,
+    workspace: Workspace,
+    trust_store: TrustStore,
+    initial: Option<app::InitialFile>,
+    initial_hex: Option<(PathBuf, hex::HexDoc)>,
+    identity: terminal::Identity,
+    hint: Option<&'static str>,
+    touch: bool,
+    user_tasks: std::collections::BTreeMap<String, workspace::config::Task>,
+    user_servers: std::collections::BTreeMap<String, lsp::config::ServerConfig>,
+    errors: Vec<String>,
+    /// `None`: the defaults (`Loaded::scratch`).
+    keymap: Option<Keymap>,
+    /// A scratch start (`Loaded::scratch`): no sessions, no file watching.
+    scratch: bool,
+    log: Option<logging::LevelHandle>,
+    tool_logs: logs::Logs,
+}
+
+impl Loaded {
+    /// The `App` for this start. Starts no background work (`App::start` does, from the frontend's
+    /// event loop); `kitty` says whether the terminal has the keyboard protocol (a GUI: false).
+    pub fn into_app(self, kitty: bool) -> app::App {
+        let mut app = app::App::new_in(
+            self.mode,
+            self.workspace,
+            self.trust_store,
+            self.initial,
+            self.identity,
+            kitty,
+        );
+        app.editor_hint = self.hint;
+        app.touch_flag = self.touch;
+        if let Some((path, doc)) = self.initial_hex {
+            app.open_initial_hex(path, doc);
+        }
+        app.tasks.user = self.user_tasks;
+        app.lsp.builtins.user = self.user_servers;
+        app.syntax_plugins = syntax::plugin::PluginId::all();
+        match self.keymap {
+            Some(keymap) => app.set_keymap(keymap, self.errors),
+            None => app.report_errors(self.errors),
+        }
+        if self.scratch {
+            app.state_dir = None;
+            app.disable_file_watching();
+        }
+        app.log = self.log;
+        app.logs = self.tool_logs;
+        app
+    }
+}
+
+impl Loaded {
+    /// A start for tests and tools: an empty workspace in `dir` (its trust decisions in
+    /// `dir/trust.toml`), `file` open if given, the default keymap and settings, no user files
+    /// read, no sessions, no file watching, no logging set up.
+    ///
+    /// Blocking: reads `file`.
+    pub fn scratch(dir: &std::path::Path, file: Option<&std::path::Path>) -> Result<Loaded, String> {
+        let workspace = Workspace::load(workspace::normalize(dir));
+        let initial = match file {
+            Some(path) => Some(app::InitialFile {
+                buffer: Buffer::open_with(path, workspace.settings().indentation())
+                    .map_err(|e| format!("{}: {e}", path.display()))?,
+                goto: None,
+            }),
+            None => None,
+        };
+        let mode = app::Mode::Workspace;
+        let identity = terminal::Identity::new(APP, &workspace.root, None, &paths::home())
+            .with_title(workspace.window_title().as_deref());
+        Ok(Loaded {
+            mode,
+            trust_store: TrustStore::load(dir.join("trust.toml")),
+            workspace,
+            initial,
+            initial_hex: None,
+            identity,
+            hint: None,
+            touch: false,
+            user_tasks: Default::default(),
+            user_servers: Default::default(),
+            errors: Vec::new(),
+            keymap: None,
+            scratch: true,
+            log: None,
+            tool_logs: logs::Logs::default(),
+        })
+    }
+}
+
+/// Parses the command line and loads what the editor starts from. `Err` is the exit code of a run
+/// that finished here instead (a usage error, `jed claude ...`, a language check, a file opened
+/// in a running jed, a file that can't be read); the message is already printed.
+///
+/// Blocking: call before the runtime and before the terminal is taken over.
+pub fn load() -> Result<Loaded, ExitCode> {
     let args = match parse_args() {
         Ok(a) => a,
         Err(msg) => {
             eprintln!("{msg}");
-            return ExitCode::from(2);
+            return Err(ExitCode::from(2));
         }
     };
     if let Some(command) = args.authoring {
-        return run_authoring(command);
+        return Err(run_authoring(command));
     }
     if let Some(cli) = args.claude {
-        return claude::run(cli);
+        return Err(claude::run(cli));
     }
     if args.perf {
         perf::enable();
@@ -522,7 +626,7 @@ pub fn run_tui() -> ExitCode {
     // Started from a task terminal of a running jed: open the file there instead.
     let ipc_fallback = match ipc_request(&args, std::env::var_os(ipc::ENV)) {
         Some((socket, request)) => match ipc::client::open(&socket, &request) {
-            ipc::client::Outcome::Done(code) => return ExitCode::from(code),
+            ipc::client::Outcome::Done(code) => return Err(ExitCode::from(code)),
             ipc::client::Outcome::Fallback(reason) => Some(reason),
         },
         None => None,
@@ -539,7 +643,7 @@ pub fn run_tui() -> ExitCode {
         Ok(start) => start,
         Err(e) => {
             eprintln!("jed: {e}");
-            return ExitCode::FAILURE;
+            return Err(ExitCode::FAILURE);
         }
     };
     if let Some(reason) = ipc_fallback {
@@ -576,7 +680,7 @@ pub fn run_tui() -> ExitCode {
             }
             Ok(None) | Err(_) => {
                 eprintln!("jed: {}: can't open the file", path.display());
-                return ExitCode::FAILURE;
+                return Err(ExitCode::FAILURE);
             }
         },
         Some((path, goto)) => match Buffer::open_with(&path, workspace.settings().indentation()) {
@@ -594,7 +698,7 @@ pub fn run_tui() -> ExitCode {
             }
             Err(e) => {
                 eprintln!("jed: {}: {e}", path.display());
-                return ExitCode::FAILURE;
+                return Err(ExitCode::FAILURE);
             }
         },
         None => None,
@@ -603,6 +707,57 @@ pub fn run_tui() -> ExitCode {
     let platform = Platform::current();
     let (keymap, keymap_errors) = Keymap::load(&paths::config_dir().join(keymap::FILE_NAME), platform);
 
+    let mut errors = user_settings.errors;
+    errors.extend(server_errors);
+    errors.extend(user_tasks.errors);
+    errors.extend(plugin_errors);
+    errors.extend(keymap_errors);
+    Ok(Loaded {
+        mode,
+        workspace,
+        trust_store,
+        initial,
+        initial_hex,
+        identity,
+        hint,
+        touch: args.touch,
+        user_tasks: user_tasks.tasks,
+        user_servers,
+        errors,
+        keymap: Some(keymap),
+        scratch: false,
+        log,
+        tool_logs,
+    })
+}
+
+/// What jed-gui builds on: the app, its start-up (`load`), the editor's row model, the mouse
+/// targets and the types they mention. Everything else in this crate stays private; a new frontend
+/// need goes here. The frontend drives `App` like `run` does: `begin`, then per turn its input
+/// through `handle_event` / `mouse_on` / `drag_*`, `Wake`s through `handle_wake`, `before_frame`,
+/// drawing from `editor_layout`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
+pub mod gui {
+    pub use crate::app::{App, Deadline, Drag, EditorGrid, EventSource, Mode, Wake};
+    pub use crate::buffer::Buffer;
+    pub use crate::buffer::pos;
+    pub use crate::command::{Command, Motion};
+    pub use crate::edit::{CursorStyle, Settings};
+    pub use crate::editor_rows::*;
+    pub use crate::mouse_target::*;
+    pub use crate::theme::Theme;
+    pub use crate::view::View;
+    pub use crate::{Loaded, load};
+    /// The key and mouse event types `App::handle_event` takes (the patched crossterm).
+    pub use crossterm;
+    /// The neutral `Style` the row model uses.
+    pub use jtui;
+}
+
+pub fn run_tui() -> ExitCode {
+    let loaded = match load() {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(r) => r,
         Err(e) => {
@@ -614,29 +769,13 @@ pub fn run_tui() -> ExitCode {
     panic::install();
     let kitty = terminal::kitty_supported();
     tracing::info!(kitty, "keyboard protocol");
-    let cursor = terminal::cursor_shape(&workspace.settings());
-    let result = terminal::enter(kitty, cursor, &identity)
+    let cursor = terminal::cursor_shape(&loaded.workspace.settings());
+    let result = terminal::enter(kitty, cursor, &loaded.identity)
         .map_err(anyhow::Error::from)
         .and_then(|mut term| {
             runtime.block_on(async {
-                let mut app = app::App::new_in(mode, workspace, trust_store, initial, identity, kitty);
-                app.editor_hint = hint;
-                app.touch_flag = args.touch;
+                let mut app = loaded.into_app(kitty);
                 app.startup_terminal = true;
-                if let Some((path, doc)) = initial_hex {
-                    app.open_initial_hex(path, doc);
-                }
-                app.tasks.user = user_tasks.tasks;
-                app.lsp.builtins.user = user_servers;
-                app.syntax_plugins = syntax::plugin::PluginId::all();
-                let mut errors = user_settings.errors;
-                errors.extend(server_errors);
-                errors.extend(user_tasks.errors);
-                errors.extend(plugin_errors);
-                errors.extend(keymap_errors);
-                app.set_keymap(keymap, errors);
-                app.log = log;
-                app.logs = tool_logs;
                 app.run(&mut term).await
             })
         });

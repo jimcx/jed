@@ -1,21 +1,25 @@
-//! `jed-gui`: jed in a native window drawn with gpui. This is the groundwork: an empty window
-//! titled "jed" that quits when it closes. The editor, over `jed`'s `App`, comes in later subtasks.
+//! `jed-gui`: jed in a native window drawn with gpui. The window shows the active group's active
+//! text tab: the same `App` as the terminal UI runs behind it, driven by gpui's keys, mouse and
+//! input method; the other tab kinds, tabs, panels and popups come in later subtasks.
+//!
+//! Start-up is `jed::gui::load` (the command line, settings, keymap), a tokio runtime held
+//! entered for the app's whole life (background work spawns on it), then gpui's event loop with
+//! one window whose `Root` view owns the `App`.
 
-use gpui::{
-    App, Bounds, Context, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
-};
+mod editor;
+#[cfg(test)]
+mod gui_tests;
+mod input;
+mod keys;
+mod root;
+
+use std::process::ExitCode;
+
+use gpui::{App, AppContext, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use root::Root;
 
 /// The window's title: the application name `jed` shares with the terminal UI.
 const TITLE: &str = jed::APP;
-
-/// The root view: nothing drawn yet.
-struct Root;
-
-impl Render for Root {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full()
-    }
-}
 
 /// How the one window opens: `bounds`, titled [`TITLE`].
 fn window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
@@ -29,8 +33,25 @@ fn window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
     }
 }
 
-fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
+fn main() -> ExitCode {
+    let loaded = match jed::gui::load() {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("jed-gui: can't start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Entered while gpui runs: the app's background work and timers need it.
+    let _entered = runtime.enter();
+    // No keyboard protocol to ask for: gpui reports every key.
+    let mut app = loaded.into_app(false);
+    app.begin();
+    let events = app.detach_events();
+    gpui_platform::application().run(move |cx: &mut App| {
         // The app lives while a window is open.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -39,30 +60,37 @@ fn main() {
         })
         .detach();
         let bounds = Bounds::centered(None, size(px(1000.), px(700.)), cx);
-        if let Err(e) = cx.open_window(window_options(bounds), |_, cx| cx.new(|_| Root)) {
+        let opened = cx.open_window(window_options(bounds), |window, cx| {
+            let root = cx.new(|cx| Root::new(app, Some(events), cx));
+            let focus = root.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            // The language servers and terminals end with the program.
+            let quitting = root.clone();
+            cx.on_app_quit(move |cx| {
+                quitting.update(cx, |root, _| root.shutdown());
+                async {}
+            })
+            .detach();
+            root
+        });
+        if let Err(e) = opened {
             eprintln!("jed-gui: cannot open a window: {e:#}");
             cx.quit();
             return;
         }
         cx.activate(true);
     });
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, TestAppContext, point};
+    use gpui::point;
 
     #[test]
     fn the_window_is_titled_jed() {
         let options = window_options(Bounds::new(point(px(0.), px(0.)), size(px(10.), px(10.))));
         assert_eq!(options.titlebar.and_then(|t| t.title).as_deref(), Some("jed"));
-    }
-
-    #[gpui::test]
-    fn the_root_view_builds_in_a_test_window(cx: &mut TestAppContext) {
-        cx.add_window(|_, _| Root);
-        cx.run_until_parked();
-        assert_eq!(cx.windows().len(), 1);
     }
 }

@@ -11,7 +11,10 @@ pub struct Theme {
     base: jtui::theme::Theme,
     /// `syntax::KEYS`' styles in order, resolved once when the theme is built (indexed by a
     /// highlight's index); `get` would hash and look up every key every frame.
+    #[cfg_attr(not(test), allow(dead_code))] // the tests check the table; drawing reads the neutral one
     token_styles: Vec<Style>,
+    /// The same, neutral (`editor_rows`).
+    token_neutral: Vec<Neutral>,
 }
 
 /// How many backgrounds `Theme::status_bar_auto` picks from: 30 hues × 4 saturation / lightness pairs.
@@ -27,8 +30,14 @@ impl std::ops::Deref for Theme {
 
 impl Theme {
     /// The style of each `syntax::KEYS` entry, in order.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn token_styles(&self) -> &[Style] {
         &self.token_styles
+    }
+
+    /// The neutral style of each `syntax::KEYS` entry, in order.
+    pub fn token_neutral(&self) -> &[Neutral] {
+        &self.token_neutral
     }
 
     /// A Markdown preview span's style: its key's style, plus the span's bold / italic /
@@ -95,7 +104,12 @@ impl Theme {
                 })
             })
             .collect();
-        Self { base, token_styles }
+        let token_neutral = crate::syntax::KEYS.iter().map(|k| base.neutral(k)).collect();
+        Self {
+            base,
+            token_styles,
+            token_neutral,
+        }
     }
 }
 
@@ -108,6 +122,8 @@ fn own_entries() -> Vec<(&'static str, Neutral)> {
         ("tab.lifted", fg_bg(0xFFFFFF, 0x0E639C)),
         ("editor", fg_bg(0xD4D4D4, 0x1E1E1E)),
         ("editor.lineHighlight", Neutral::new().bg(c(0x2A2D2E))),
+        // The GUI's primary cursor (a terminal draws its own).
+        ("editorCursor.foreground", Neutral::new().fg(c(0xAEAFAD))),
         ("editor.selection", Neutral::new().bg(c(0x264F78))),
         // Secondary cursors: `cursor_style = "block"` reverses the cell, `line` / `underline`
         // underline it in Dark+'s `editorCursor.foreground`.

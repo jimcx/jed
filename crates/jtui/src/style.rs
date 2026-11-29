@@ -89,6 +89,21 @@ impl Style {
         self
     }
 
+    /// `self` with `other`'s set fields on top (ratatui's `Style::patch`: a colour `other` has
+    /// replaces ours, modifiers add up).
+    pub const fn patch(self, other: Style) -> Self {
+        Self {
+            fg: if other.fg.is_some() { other.fg } else { self.fg },
+            bg: if other.bg.is_some() { other.bg } else { self.bg },
+            underline: if other.underline.is_some() {
+                other.underline
+            } else {
+                self.underline
+            },
+            mods: self.mods.union(other.mods),
+        }
+    }
+
     /// As a ratatui style, its colours in 24 bits or the nearest of 256 colours.
     pub fn to_ratatui(self, truecolor: bool) -> ratatui::style::Style {
         crate::theme::to_ratatui(self, truecolor)

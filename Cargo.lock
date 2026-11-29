@@ -3271,6 +3271,10 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "jed",
+ "tempfile",
+ "tokio",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

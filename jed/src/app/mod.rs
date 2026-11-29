@@ -27,6 +27,7 @@ mod find;
 mod format;
 mod git;
 mod git_history;
+mod gui;
 #[cfg(test)]
 pub use git_history::StreamProbe;
 mod hex;
@@ -77,6 +78,7 @@ mod tools;
 mod touch;
 mod workspace_search;
 
+pub use gui::{Deadline, EditorGrid, EventSource, Wake};
 pub use mode::Mode;
 
 use std::collections::{HashMap, HashSet};
@@ -111,7 +113,7 @@ use crate::workspace::Workspace;
 use crate::workspace::trust::{Trust, TrustStore};
 use crate::{logging, search, ui};
 
-pub use mouse::ClickTracker;
+pub use mouse::{ClickTracker, Drag};
 pub use prompt::{InputKind, Prompt};
 
 const SLOW_FRAME: Duration = Duration::from_millis(16);
@@ -783,7 +785,7 @@ impl App {
 
     /// Background work that needs the runtime: watching, the first listing and git status,
     /// language servers.
-    fn start(&mut self) {
+    pub(crate) fn start(&mut self) {
         self.sync_touch_layout();
         self.start_tool_logs();
         self.load_grammars();
