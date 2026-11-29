@@ -1,0 +1,65 @@
+---
+id: gui
+name: Native GUI (gpui)
+summary: a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI
+status: open
+priority: 0
+dependencies: []
+---
+
+A second frontend, `jed-gui`, drawing jed in a native window with gpui (Zed's GPU UI framework, Apache-2.0) on Linux (Wayland and X11) and macOS. `jed` stays the terminal UI. Both share `App`: the buffer, edits, commands, keymaps, settings, language servers, git, syntax and background work are unchanged. The GUI is native gpui, not a ratatui cell buffer painted on a GPU: flex layout, pixel positions and gpui mouse handlers. Monospace areas (the editor, terminals, hex) keep their cell grid, sized from the font's advance and line height.
+
+- **gpui source:** a pinned git commit of `zed-industries/zed` (`gpui`, `gpui_platform`). The crates.io release is stale. Nothing is copied from Zed's GPL `crates/editor`.
+- **Frontend-neutral seams first** (`gui-b` to `gui-d`), keeping every TUI test unchanged:
+  - Render-time writeback becomes model `fit` methods that take sizes in cells and rows.
+  - Mouse handling splits into a TUI `HitMap` → `MouseTarget` step and a shared `App::mouse(target, action)`, with drags as `drag_start` / `drag_move` / `drag_end`.
+  - The theme stores a neutral `Style`, which the TUI converts to ratatui and the GUI to `Hsla`.
+  - `App::run`'s steps become methods both frontends and the test `pump` call.
+- **Keys:** crossterm's `KeyEvent` stays the key vocabulary, because the keymap, key recording and PTY encoding use it. The GUI converts gpui keystrokes to it at the root, and jed's keymap does the lookup (no gpui `actions!`).
+- **Runtime:** the GUI builds the tokio runtime as `main.rs` does and holds `runtime.enter()` for the app's lifetime. A gpui foreground task awaits `app.rx` and the next timer, then runs the frame steps and `cx.notify()`.
+- **IME:** the editor implements gpui's `EntityInputHandler`. Its UTF-16 ↔ `ByteIdx` conversions live in `buffer::pos`.
+- **Settings (GUI only):** `font_family` and `font_size`.
+
+  - Needs: `App`, `ui/` (the layered editor walk, every widget's render-time state), `layout::HitMap`, `app/mouse.rs` and the other mouse handlers, `jtui::theme` / `style` / `split`, `jterm` (`Run::screen`, `keys::encode`), `HexTab::fit`, `MarkdownTab::fit`, `App::fit_commit_tabs`
+  - Done when:
+    - `cargo run -p jed-gui -- <workspace>` opens jed in a window on Linux (Wayland and X11) and macOS, with every view the TUI has: editor, tabs and groups, side panel views, bottom panel, popups, palette, dialogs, diff / hex / Markdown tabs, shell and task terminals, and the status bar.
+    - Typing, IME composition, multi-cursor (60k selections within `SLOW_FRAME`), mouse selection, drags, completion, hover and rename all work.
+    - The TUI's tests pass unchanged.
+    - `#[gpui::test]` tests in `jed-gui` drive each view through commands and the mouse and check `App` state.
+  - Deferred: Windows; gpui-component widgets (gpui and gpui-component must come from one source, which is fragile while gpui is git-only); proportional fonts in the editor; smooth or pixel scrolling in the editor (line-granular at first); a GUI theme picker beyond the TUI's
+  - Subtasks (one agent and one commit each):
+    - gui-a: groundwork. Bump `rust-toolchain.toml` to the Rust version gpui needs (1.100) and fix new lints. Split jed into a lib and a bin (`jed/src/lib.rs` holds the modules and tests; `main.rs` parses args and calls `jed::run_tui`). Add a `jed-gui/` workspace member with gpui pinned to a git commit that opens an empty window. Document the Fedora and macOS build dependencies in `docs/dev/crates.md`. Measure what gpui adds to `scripts/check`, and add a `--no-gui` option if it is large.
+    - gui-b: fitting. Every render-time writeback becomes a model method taking plain sizes, called by `ui/`:
+      - `View::fit(text_cols, rows, wrapping, tab_width, rope, revision)`: the top-line re-anchor and the `reveal_*` handling now in `ui/editor.rs`
+      - list `set_height` and scroll clamps (side, search, panel, scm, tools, review, palette, keys, cheat sheet)
+      - tab bar reveal
+      - diff layout and caret sync
+      - `fit_commit_tabs` taking widths
+      - `App::fit_terminal(id, rows, cols)` for shell and task PTYs
+      - an `App::screen` size replacing the reads of `hits.regions.status`
+
+      State-only unit tests for each.
+    - gui-c: mouse targets. Each `app/*` mouse handler splits into the TUI resolving a `HitMap` hit to a `MouseTarget` (editor position, tab, divider, scroll thumb, list row, button, …) and a shared `App::mouse(target, MouseAction)`. Click counting stays shared. Drags (selection, tab, divider, scroll thumb, explorer) become `App::drag_start` / `drag_move` / `drag_end`. `HitMap` becomes TUI-only. State-only tests drive the targets directly.
+    - gui-d: theme and event loop.
+      - Theme: `jtui::theme` / `style` store a neutral `Style { fg, bg, mods }` with RGB colours. `theme.get` converts to ratatui at the edge, so `ui/` is unchanged.
+      - Event loop: `App::run` splits into `before_frame` (the `sync_*` steps), `after_frame` (`sync_markdown`, `sync_hex_pages`, crash snapshot), `handle_event`, `handle_app_event`, `next_timer` / `on_timer`, and `title` / `pointer`. The TUI's `run` and the test `pump` / `settle` call them in place of their own copies.
+    - gui-e: the window, runtime and editor.
+      - Runtime: `App` lives in an `Entity`. tokio is entered for the app's lifetime, and the foreground event pump drives the frame steps.
+      - Model: a neutral `editor_rows` row model is extracted from `ui/editor.rs`'s layered walk (syntax, brackets, diagnostics, spell marks, occurrences, find matches, selections, blame, gutter markers). It keeps the overlap-only, O(selections · log n) rules, and the TUI paints from it with unchanged output.
+      - Element: a custom gpui editor element in a monospace font. It sizes the view through `View::fit`, shapes rows into `TextRun`s from `editor_rows`, and paints selections, cursors (primary and secondary styles) and squiggles.
+      - Input: gpui keystrokes convert to `KeyEvent` and go through the keymap. IME goes through `EntityInputHandler`, with UTF-16 conversions in `buffer::pos`. Editor mouse uses the `gui-c` targets.
+      - Settings: `font_family` and `font_size`.
+    - gui-f: tabs and groups. Tab bars (overflow scrolling, dirty marks, a shell title's state glyph, the group number) and the split tree as flex layout. Dividers drag through `gui-c`. Tab drag and drop includes edge drops that split. Add the splash view for an empty group.
+    - gui-g: the activity bar and side panel. Explorer (including the Git and File History sections), Search, Source Control, Tools and Code Review, each a virtual list sized through `gui-b`, with their buttons, inputs and context menus.
+    - gui-h: popups and overlays.
+      - Popups: hover, completion, code actions, the lightbulb, the context menu, the gutter's quick diff peek and the tab tooltip.
+      - Overlays: palette, cheat sheet, keyboard shortcuts view, the find widget, inline rename and dialogs.
+      - Placement: anchored from the editor element's cell → pixel mapping.
+    - gui-i: the other tab kinds. Diff tabs (side by side and inline, Stage / Revert buttons, review threads), hex tabs, Markdown preview tabs and the changed-on-disk banner.
+    - gui-j: terminals and the bottom panel. A grid element paints `jterm` `Run::screen()`. It covers colours, cursor, selection, search matches and links, resizes through `fit_terminal`, and sends keys through `jterm::keys::encode`. Shell and task tabs, the terminal area and the bottom panel (Problems, Locations).
+    - gui-k: polish, gaps and docs.
+      - Status bar, window title, cursor blink and pointer shapes.
+      - Theme colours checked against the TUI.
+      - macOS app menu basics: Quit, and Edit for IME.
+      - Write `docs/dev/gui.md` and `jed-gui/CLAUDE.md`, and add a line to the root CLAUDE.md.
+      - Hand checks on Wayland, X11 and macOS. Marks the task ✅.

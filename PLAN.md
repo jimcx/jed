@@ -3,7 +3,7 @@
 A terminal text editor with a VS Code-style layout and keybindings. Not modal, nothing like vim.
 
 ## Goals
-- Works the way VS Code does, inside a terminal
+- Works the way VS Code does, inside a terminal — and, through `jed-gui`, in a native window (the [Native GUI](#native-gui-gpui) section)
 - Mouse and keyboard both fully supported
 - Starts fast, stays light on memory
 - Smooth editing on files up to 1 MB
@@ -24,6 +24,7 @@ A terminal text editor with a VS Code-style layout and keybindings. Not modal, n
 | Concern | Choice | Notes |
 |---|---|---|
 | TUI rendering | `ratatui` | |
+| GUI rendering | `gpui` (git, pinned commit) | `jed-gui` only: Zed's GPU UI framework, Apache-2.0 (the [Native GUI](tasks/gui.md) task) |
 | Terminal I/O and input | `crossterm` | mouse, key events, kitty keyboard protocol, bracketed paste |
 | Text buffer | `ropey` `=2.0.0-beta.1` | rope, byte-indexed; still beta: pin exact version, only `buffer` touches its API |
 | Graphemes | `unicode-segmentation` | cursor movement and deletion by grapheme cluster |
@@ -558,6 +559,13 @@ Review a Gitea, GitHub or GitLab merge request (MR) on its checked-out branch (t
   - Click on a result while the replace input is non-empty opens a preview diff tab of that file (`diff_view::Text::Replaced` — the file with every shown match replaced — against its current text; no staging), as VS Code; otherwise it opens the file as now
   - Preserve case (`AB` toggle) deferred
 
+### Native GUI (gpui)
+- `jed-gui` draws jed natively with gpui on Linux (Wayland and X11) and macOS. The terminal `jed` stays, and both share `App`.
+- Native layout and mouse handling (flex, pixels, gpui handlers). The editor, terminals and hex keep a monospace cell grid sized from the font.
+- What it rests on is frontend-neutral and shared with the TUI: model `fit` methods for render-time state, `MouseTarget`s in place of the cell `HitMap`, a neutral theme `Style`, and the event loop's steps as methods.
+- Keys stay crossterm `KeyEvent`s through jed's own keymap. IME comes through gpui's input handler.
+- Built by the [Native GUI](tasks/gui.md) task (`gui-a` … `gui-k`).
+
 ## Keybindings (VS Code defaults)
 | Action | macOS | Linux |
 |---|---|---|
@@ -717,6 +725,7 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - **Keyboard resize of splits** (`keyboard_resize_splits`): resize the active group's split by keyboard — [tasks/keyboard_resize_splits.md](tasks/keyboard_resize_splits.md)
 - **Language features** (`lang`): go to symbol, signature help and breadcrumbs / sticky scroll — [tasks/lang.md](tasks/lang.md)
 - **Language server setup docs** (`language_server_docs`): docs for installing and configuring language servers — [tasks/language_server_docs.md](tasks/language_server_docs.md)
+- **Native GUI (gpui)** (`gui`): a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI — [tasks/gui.md](tasks/gui.md)
 - **Nested languages (injections)** (`injections`): a language's highlighter can run another language's over part of its text (cpp in Markdown fences), for built-in and plugin languages alike — [tasks/injections.md](tasks/injections.md)
 - **Open File by path** (`open_file_path`): open a file by typing a path with completion — [tasks/open_file_path.md](tasks/open_file_path.md)
 - **Performance pass** (`performance_pass`): startup time, memory, and 1 MB file performance; check slow-frame warnings — [tasks/performance_pass.md](tasks/performance_pass.md)
