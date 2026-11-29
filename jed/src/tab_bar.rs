@@ -1,0 +1,442 @@
+//! The tab bar as a neutral model: `tab_bar` lays a group's tabs out in a bar of cells and
+//! returns the paint operations (fills and clipped texts, each naming theme keys) and the hit
+//! data; `ui/tabs.rs` paints them into ratatui and jed-gui into gpui. See `ui/tabs.rs` for what
+//! the bar shows (dirty marks, deleted names, overflow arrows, the group number, the drop
+//! marker, the touch layout).
+
+use jtui::tabs::TabMetrics;
+use ratatui::layout::Rect;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::buffer::Buffers;
+use crate::group::{Group, Tab};
+use crate::layout::{TabArrows, TabHit};
+
+/// What the tab bar drew: each tab shown, and the scroll arrows when the tabs overflow.
+#[derive(Debug, Default, Clone)]
+pub struct TabBarHit {
+    pub tabs: Vec<TabHit>,
+    pub arrows: Option<TabArrows>,
+    /// The `+` target's x range (touch layout).
+    pub new_tab: Option<std::ops::Range<u16>>,
+}
+
+/// A style as theme keys: `base`, with `over` (a modifier key) patched on top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keys {
+    pub base: &'static str,
+    pub over: Option<&'static str>,
+}
+
+impl Keys {
+    const fn of(base: &'static str) -> Keys {
+        Keys { base, over: None }
+    }
+
+    const fn over(base: &'static str, over: &'static str) -> Keys {
+        Keys { base, over: Some(over) }
+    }
+
+    /// The neutral style these keys give in `theme`.
+    pub fn neutral(&self, theme: &crate::theme::Theme) -> jtui::style::Style {
+        let base = theme.neutral(self.base);
+        match self.over {
+            Some(over) => base.patch(theme.neutral(over)),
+            None => base,
+        }
+    }
+
+    /// The ratatui style these keys give in `theme`.
+    pub fn ratatui(&self, theme: &crate::theme::Theme) -> ratatui::style::Style {
+        let base = theme.get(self.base);
+        match self.over {
+            Some(over) => base.patch(theme.get(over)),
+            None => base,
+        }
+    }
+}
+
+/// One paint operation, in the order they are applied (later ones patch what earlier ones drew).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Op {
+    /// Sets the style of every cell of `rect`.
+    Fill { rect: Rect, style: Keys },
+    /// `text` from cell (`x`, `y`), at most `max` cells wide.
+    Text {
+        x: u16,
+        y: u16,
+        text: String,
+        max: u16,
+        style: Keys,
+    },
+}
+
+/// A group's tab bar: what to paint and what it drew for hit-testing.
+#[derive(Debug, Default, Clone)]
+pub struct TabBar {
+    pub ops: Vec<Op>,
+    pub hit: TabBarHit,
+}
+
+pub use crate::group::max_offset;
+
+/// `text` starting at column `x` (left of `lo` when the tab is cut there) on row `y`, only the
+/// characters wholly within `lo..hi`.
+fn put_clipped(ops: &mut Vec<Op>, x: i32, y: u16, text: &str, lo: u16, hi: u16, style: Keys) {
+    let mut at = x;
+    for (b, ch) in text.char_indices() {
+        let w = ch.width().unwrap_or(0) as i32;
+        if w > 0 && at >= i32::from(lo) {
+            if at < i32::from(hi) {
+                ops.push(Op::Text {
+                    x: at as u16,
+                    y,
+                    text: text[b..].to_string(),
+                    max: (i32::from(hi) - at) as u16,
+                    style,
+                });
+            }
+            return;
+        }
+        at += w;
+    }
+}
+
+/// A tab's width in a bar for `metrics`.
+pub fn tab_width(name: &str, metrics: &TabMetrics) -> u16 {
+    metrics.tab_width(name.width() as u16)
+}
+
+/// One tab's label: its text, and how it is marked.
+struct Label {
+    name: String,
+    dirty: bool,
+    deleted: bool,
+    /// A shell tab's state glyph (the name's last character) and the theme key for its colour.
+    mark: Option<&'static str>,
+}
+
+/// Label of every tab of `group`.
+fn labels(group: &Group, buffers: &Buffers) -> Vec<Label> {
+    group
+        .tabs
+        .iter()
+        .map(|t| match t {
+            // A diff tab: `name (Working Tree)`.
+            Tab::Diff(d) => Label {
+                name: d.title(),
+                dirty: false,
+                deleted: false,
+                mark: None,
+            },
+            // A hex tab: its file's name, never dirty.
+            Tab::Hex(h) => {
+                let mut name = h.name();
+                if h.deleted {
+                    name.push_str(" (deleted)");
+                }
+                Label {
+                    name,
+                    dirty: false,
+                    deleted: h.deleted,
+                    mark: None,
+                }
+            }
+            // A Markdown preview: `Preview name`, never dirty.
+            Tab::Markdown(m) => Label {
+                name: m.title(),
+                dirty: false,
+                deleted: false,
+                mark: None,
+            },
+            // A shell tab: the command that runs (or the shell) and its state glyph, never dirty.
+            Tab::Shell(s) => Label {
+                name: s.title.clone(),
+                dirty: false,
+                deleted: false,
+                mark: Some(if !s.idle {
+                    "tab.shellRunning"
+                } else if s.error {
+                    "tab.shellError"
+                } else {
+                    "tab.shellIdle"
+                }),
+            },
+            Tab::Text(t) => {
+                let buf = buffers.get(t.buffer);
+                let deleted = buf.is_some_and(|b| b.deleted);
+                let mut name = buf.map(|b| b.name()).unwrap_or_default();
+                if deleted {
+                    name.push_str(" (deleted)");
+                }
+                Label {
+                    name,
+                    dirty: buf.is_some_and(|b| b.is_dirty()),
+                    deleted,
+                    mark: None,
+                }
+            }
+        })
+        .collect()
+}
+
+/// Every tab's width in a bar for `metrics` (what `tab_bar` lays out and the touch swipe scrolls by).
+pub fn widths(group: &Group, buffers: &Buffers, metrics: &TabMetrics) -> Vec<u32> {
+    labels(group, buffers)
+        .iter()
+        .map(|l| u32::from(tab_width(&l.name, metrics)))
+        .collect()
+}
+
+/// The keys that focus the terminal area's first three groups (`Command::FocusTerminal`), shown in their bars.
+pub const TERMINAL_KEYS: [char; 3] = ['t', 'y', 'u'];
+
+/// Lays out `group`'s tab bar in `area` (already clipped to the screen).
+/// `active_group`: the focused group's active tab is bright; other groups' active tabs are dimmer.
+/// `drop`: the gap a dragged tab would land in, drawn as one marker cell.
+/// `number`: the group's 1-based place in reading order (a terminal area's group: the letter of its
+/// Cmd key, `TERMINAL_KEYS`), or `None` with a single group.
+/// `lifted`: the tab a finger has picked up (touch layout).
+#[allow(clippy::too_many_arguments)]
+pub fn tab_bar(
+    area: Rect,
+    group: &mut Group,
+    buffers: &Buffers,
+    active_group: bool,
+    drop: Option<usize>,
+    number: Option<String>,
+    metrics: &TabMetrics,
+    lifted: Option<usize>,
+) -> TabBar {
+    let mut ops = vec![Op::Fill {
+        rect: area,
+        style: Keys::of("tabBar"),
+    }];
+    if area.width == 0 || area.height == 0 {
+        return TabBar {
+            ops,
+            hit: TabBarHit::default(),
+        };
+    }
+    let done = |ops: Vec<Op>, hit: TabBarHit| TabBar { ops, hit };
+
+    // The number takes the bar's last cells; the tabs, arrows and drop marker stay in `bar`,
+    // left of it. Clicking those cells is a click on the bar (`Hit::TabBar`), which focuses it.
+    let label = number;
+    let label_w = label.as_ref().map_or(0, |l| l.width() as u16).min(area.width);
+    let bar = Rect {
+        width: area.width - label_w,
+        ..area
+    };
+    let text_y = area.y + metrics.text_row(area.height);
+    if let Some(label) = &label {
+        ops.push(Op::Text {
+            x: area.x + bar.width,
+            y: text_y,
+            text: label.clone(),
+            max: label_w,
+            style: Keys::of("tab.groupNumber"),
+        });
+    }
+    if bar.width == 0 {
+        return done(ops, TabBarHit::default());
+    }
+    // The touch layout's `+` takes the bar's right end; the tabs and arrows share what's left.
+    let mut bar = bar;
+    let mut new_tab = None;
+    if metrics.new_tab > 0 && bar.width > metrics.new_tab {
+        bar.width -= metrics.new_tab;
+        let x = bar.x + bar.width;
+        let style = Keys::of("tab.scrollArrow");
+        ops.push(Op::Fill {
+            rect: Rect::new(x, bar.y, metrics.new_tab, bar.height),
+            style,
+        });
+        ops.push(Op::Text {
+            x: x + metrics.new_tab / 2,
+            y: text_y,
+            text: "+".into(),
+            max: u16::MAX,
+            style,
+        });
+        new_tab = Some(x..x + metrics.new_tab);
+    }
+
+    // Label and width for every tab: " name ● " / " name × ".
+    let labels = labels(group, buffers);
+    if labels.is_empty() {
+        return done(
+            ops,
+            TabBarHit {
+                new_tab,
+                ..TabBarHit::default()
+            },
+        );
+    }
+    let width = |name: &str| tab_width(name, metrics);
+    let widths: Vec<u32> = labels.iter().map(|l| width(&l.name) as u32).collect();
+
+    // Tabs wider than the bar: `‹` / `›` at its ends scroll it, the tabs between them.
+    let overflow = crate::group::tabs_overflow(&widths, bar.width, *metrics);
+    let (left, right) = if overflow {
+        (bar.x + metrics.arrow, bar.x + bar.width - metrics.arrow)
+    } else {
+        (bar.x, bar.x + bar.width)
+    };
+    let max_scroll = group.fit_tabs(&widths, bar.width, *metrics);
+
+    let mut arrows = None;
+    if overflow {
+        let arrow = |enabled: bool| {
+            Keys::of(if enabled {
+                "tab.scrollArrow"
+            } else {
+                "tab.scrollArrow.disabled"
+            })
+        };
+        let (back_style, forward_style) = (
+            arrow(group.scroll > 0 || group.shift > 0),
+            arrow(group.scroll < max_scroll),
+        );
+        let (back, forward) = (bar.x..left, right..bar.x + bar.width);
+        if metrics.arrow > 1 {
+            ops.push(Op::Fill {
+                rect: Rect::new(back.start, bar.y, metrics.arrow, bar.height),
+                style: back_style,
+            });
+            ops.push(Op::Fill {
+                rect: Rect::new(forward.start, bar.y, metrics.arrow, bar.height),
+                style: forward_style,
+            });
+        }
+        ops.push(Op::Text {
+            x: back.start + metrics.arrow_reach(),
+            y: text_y,
+            text: "‹".into(),
+            max: u16::MAX,
+            style: back_style,
+        });
+        ops.push(Op::Text {
+            x: forward.start + metrics.arrow_reach(),
+            y: text_y,
+            text: "›".into(),
+            max: u16::MAX,
+            style: forward_style,
+        });
+        arrows = Some(TabArrows { back, forward });
+    }
+
+    let mut hits = Vec::new();
+    // Where the next tab starts: left of `left` for a first tab cut by a swipe.
+    let mut vx = i32::from(left) - i32::from(group.shift);
+    for (i, label) in labels.iter().enumerate().skip(group.scroll) {
+        if vx >= i32::from(right) {
+            break;
+        }
+        let Label {
+            name,
+            dirty,
+            deleted,
+            mark,
+        } = label;
+        // Cut at the right edge as before (its `×` moves in); at the left only drawn from `left`.
+        let w = i32::from(width(name)).min(i32::from(right) - vx);
+        let (x0, x1) = (vx.max(i32::from(left)) as u16, (vx + w) as u16);
+        let key = match (i == group.active, active_group) {
+            _ if lifted == Some(i) => "tab.lifted",
+            (true, true) => "tab.active",
+            (true, false) => "tab.unfocusedActive",
+            _ => "tab.inactive",
+        };
+        let style = Keys::of(key);
+        ops.push(Op::Fill {
+            rect: Rect {
+                x: x0,
+                y: area.y,
+                width: x1 - x0,
+                height: area.height,
+            },
+            style,
+        });
+        let name_style = if *deleted {
+            Keys::over(key, "tab.deleted")
+        } else {
+            style
+        };
+        let pad = i32::from(metrics.pad);
+        put_clipped(&mut ops, vx + pad, text_y, name, x0, x1, name_style);
+        if let Some(over) = mark
+            && let Some(glyph) = name.chars().last()
+        {
+            // The state glyph is the label's last cell, in its own colour (the tab's otherwise).
+            let glyph_x = vx + pad - 1 + name.width() as i32;
+            if glyph_x >= i32::from(x0) && glyph_x < i32::from(x1) {
+                ops.push(Op::Text {
+                    x: glyph_x as u16,
+                    y: text_y,
+                    text: glyph.to_string(),
+                    max: 1,
+                    style: Keys::over(key, over),
+                });
+            }
+        }
+        let close_x = vx + (w - pad - 1).max(0);
+        if close_x > vx + pad && close_x >= i32::from(x0) && close_x < i32::from(right) {
+            ops.push(Op::Text {
+                x: close_x as u16,
+                y: text_y,
+                text: if *dirty { "●" } else { "×" }.into(),
+                max: 1,
+                style,
+            });
+        }
+        // A `×` cut off at the left has no target; the press there is on the tab.
+        let (close_x0, close_x1) = if close_x >= i32::from(x0) {
+            let reach = i32::from(metrics.close_reach());
+            (
+                (close_x - reach).max(i32::from(x0)) as u16,
+                (close_x + reach + 1).min(i32::from(x1)).max(close_x + 1) as u16,
+            )
+        } else {
+            (x0, x0)
+        };
+        hits.push(TabHit {
+            index: i,
+            x0,
+            x1,
+            close_x0,
+            close_x1,
+        });
+        vx += w;
+    }
+    if let Some(index) = drop {
+        // The gap before tab `index`, or after the last tab drawn at the bar's end; kept inside
+        // the drawn area (between the arrows, while they are there). On a scrolled bar a gap
+        // can name a tab that isn't drawn: it is the one just after the last drawn tab.
+        let x = match hits.iter().find(|t| t.index == index).map(|t| t.x0) {
+            Some(x) => x,
+            None => match hits.last() {
+                Some(t) if index > t.index => t.x1,
+                _ => left,
+            },
+        };
+        let x = x.clamp(left, right.saturating_sub(1));
+        ops.push(Op::Fill {
+            rect: Rect {
+                x,
+                y: area.y,
+                width: 1,
+                height: area.height,
+            },
+            style: Keys::of("tab.dropMarker"),
+        });
+    }
+    done(
+        ops,
+        TabBarHit {
+            tabs: hits,
+            arrows,
+            new_tab,
+        },
+    )
+}

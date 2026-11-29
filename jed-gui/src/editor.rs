@@ -10,7 +10,7 @@ use gpui::{
     StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
-use jed::gui::{CursorStyle, EditorGrid, EditorRows, Run};
+use jed::gui::{CursorStyle, EditorGrid, EditorRows, Rect, Run, TabOp, WorkspaceFrame, splash_items};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -55,16 +55,31 @@ impl Metrics {
 /// pixels (clicks, drags, the input method's popup).
 #[derive(Clone)]
 pub struct Frame {
+    /// The focused group's editor area.
     pub bounds: Bounds<Pixels>,
     pub metrics: Metrics,
+    /// The focused group's editor grid.
     pub grid: EditorGrid,
     /// The primary cursor's cell in the text area.
     pub cursor: Option<(usize, usize)>,
+    /// The workspace's top left (the whole element) and what it laid out: every group's bar and
+    /// editor in cells from there.
+    pub origin: Point<Pixels>,
+    pub layout: WorkspaceFrame,
 }
 
 impl Frame {
-    /// The cell (gutter included, from the area's top left) under `p`; negative above or left of
-    /// the area.
+    /// The cell under `p` counted from the workspace's top left; negative above or left of it.
+    pub fn window_cell_at(&self, p: Point<Pixels>) -> (i32, i32) {
+        let d = p - self.origin;
+        (
+            (d.x / self.metrics.advance).floor() as i32,
+            (d.y / self.metrics.line_height).floor() as i32,
+        )
+    }
+
+    /// The cell (gutter included, from the focused editor's top left) under `p`; negative above
+    /// or left of the area.
     pub fn cell_at(&self, p: Point<Pixels>) -> (i32, i32) {
         let d = p - self.bounds.origin;
         (
@@ -84,7 +99,16 @@ impl Frame {
     }
 }
 
-/// The editor's element: fills its parent, paints the `Root`'s active text tab.
+/// The pixel bounds of cells `r` counted from `origin`.
+fn cell_bounds(origin: Point<Pixels>, m: &Metrics, r: Rect) -> Bounds<Pixels> {
+    Bounds::new(
+        origin + point(m.advance * f32::from(r.x), m.line_height * f32::from(r.y)),
+        size(m.advance * f32::from(r.width), m.line_height * f32::from(r.height)),
+    )
+}
+
+/// The workspace's element: fills its parent, paints every group (tab bar, editor or splash),
+/// the dividers and a tab drop's shade.
 pub struct EditorElement {
     root: Entity<Root>,
 }
@@ -96,30 +120,29 @@ impl EditorElement {
 
     /// Reports the pointer over the editor to the root, in cells: presses and the wheel inside
     /// the bounds, moves and the release anywhere (a drag leaves the window's edge).
-    fn listen(&self, frame: &Frame, window: &mut Window) {
-        let (root, f) = (self.root.clone(), frame.clone());
+    fn listen(&self, frame: &Frame, whole: Bounds<Pixels>, window: &mut Window) {
+        let root = self.root.clone();
         window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left && f.bounds.contains(&ev.position) {
+            if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left && whole.contains(&ev.position) {
                 root.update(cx, |r, cx| {
                     r.pointer(Pointer::Down, ev.position, ev.modifiers, window, cx)
                 });
             }
         });
-        let (root, f) = (self.root.clone(), frame.clone());
+        let root = self.root.clone();
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
             let dragging = ev.pressed_button == Some(MouseButton::Left);
-            if dragging || f.bounds.contains(&ev.position) {
+            if dragging || whole.contains(&ev.position) {
                 let kind = if dragging { Pointer::Drag } else { Pointer::Moved };
                 root.update(cx, |r, cx| r.pointer(kind, ev.position, ev.modifiers, window, cx));
             }
         });
-        let (root, f) = (self.root.clone(), frame.clone());
+        let root = self.root.clone();
         window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
-                let _ = &f;
                 root.update(cx, |r, cx| {
                     r.pointer(Pointer::Up, ev.position, ev.modifiers, window, cx)
                 });
@@ -127,7 +150,7 @@ impl EditorElement {
         });
         let (root, f) = (self.root.clone(), frame.clone());
         window.on_mouse_event(move |ev: &ScrollEvent, phase, _window, cx| {
-            if phase == DispatchPhase::Bubble && f.bounds.contains(&ev.position) {
+            if phase == DispatchPhase::Bubble && whole.contains(&ev.position) {
                 // Positive is content moving down (scrolling up).
                 let lines = match ev.delta {
                     ScrollDelta::Lines(l) => l.y,
@@ -139,10 +162,25 @@ impl EditorElement {
     }
 }
 
+/// One group as `prepaint` resolved it for `paint`.
+struct LaidGroup {
+    /// The editor area and its rows when the active tab is text.
+    editor: Bounds<Pixels>,
+    rows: Option<EditorRows>,
+    /// The tab bar's operations with their styles resolved.
+    bar: Vec<(TabOp, Style)>,
+    /// The splash's pieces with their styles (a group with no tabs).
+    splash: Vec<(u16, u16, String, Style)>,
+    shade: Option<Bounds<Pixels>>,
+}
+
 /// What `prepaint` hands to `paint`.
 pub struct Laid {
     frame: Frame,
-    rows: Option<EditorRows>,
+    groups: Vec<LaidGroup>,
+    dividers: Vec<Bounds<Pixels>>,
+    divider_color: Hsla,
+    shade_color: Hsla,
     cursor_color: Hsla,
     /// The theme's `editor` style: the background of a view that isn't text.
     editor: Style,
@@ -189,35 +227,107 @@ impl Element for EditorElement {
             .update(cx, |root, _| (root.editor_font(&system), root.app.settings.font_size));
         let metrics = Metrics::measure(window, font, font_size);
         let (cols, height) = metrics.cells(bounds);
-        let (rows, cursor_color, cursor_style, editor) = self.root.update(cx, |root, _| {
-            let rows = root.app.editor_layout(cols, height);
+        let origin = bounds.origin;
+        self.root.update(cx, |root, _| {
+            let mut layout = root.app.workspace_frame(
+                cols.min(usize::from(u16::MAX)) as u16,
+                height.min(usize::from(u16::MAX)) as u16,
+            );
             let theme = &root.app.theme;
             let editor = theme.neutral("editor");
-            let color = theme
+            let cursor_color = theme
                 .neutral("editorCursor.foreground")
                 .fg
                 .or(editor.fg)
                 .map_or_else(Hsla::default, hsla);
-            (rows, color, root.app.settings.cursor_style, editor)
-        });
-        let grid = EditorGrid {
-            gutter_cols: rows.as_ref().map_or(0, |r| r.gutter_cols),
-            text_cols: rows.as_ref().map_or(cols, |r| r.text_cols),
-            rows: height,
-        };
-        let frame = Frame {
-            bounds,
-            metrics,
-            grid,
-            cursor: rows.as_ref().and_then(|r| r.cursor),
-        };
-        Laid {
-            frame,
-            rows,
-            cursor_color,
-            editor,
-            cursor_style,
-        }
+            let divider = theme.neutral("editorGroup.border");
+            let divider_color = divider.fg.or(divider.bg).map_or_else(Hsla::default, hsla);
+            let shade = theme.neutral("editor.dropBackground");
+            let shade_color = shade
+                .bg
+                .or(shade.fg)
+                .map_or_else(Hsla::default, |c| hsla(c).opacity(0.4));
+            let cursor_style = root.app.settings.cursor_style;
+            let mut groups = Vec::new();
+            let mut focused = None;
+            for g in &mut layout.groups {
+                let rows = if g.text {
+                    root.app
+                        .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
+                } else {
+                    None
+                };
+                if let Some(r) = &rows {
+                    g.grid = EditorGrid {
+                        gutter_cols: r.gutter_cols,
+                        text_cols: r.text_cols,
+                        rows: usize::from(g.editor.height),
+                    };
+                }
+                let theme = &root.app.theme;
+                let bar = g
+                    .tab_bar
+                    .ops
+                    .iter()
+                    .map(|op| {
+                        let keys = match op {
+                            TabOp::Fill { style, .. } | TabOp::Text { style, .. } => style,
+                        };
+                        (op.clone(), keys.neutral(theme))
+                    })
+                    .collect();
+                let splash = if g.empty {
+                    splash_items(g.editor.width, g.editor.height)
+                        .into_iter()
+                        .map(|i| (i.x, i.y, i.text, editor.patch(theme.neutral(i.key))))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if g.active {
+                    focused = Some((g.editor, g.grid, rows.as_ref().and_then(|r| r.cursor)));
+                }
+                groups.push(LaidGroup {
+                    editor: cell_bounds(origin, &metrics, g.editor),
+                    rows,
+                    bar,
+                    splash,
+                    shade: g.shade.map(|r| cell_bounds(origin, &metrics, r)),
+                });
+            }
+            let dividers = layout
+                .dividers
+                .iter()
+                .map(|d| cell_bounds(origin, &metrics, d.rect))
+                .collect();
+            let (area, grid, cursor) = focused.unwrap_or((
+                Rect::new(0, 0, cols as u16, height as u16),
+                EditorGrid {
+                    gutter_cols: 0,
+                    text_cols: cols,
+                    rows: height,
+                },
+                None,
+            ));
+            let frame = Frame {
+                bounds: cell_bounds(origin, &metrics, area),
+                metrics: metrics.clone(),
+                grid,
+                cursor,
+                origin,
+                layout,
+            };
+            Laid {
+                frame,
+                groups,
+                dividers,
+                divider_color,
+                shade_color,
+                cursor_color,
+                editor,
+                cursor_style,
+            }
+        })
     }
 
     fn paint(
@@ -231,18 +341,66 @@ impl Element for EditorElement {
         cx: &mut App,
     ) {
         let focus = self.root.read(cx).focus.clone();
-        window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, self.root.clone()), cx);
+        window.handle_input(
+            &focus,
+            gpui::ElementInputHandler::new(laid.frame.bounds, self.root.clone()),
+            cx,
+        );
         let frame = laid.frame.clone();
         self.root.update(cx, |root, _| root.frame = Some(frame.clone()));
-        self.listen(&frame, window);
+        self.listen(&frame, bounds, window);
 
-        match &laid.rows {
-            Some(rows) => paint_rows(rows, laid, window, cx),
-            // Not a text tab: the other tab kinds are later subtasks.
-            None => window.paint_quad(fill(bounds, laid.editor.bg.map_or_else(Hsla::default, hsla))),
+        let m = &laid.frame.metrics;
+        let editor_bg = laid.editor.bg.map_or_else(Hsla::default, hsla);
+        for g in &laid.groups {
+            match &g.rows {
+                Some(rows) => paint_rows(rows, g.editor, m, laid, window, cx),
+                // No text: the splash for an empty group; the other tab kinds are later subtasks.
+                None => {
+                    window.paint_quad(fill(g.editor, editor_bg));
+                    for (x, y, text, style) in &g.splash {
+                        let at = (g.editor.origin.x, g.editor.origin.y + m.line_height * f32::from(*y));
+                        paint_text(text, usize::from(*x), style, &laid.editor, at, m, window, cx);
+                    }
+                }
+            }
+            for (op, style) in &g.bar {
+                match op {
+                    TabOp::Fill { rect, .. } => {
+                        if let Some(bg) = style.bg {
+                            window.paint_quad(fill(cell_bounds(laid.frame.origin, m, *rect), hsla(bg)));
+                        }
+                    }
+                    TabOp::Text { x, y, text, max, .. } => {
+                        let text = clip_cells(text, usize::from(*max));
+                        let at = (laid.frame.origin.x, laid.frame.origin.y + m.line_height * f32::from(*y));
+                        paint_text(&text, usize::from(*x), style, &Style::new(), at, m, window, cx);
+                    }
+                }
+            }
+        }
+        for d in &laid.dividers {
+            window.paint_quad(fill(*d, laid.divider_color));
+        }
+        for g in &laid.groups {
+            if let Some(shade) = g.shade {
+                window.paint_quad(fill(shade, laid.shade_color));
+            }
         }
         self.root.update(cx, |root, _| root.app.after_frame());
     }
+}
+
+/// `text` cut to at most `max` cells.
+fn clip_cells(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for g in text.graphemes(true) {
+        if out.width() + g.width() > max {
+            break;
+        }
+        out.push_str(g);
+    }
+    out
 }
 
 /// A theme colour as gpui's.
@@ -366,13 +524,11 @@ fn char_at(run: &Run, col: usize) -> Option<&str> {
 }
 
 /// Paints the whole layout: backgrounds, gutter, rulers, runs, then the primary cursor.
-fn paint_rows(rows: &EditorRows, laid: &Laid, window: &mut Window, cx: &mut App) {
-    let f = &laid.frame;
-    let m = &f.metrics;
-    let origin = f.bounds.origin;
-    let width = f.bounds.size.width;
+fn paint_rows(rows: &EditorRows, area: Bounds<Pixels>, m: &Metrics, laid: &Laid, window: &mut Window, cx: &mut App) {
+    let origin = area.origin;
+    let width = area.size.width;
     let text_x = origin.x + m.advance * rows.gutter_cols as f32;
-    window.paint_quad(fill(f.bounds, rows.base.bg.map_or_else(Hsla::default, hsla)));
+    window.paint_quad(fill(area, rows.base.bg.map_or_else(Hsla::default, hsla)));
     let ruler_color = rows.ruler_style.fg.or(rows.ruler_style.bg).map(hsla);
     for (i, row) in rows.rows.iter().enumerate() {
         let y = origin.y + m.line_height * i as f32;
@@ -421,7 +577,7 @@ fn paint_rows(rows: &EditorRows, laid: &Laid, window: &mut Window, cx: &mut App)
         }
     }
     if let Some((col, row)) = rows.cursor {
-        let at = f.text_cell_origin(col, row);
+        let at = point(text_x + m.advance * col as f32, origin.y + m.line_height * row as f32);
         match laid.cursor_style {
             CursorStyle::Line => {
                 window.paint_quad(fill(

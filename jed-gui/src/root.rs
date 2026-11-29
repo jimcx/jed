@@ -156,7 +156,7 @@ impl Root {
         if what == Pointer::Down {
             window.focus(&self.focus, cx);
         }
-        let (x, y) = frame.cell_at(position);
+        let (x, y) = frame.window_cell_at(position);
         let kind = match what {
             Pointer::Down => MouseEventKind::Down(MouseButton::Left),
             Pointer::Drag => MouseEventKind::Drag(MouseButton::Left),
@@ -165,7 +165,7 @@ impl Root {
         };
         let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
         action.modifiers = keys::modifiers(&modifiers);
-        self.app.editor_mouse(frame.grid, x, y, action);
+        self.app.workspace_mouse(&frame.layout, x, y, action);
         self.turn(cx);
     }
 
@@ -177,7 +177,7 @@ impl Root {
         self.wheel_residue += notches;
         let whole = self.wheel_residue.trunc();
         self.wheel_residue -= whole;
-        let (x, y) = frame.cell_at(position);
+        let (x, y) = frame.window_cell_at(position);
         let kind = if whole > 0. {
             MouseEventKind::ScrollUp
         } else {
@@ -186,7 +186,7 @@ impl Root {
         for _ in 0..(whole.abs() as usize).min(30) {
             let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
             action.modifiers = keys::modifiers(&modifiers);
-            self.app.editor_mouse(frame.grid, x, y, action);
+            self.app.workspace_mouse(&frame.layout, x, y, action);
         }
         if whole != 0. {
             self.turn(cx);

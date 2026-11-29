@@ -10,18 +10,22 @@ use std::task::{Context, Poll, Waker};
 
 use tokio::sync::mpsc;
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 
 use super::mouse::Drag;
 use super::mouse_hit::text_point_at;
+use super::tab_drag::{DropArea, drop_in_areas};
 use super::{App, AppEvent, Focus, Level, Timer};
 use crate::buffer::file::Eol;
 use crate::buffer::pos::{self, ByteIdx};
 use crate::buffer::undo::EditKind;
 use crate::edit::WordWrap;
 use crate::editor_rows::{EditorRows, Overlay, editor_rows};
+use crate::layout::{GroupId, bar_and_rest};
 use crate::mouse_target::{DragPoint, EditorHit, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
 use crate::selection::{Selection, Selections};
+use crate::tab_bar::{TabBar, tab_bar};
+use jtui::split::Divider;
 
 /// What woke the event loop: a background result or a timer that came due. Hand it to
 /// `App::handle_wake`.
@@ -160,12 +164,16 @@ impl App {
     /// what the TUI's `ui::editor` draws, from the same `editor_rows` model. Fits the view to the
     /// size (revealing the cursor as asked). `None` when the active tab is not a text editor.
     pub fn editor_layout(&mut self, cols: usize, rows: usize) -> Option<EditorRows> {
-        // Only the focused group shows the cursor.
-        let focused = self.editor_takes_input();
+        self.group_layout(self.groups.active, cols, rows)
+    }
+
+    /// `editor_layout` for group `group`'s active text tab: only the focused group shows the cursor.
+    pub fn group_layout(&mut self, group: GroupId, cols: usize, rows: usize) -> Option<EditorRows> {
+        let focused = self.editor_takes_input() && group == self.groups.active;
         let wrapping = self.word_wrap() == WordWrap::On;
         let whitespace = self.render_whitespace();
         let blame = self.blame.on;
-        let tab = self.groups.active_group_mut().active_tab_mut()?;
+        let tab = self.groups.get_mut(group)?.active_tab_mut()?;
         let buf = self.buffers.get_mut(tab.buffer)?;
         let overlay = Overlay::for_tab(focused, &self.find, true, tab.buffer, buf, whitespace, blame, wrapping);
         Some(editor_rows(
@@ -197,7 +205,7 @@ impl App {
     /// The place in the active text tab's text under the cell (`x`, `y`) of `grid`; `clamp` pulls
     /// a cell outside the text area to its edge (a drag), else a cell above or below it gives
     /// `None` and one left of the text means its first column.
-    fn grid_point(&mut self, grid: EditorGrid, x: i32, y: i32, clamp: bool) -> Option<TextPoint> {
+    fn grid_point(&mut self, group: GroupId, grid: EditorGrid, x: i32, y: i32, clamp: bool) -> Option<TextPoint> {
         let text = Rect {
             x: grid.gutter_cols.min(u16::MAX as usize) as u16,
             y: 0,
@@ -208,7 +216,7 @@ impl App {
             x.clamp(0, i32::from(u16::MAX)) as u16,
             y.clamp(0, i32::from(u16::MAX)) as u16,
         );
-        let tab = self.groups.active_group_mut().active_tab_mut()?;
+        let tab = self.groups.get_mut(group)?.active_tab_mut()?;
         let buf = self.buffers.get(tab.buffer)?;
         let tab_width = self.settings.for_buffer(buf).tab_width;
         text_point_at(&buf.rope, &mut tab.view, text, x, y, clamp, tab_width)
@@ -218,16 +226,19 @@ impl App {
     /// included, from the area's top left): the active text tab's text, for `mouse_on`. Nothing
     /// when the active tab is not a text editor or a prompt has the screen.
     pub fn editor_target(&mut self, grid: EditorGrid, x: i32, y: i32) -> MouseTarget {
+        self.group_editor_target(self.groups.active, grid, x, y)
+    }
+
+    fn group_editor_target(&mut self, group: GroupId, grid: EditorGrid, x: i32, y: i32) -> MouseTarget {
         if self.prompt.is_some() {
             return MouseTarget::Nothing;
         }
-        let group = self.groups.active;
-        if self.groups.active_group().active_tab().is_none() {
+        if self.groups.get(group).is_none_or(|g| g.active_tab().is_none()) {
             return MouseTarget::Nothing;
         }
         MouseTarget::Editor(EditorHit {
             group,
-            view: ViewPoint::Text(self.grid_point(grid, x, y, false)),
+            view: ViewPoint::Text(self.grid_point(group, grid, x, y, false)),
             special: Special::None,
         })
     }
@@ -237,7 +248,7 @@ impl App {
     pub fn editor_drag_point(&mut self, grid: EditorGrid, x: i32, y: i32) -> DragPoint {
         match self.drag {
             Some(Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column) => {
-                DragPoint::Text(self.grid_point(grid, x, y, true))
+                DragPoint::Text(self.grid_point(self.groups.active, grid, x, y, true))
             }
             _ => DragPoint::None,
         }
@@ -280,7 +291,7 @@ impl App {
     /// The byte under cell (`x`, `y`) of `grid`, clamped into the text area (an input method's
     /// "character at this point").
     pub fn editor_byte_at(&mut self, grid: EditorGrid, x: i32, y: i32) -> Option<ByteIdx> {
-        self.grid_point(grid, x, y, true).map(|p| p.at)
+        self.grid_point(self.groups.active, grid, x, y, true).map(|p| p.at)
     }
 
     /// The cell (column in the text area, row) of `at` in the active text tab when it is on
@@ -410,6 +421,206 @@ impl App {
             self.handle_event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
         }
     }
+}
+
+/// One group as the GUI draws it, in cells of the window: its tab bar and editor area.
+#[derive(Debug, Clone)]
+pub struct GroupFrame {
+    pub id: GroupId,
+    pub bar: Rect,
+    pub editor: Rect,
+    /// The tab bar's paint operations and hit data.
+    pub tab_bar: TabBar,
+    /// The focused group.
+    pub active: bool,
+    /// No tabs: the editor area shows the splash.
+    pub empty: bool,
+    /// The active tab is a text editor (`group_layout` gives rows).
+    pub text: bool,
+    /// The zone a dragged tab would drop on in this editor.
+    pub shade: Option<Rect>,
+    /// The editor's grid, as the frontend laid it out (it fills in the gutter and text columns
+    /// after `group_layout`; until then the whole area is text).
+    pub grid: EditorGrid,
+}
+
+/// Every group and divider of the editor area in cells (`App::workspace_frame`).
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceFrame {
+    pub groups: Vec<GroupFrame>,
+    pub dividers: Vec<Divider>,
+}
+
+impl WorkspaceFrame {
+    /// The group frame of `id`.
+    pub fn group(&self, id: GroupId) -> Option<&GroupFrame> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+}
+
+impl App {
+    /// Lays the editor area of `cols` x `rows` cells out: the split tree's groups, each as its
+    /// tab bar (laid out and fitted, revealing the active tab) and editor area, and the dividers.
+    /// The terminal frontend's `ui::render` does the same with its regions.
+    pub fn workspace_frame(&mut self, cols: u16, rows: u16) -> WorkspaceFrame {
+        let (cells, dividers) = self.groups.tree.layout(Rect::new(0, 0, cols, rows));
+        let metrics = self.tab_metrics();
+        let ids = (self.groups.len() >= 2).then(|| self.groups.ids());
+        let mut groups = Vec::new();
+        for (id, rect) in cells {
+            let (bar, editor) = bar_and_rest(rect, metrics, self.settings.tabs_at_bottom);
+            let active = id == self.groups.active;
+            let (drop, lifted) = (self.tab_drop_in(id), self.tab_lifted_in(id));
+            let number = ids
+                .as_ref()
+                .and_then(|ids| ids.iter().position(|&g| g == id))
+                .map(|i| (i + 1).to_string());
+            let shade = self.tab_drop_shade(id, editor);
+            let Some(group) = self.groups.get_mut(id) else {
+                continue;
+            };
+            let tab_bar = tab_bar(bar, group, &self.buffers, active, drop, number, &metrics, lifted);
+            groups.push(GroupFrame {
+                id,
+                bar,
+                editor,
+                tab_bar,
+                active,
+                empty: group.tabs.is_empty(),
+                text: group.active_tab().is_some(),
+                shade,
+                grid: EditorGrid {
+                    gutter_cols: 0,
+                    text_cols: usize::from(editor.width),
+                    rows: usize::from(editor.height),
+                },
+            });
+        }
+        WorkspaceFrame { groups, dividers }
+    }
+
+    /// What the pointer is over at window cell (`x`, `y`) of `frame`: a divider, a group's tab,
+    /// its `×`, scroll arrow, `+` or bar, or its editor's text.
+    pub fn workspace_target(&mut self, frame: &WorkspaceFrame, x: i32, y: i32) -> MouseTarget {
+        if self.prompt.is_some() {
+            return MouseTarget::Nothing;
+        }
+        let (px, py) = cell_u16(x, y);
+        let at = Position { x: px, y: py };
+        if let Some(d) = frame.dividers.iter().find(|d| d.rect.contains(at)) {
+            return MouseTarget::Divider(d.clone());
+        }
+        for g in &frame.groups {
+            if g.bar.contains(at) {
+                let hit = &g.tab_bar.hit;
+                if let Some(t) = hit.tabs.iter().find(|t| (t.close_x0..t.close_x1).contains(&px)) {
+                    return MouseTarget::TabClose(g.id, t.index);
+                }
+                if let Some(t) = hit.tabs.iter().find(|t| (t.x0..t.x1).contains(&px)) {
+                    return MouseTarget::Tab(g.id, t.index);
+                }
+                if let Some(a) = &hit.arrows {
+                    if a.back.contains(&px) {
+                        return MouseTarget::TabArrow(g.id, false);
+                    }
+                    if a.forward.contains(&px) {
+                        return MouseTarget::TabArrow(g.id, true);
+                    }
+                }
+                if hit.new_tab.as_ref().is_some_and(|r| r.contains(&px)) {
+                    return MouseTarget::NewTab(g.id);
+                }
+                return MouseTarget::TabBar(g.id);
+            }
+            if g.editor.contains(at) {
+                let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
+                return self.group_editor_target(g.id, g.grid, ex, ey);
+            }
+        }
+        MouseTarget::Nothing
+    }
+
+    /// What the drag in progress needs from the pointer at window cell (`x`, `y`).
+    pub fn workspace_drag_point(&mut self, frame: &WorkspaceFrame, x: i32, y: i32) -> DragPoint {
+        let (px, py) = cell_u16(x, y);
+        match self.drag.clone() {
+            Some(Drag::Divider(d)) => DragPoint::Divider(d.ratio_at(px, py)),
+            Some(Drag::Tab(d)) => {
+                let shell = self
+                    .groups
+                    .get(d.from)
+                    .is_some_and(|g| matches!(g.tabs.get(d.index), Some(crate::group::Tab::Shell(_))));
+                let areas = frame.groups.iter().map(|g| DropArea {
+                    id: g.id,
+                    bar: g.bar,
+                    tabs: &g.tab_bar.hit.tabs,
+                    editor: g.editor,
+                });
+                DragPoint::Tab(drop_in_areas(areas, d.from, shell, px, py))
+            }
+            Some(Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column) => {
+                let Some(g) = frame.group(self.groups.active) else {
+                    return DragPoint::None;
+                };
+                let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
+                DragPoint::Text(self.grid_point(g.id, g.grid, ex, ey, true))
+            }
+            _ => DragPoint::None,
+        }
+    }
+
+    /// A pointer event at window cell (`x`, `y`) of `frame` (it may lie outside while dragging):
+    /// a drag in progress takes its moves and release (`drag_move` / `drag_end`), everything
+    /// else goes to `mouse_on` over what is under the pointer. A press on a group's editor that
+    /// shows no text (the splash, another kind of tab) focuses the group.
+    pub fn workspace_mouse(&mut self, frame: &WorkspaceFrame, x: i32, y: i32, action: MouseAction) {
+        use crossterm::event::MouseEventKind;
+        if action.kind != MouseEventKind::Moved {
+            self.needs_redraw = true;
+        }
+        self.note_input();
+        self.input_turn(|app| app.workspace_mouse_in(frame, x, y, action));
+    }
+
+    fn workspace_mouse_in(&mut self, frame: &WorkspaceFrame, x: i32, y: i32, action: MouseAction) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let dragging = self.drag.is_some();
+        let target = self.workspace_target(frame, x, y);
+        match action.kind {
+            MouseEventKind::Drag(MouseButton::Left) if dragging => {
+                let point = self.workspace_drag_point(frame, x, y);
+                self.drag_move(&target, point, action);
+            }
+            MouseEventKind::Up(MouseButton::Left) if dragging => {
+                let point = self.workspace_drag_point(frame, x, y);
+                self.drag_end(&target, point, action);
+            }
+            _ => {
+                if matches!(target, MouseTarget::Nothing)
+                    && action.kind == MouseEventKind::Down(MouseButton::Left)
+                    && self.prompt.is_none()
+                {
+                    let (px, py) = cell_u16(x, y);
+                    if let Some(g) = frame
+                        .groups
+                        .iter()
+                        .find(|g| g.editor.contains(Position { x: px, y: py }))
+                    {
+                        self.focus_group(g.id);
+                    }
+                }
+                self.mouse_on(target, action);
+            }
+        }
+    }
+}
+
+/// Cell coordinates as `u16`s (negative to 0).
+fn cell_u16(x: i32, y: i32) -> (u16, u16) {
+    (
+        x.clamp(0, i32::from(u16::MAX)) as u16,
+        y.clamp(0, i32::from(u16::MAX)) as u16,
+    )
 }
 
 /// The editor's grid in cells, as the frontend laid it out: the gutter's and the text area's

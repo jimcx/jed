@@ -158,7 +158,7 @@ fn claude_reply(app: &mut App, thread: &str, body: &str, resolve: bool) {
 
 pub(crate) async fn boot_github(root: &Path, server: &FakeServer) -> App {
     let mut app = open_app(root, None, config_github(server), true);
-    assert!(app.settle(loaded).await);
+    settle_loaded(&mut app, server).await;
     assert!(app.settle(|a| a.git.status.is_some()).await);
     app.test_execute(Command::ShowReview);
     idle(&mut app).await;

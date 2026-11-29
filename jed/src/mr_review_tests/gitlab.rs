@@ -121,7 +121,7 @@ pub(crate) fn server_pending(
 /// The panel loaded on the standard repository against `server`, `mod.txt`'s diff open.
 pub(crate) async fn boot(root: &Path, server: &FakeServer, state: Option<PathBuf>) -> App {
     let mut app = open_app(root, state, config_gitlab(server), true);
-    assert!(app.settle(loaded).await);
+    settle_loaded(&mut app, server).await;
     assert!(app.settle(|a| a.git.status.is_some()).await);
     app.test_execute(Command::ShowReview);
     idle(&mut app).await;

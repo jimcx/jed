@@ -13,7 +13,7 @@ Drawing only — but `render` is not pure: it takes `&mut App` and writes back s
 One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) has each in full (keys, layout, hits, render-time state) and the full form of the rules above — read the entries for what you touch, and add detail there, not here.
 
 - `activity.rs` — the activity bar's icons (greyed, `activityBar.disabled`, when `Mode::allows_view` says no: single file mode)
-- `tabs.rs` — tab bars: overflow scrolling with `‹` / `›`, revealing the active tab, title styles and a shell title's state glyph, a dragged tab's drop marker, the group's number with two or more groups; the bar's rows / padding come from `TabMetrics` (touch layout: 3 rows, `+`, 3-cell targets, `layout::bar_and_rest` is the one place that splits a group's area)
+- `tabs.rs` — paints `tab_bar::tab_bar`'s ops (shared with jed-gui): tab bars: overflow scrolling with `‹` / `›`, revealing the active tab, title styles and a shell title's state glyph, a dragged tab's drop marker, the group's number with two or more groups; the bar's rows / padding come from `TabMetrics` (touch layout: 3 rows, `+`, 3-cell targets, `layout::bar_and_rest` is the one place that splits a group's area)
 - `editor.rs` — paints `crate::editor_rows::editor_rows`' neutral rows (takes an `Overlay { focused, find, whitespace, blame, wrapping }`) into ratatui: converts each run's style, rulers, the terminal cursor. The layered per-grapheme walk (one index per layer over sorted on-screen data: syntax spans, brackets, squiggles, whitespace, occurrences, find matches, selections, blame, gutter markers, merge conflicts; `wrapping` uses `wrap::Wrap`'s rows) is in `editor_rows.rs`, shared with jed-gui: change it there, with the rules below
 - `find.rs` — the find / replace widget (top right of the active editor), `draw_field` (re-exported from `jtui::field_draw`)
 - `side.rs` — the side panel: explorer rows with git colours, the Explorer's split with the "Git History" section (divider, header, commit rows)
@@ -37,5 +37,5 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `status.rs` — the status bar: Restricted badge, branch, file, merge conflict count, problem counts, progress, selection occurrences (find closed), position / language
 - `banner.rs` — the changed-on-disk banner and its buttons
 - `dialog.rs` — the prompts
-- `splash.rs` — a group with no tabs
+- `splash.rs` — paints `crate::splash::items`: a group with no tabs
 - `scrollbar.rs` — `take_column`, `look`, `render`, `render_marks` (+ `take_row`, `render_row`: the editors' horizontal bar): every scrolled area's one-column bar; an editor group's marks column (left of the bar, always reserved) draws the changed lines' marks

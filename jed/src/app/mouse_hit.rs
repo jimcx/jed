@@ -8,7 +8,7 @@ use ratatui::layout::{Position, Rect};
 
 use super::App;
 use super::mouse::{Drag, FieldTarget, field_at};
-use super::tab_drag::{TabDrop, can_dock};
+use super::tab_drag::{DropArea, TabDrop, drop_in_areas};
 use crate::buffer::pos::{self, ByteIdx, DisplayCol};
 use crate::find::Field;
 use crate::group::Tab;
@@ -17,7 +17,6 @@ use crate::mouse_target::*;
 use crate::search_view::Input;
 use crate::tasks::Run;
 use crate::terminal::Pointer;
-use jtui::split::{gap_at, snap_side};
 
 fn rel_cell(rect: Rect, x: u16, y: u16) -> Cell2 {
     Cell2 {
@@ -785,18 +784,13 @@ impl App {
         {
             return Some(TabDrop::TerminalStrip);
         }
-        let mut dockable = self.hits.groups.iter().filter(|g| can_dock(from, g.id, shell));
-        if let Some(group) = dockable.clone().find(|g| g.tab_bar.contains(Position { x, y })) {
-            return Some(TabDrop::TabBar {
-                group: group.id,
-                index: gap_at(group.tabs.iter().map(|t| (t.index, t.x0, t.x1)), x),
-            });
-        }
-        let group = dockable.find(|g| g.editor.contains(Position { x, y }))?;
-        Some(TabDrop::Editor {
-            group: group.id,
-            side: snap_side(group.editor, x, y),
-        })
+        let areas = self.hits.groups.iter().map(|g| DropArea {
+            id: g.id,
+            bar: g.tab_bar,
+            tabs: &g.tabs,
+            editor: g.editor,
+        });
+        drop_in_areas(areas, from, shell, x, y)
     }
 }
 

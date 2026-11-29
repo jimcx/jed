@@ -5,12 +5,12 @@
 //! edge: the nearer quarter of an editor is its band, and a drop there splits the group on that
 //! side, the new split taking the tab (`ui` shades the band while dragging).
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 
 use super::mouse::Drag;
 use super::{App, Focus};
 use crate::group::{Tab, TabIdentity, is_terminal_group};
-use crate::layout::{DropSide, GroupId};
+use crate::layout::{DropSide, GroupId, TabHit};
 use crate::mouse_target::DragPoint;
 
 /// An in-flight tab drag: the tab's group and index where it started, and where it would land
@@ -51,6 +51,40 @@ pub enum TabDrop {
 /// drop on any editor group.
 pub(super) fn can_dock(from: GroupId, to: GroupId, shell: bool) -> bool {
     !is_terminal_group(to) || is_terminal_group(from) || shell
+}
+
+/// A group as a tab drop sees it, in cells: its tab bar, each tab's x range and its editor. The
+/// terminal frontend gets them from its `HitMap`, jed-gui from its layout.
+pub(crate) struct DropArea<'a> {
+    pub id: GroupId,
+    pub bar: Rect,
+    pub tabs: &'a [TabHit],
+    pub editor: Rect,
+}
+
+/// Where a tab dragged out of `from` (`shell`: a terminal) and dropped at (`x`, `y`) would land
+/// among `areas`: a gap in the bar under the pointer, or a group's editor (on an edge band, or
+/// its centre). Anywhere else, or a group `can_dock` refuses, there is no target.
+pub(crate) fn drop_in_areas<'a>(
+    areas: impl Iterator<Item = DropArea<'a>> + Clone,
+    from: GroupId,
+    shell: bool,
+    x: u16,
+    y: u16,
+) -> Option<TabDrop> {
+    let at = Position { x, y };
+    let mut dockable = areas.filter(|g| can_dock(from, g.id, shell));
+    if let Some(group) = dockable.clone().find(|g| g.bar.contains(at)) {
+        return Some(TabDrop::TabBar {
+            group: group.id,
+            index: jtui::split::gap_at(group.tabs.iter().map(|t| (t.index, t.x0, t.x1)), x),
+        });
+    }
+    let group = dockable.find(|g| g.editor.contains(at))?;
+    Some(TabDrop::Editor {
+        group: group.id,
+        side: jtui::split::snap_side(group.editor, x, y),
+    })
 }
 
 impl App {

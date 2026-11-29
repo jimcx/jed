@@ -133,21 +133,26 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
+    /// The most wanted entry of the known list, whatever the platform's list is.
+    fn known() -> &'static str {
+        MONO_FAMILIES[0]
+    }
+
     #[test]
     fn monospace_resolves_to_fontconfigs_choice_then_a_known_family() {
-        let installed = names(&["Adwaita Sans", "DejaVu Sans Mono", "Fira Code"]);
+        let installed = names(&["Adwaita Sans", known(), "Fira Code"]);
         let pick_of = |requested, preferred| pick(requested, &installed, preferred).family;
         assert_eq!(pick_of("monospace", Some("Fira Code")), "Fira Code");
         // fontconfig naming something gpui can't see falls to the list.
-        assert_eq!(pick_of("monospace", Some("Gone Mono")), "DejaVu Sans Mono");
-        assert_eq!(pick_of("Monospace", None), "DejaVu Sans Mono");
-        assert_eq!(pick_of("", None), "DejaVu Sans Mono");
+        assert_eq!(pick_of("monospace", Some("Gone Mono")), known());
+        assert_eq!(pick_of("Monospace", None), known());
+        assert_eq!(pick_of("", None), known());
         assert!(!pick("monospace", &installed, None).replaced);
     }
 
     #[test]
     fn an_installed_family_is_kept_and_a_missing_one_replaced() {
-        let installed = names(&["Adwaita Sans", "DejaVu Sans Mono"]);
+        let installed = names(&["Adwaita Sans", known()]);
         let kept = pick("Adwaita Sans", &installed, None);
         assert_eq!(
             kept,
@@ -157,11 +162,11 @@ mod tests {
             }
         );
         // Case doesn't matter; the installed spelling comes back.
-        let any_case = pick("dejavu sans mono", &installed, None);
+        let any_case = pick(&known().to_lowercase(), &installed, None);
         assert_eq!(
             any_case,
             Pick {
-                family: "DejaVu Sans Mono".into(),
+                family: known().into(),
                 replaced: false
             }
         );
@@ -169,7 +174,7 @@ mod tests {
         assert_eq!(
             missing,
             Pick {
-                family: "DejaVu Sans Mono".into(),
+                family: known().into(),
                 replaced: true
             }
         );

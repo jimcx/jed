@@ -120,6 +120,36 @@ pub(crate) fn loaded(app: &App) -> bool {
     app.review.review().is_some()
 }
 
+/// The panel's first load in the boot helpers, with `FLAKE` debugging: what the panel and the
+/// fake forge saw when it runs out of time.
+// FLAKE: 2026-11-30, the boot helpers' `app.settle(loaded)` ran out of its 30 s in a dozen
+// review / forge tests at once in full parallel `scripts/check` runs (two of three in a row);
+// each test passes alone and its module passes on its own. First dump: the panel's error is
+// `request failed: timeout: connect` after 0 or 1 requests reached `FakeServer` (its listener
+// is still held), so the client's connect to 127.0.0.1 itself stalls under the full suite's load.
+pub(crate) async fn settle_loaded(app: &mut App, server: &FakeServer) {
+    let start = std::time::Instant::now();
+    let ok = app.settle(loaded).await;
+    if !ok {
+        let seen: Vec<String> = (server.requests().iter())
+            .map(|r| format!("{} {}", r.method, r.target))
+            .collect();
+        eprintln!(
+            "FLAKE settle_loaded: not loaded after {:?}; loading {} queued {} error {:?}; {} requests seen: {:?}",
+            start.elapsed(),
+            app.review.loading,
+            app.review.queued,
+            app.review.error,
+            seen.len(),
+            seen,
+        );
+    }
+    assert!(
+        ok,
+        "FLAKE settle_loaded: the review never loaded (see the FLAKE line above)"
+    );
+}
+
 fn lookups(server: &FakeServer) -> usize {
     server
         .requests()
@@ -1956,7 +1986,7 @@ mod drafts {
     /// An app on the world with `mod.txt`'s review diff open.
     async fn boot(root: &Path, server: &FakeServer, state: Option<PathBuf>) -> App {
         let mut app = open_app(root, state, config_for(server), true);
-        assert!(app.settle(loaded).await);
+        settle_loaded(&mut app, server).await;
         app.test_execute(Command::ShowReview);
         idle(&mut app).await;
         assert!(app.settle(|a| a.review.drafts.store.is_some()).await);
@@ -2524,7 +2554,7 @@ pub(crate) mod write {
 
     pub(crate) async fn boot(root: &Path, server: &FakeServer, state: Option<PathBuf>) -> App {
         let mut app = open_app(root, state, config_for(server), true);
-        assert!(app.settle(loaded).await);
+        settle_loaded(&mut app, server).await;
         assert!(app.settle(|a| a.git.status.is_some()).await);
         app.test_execute(Command::ShowReview);
         idle(&mut app).await;

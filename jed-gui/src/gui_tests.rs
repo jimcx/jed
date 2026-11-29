@@ -406,3 +406,118 @@ fn gui_e_the_wheel_scrolls(cx: &mut TestAppContext) {
     root.update_in(&mut cx, |r, _, cx| r.wheel(-0.4, at, Modifiers::default(), cx));
     assert_eq!(top(&root, &mut cx), before, "less than a notch does nothing yet");
 }
+
+// gui-f: tabs and groups. The window draws every group's tab bar and editor, takes the pointer on
+// tabs, dividers and editors, and drops tabs on edges.
+
+/// The window position of the middle of workspace cell (`x`, `y`) in the last frame.
+fn workspace_cell(root: &Entity<Root>, cx: &VisualTestContext, x: u16, y: u16) -> Point<Pixels> {
+    root.read_with(cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        f.origin
+            + point(
+                f.metrics.advance * (f32::from(x) + 0.5),
+                f.metrics.line_height * (f32::from(y) + 0.5),
+            )
+    })
+}
+
+fn layout(root: &Entity<Root>, cx: &VisualTestContext) -> jed::gui::WorkspaceFrame {
+    root.read_with(cx, |r, _| r.frame.as_ref().unwrap().layout.clone())
+}
+
+fn run(root: &Entity<Root>, cx: &mut VisualTestContext, cmd: Command) {
+    root.update_in(cx, |r, _, cx| {
+        r.app.run_command(cmd);
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// A press on a tab activates it, and on its `×` closes it.
+#[gpui::test]
+fn gui_f_clicking_tabs_activates_and_closes(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    assert_eq!(root.read_with(&cx, |r, _| r.app.groups.active_group().tabs.len()), 2);
+    let tabs = layout(&root, &cx).groups[0].tab_bar.hit.tabs.clone();
+    let at = workspace_cell(&root, &cx, tabs[0].x0 + 1, 0);
+    pointer(&root, &mut cx, Pointer::Down, at);
+    pointer(&root, &mut cx, Pointer::Up, at);
+    cx.run_until_parked();
+    assert_eq!(root.read_with(&cx, |r, _| r.app.groups.active_group().active), 0);
+    let at = workspace_cell(&root, &cx, tabs[1].close_x0, 0);
+    pointer(&root, &mut cx, Pointer::Down, at);
+    pointer(&root, &mut cx, Pointer::Up, at);
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.groups.active_group().tabs.len()),
+        1,
+        "the × closed the untitled tab"
+    );
+}
+
+/// After a split both groups are drawn, each with its bar, and a divider drag moves it.
+#[gpui::test]
+fn gui_f_two_groups_are_drawn_and_the_divider_drags(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    run(&root, &mut cx, Command::SplitRight);
+    let l = layout(&root, &cx);
+    assert_eq!(l.groups.len(), 2);
+    assert_eq!(l.dividers.len(), 1);
+    let d = l.dividers[0].rect;
+    let down = workspace_cell(&root, &cx, d.x, 5);
+    let to = workspace_cell(&root, &cx, 20, 5);
+    pointer(&root, &mut cx, Pointer::Down, down);
+    pointer(&root, &mut cx, Pointer::Drag, to);
+    pointer(&root, &mut cx, Pointer::Up, to);
+    cx.run_until_parked();
+    let moved = layout(&root, &cx).dividers[0].rect;
+    assert!(
+        (18..=22).contains(&moved.x),
+        "the divider follows the pointer: {}",
+        moved.x
+    );
+}
+
+/// A tab dragged to an editor's edge splits its group.
+#[gpui::test]
+fn gui_f_dragging_a_tab_to_an_edge_splits(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    let l = layout(&root, &cx);
+    let (tab, editor) = (l.groups[0].tab_bar.hit.tabs[1], l.groups[0].editor);
+    let down = workspace_cell(&root, &cx, tab.x0 + 1, 0);
+    let edge = workspace_cell(&root, &cx, editor.x + editor.width - 2, 10);
+    pointer(&root, &mut cx, Pointer::Down, down);
+    pointer(&root, &mut cx, Pointer::Drag, edge);
+    cx.run_until_parked();
+    assert!(
+        layout(&root, &cx).groups[0].shade.is_some(),
+        "the drop zone is drawn while dragging"
+    );
+    pointer(&root, &mut cx, Pointer::Up, edge);
+    cx.run_until_parked();
+    assert_eq!(layout(&root, &cx).groups.len(), 2, "the drop split the group");
+}
+
+/// With no tabs the group shows the splash, and a press there is harmless.
+#[gpui::test]
+fn gui_f_an_empty_group_shows_the_splash(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::CloseAllTabs);
+    let l = layout(&root, &cx);
+    assert!(l.groups[0].empty && !l.groups[0].text, "no tabs: the splash is drawn");
+    let at = workspace_cell(&root, &cx, 10, 10);
+    pointer(&root, &mut cx, Pointer::Down, at);
+    pointer(&root, &mut cx, Pointer::Up, at);
+    assert!(root.read_with(&cx, |r, _| r.app.active_buffer().is_none()));
+}

@@ -84,6 +84,8 @@ mod gui_c_tests;
 mod gui_d_tests;
 #[cfg(test)]
 mod gui_e_tests;
+#[cfg(test)]
+mod gui_f_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
@@ -214,6 +216,7 @@ mod spell_dict;
 mod spell_scope;
 mod spell_state;
 mod spellcheck;
+mod splash;
 #[cfg(test)]
 mod stage_selected_lines_tests;
 mod suggestion;
@@ -221,6 +224,7 @@ mod symbols;
 mod syntax;
 #[cfg(test)]
 mod syntax_plugins_tests;
+mod tab_bar;
 mod tasks;
 #[cfg(test)]
 mod term_area_tests;
@@ -737,13 +741,16 @@ pub fn load() -> Result<Loaded, ExitCode> {
 /// through `handle_event` / `mouse_on` / `drag_*`, `Wake`s through `handle_wake`, `before_frame`,
 /// drawing from `editor_layout`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
 pub mod gui {
-    pub use crate::app::{App, Deadline, Drag, EditorGrid, EventSource, Mode, Wake};
+    pub use crate::app::{App, Deadline, Drag, EditorGrid, EventSource, GroupFrame, Mode, Wake, WorkspaceFrame};
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
     pub use crate::command::{Command, Motion};
     pub use crate::edit::{CursorStyle, Settings};
     pub use crate::editor_rows::*;
+    pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
+    pub use crate::splash::{Item as SplashItem, items as splash_items};
+    pub use crate::tab_bar::{Keys, Op as TabOp, TabBar};
     pub use crate::theme::Theme;
     pub use crate::view::View;
     pub use crate::{Loaded, load};
@@ -751,6 +758,7 @@ pub mod gui {
     pub use crossterm;
     /// The neutral `Style` the row model uses.
     pub use jtui;
+    pub use ratatui::layout::Rect;
 }
 
 pub fn run_tui() -> ExitCode {
