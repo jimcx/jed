@@ -25,15 +25,11 @@ use crate::buffer::pos::{self, DisplayCol};
 use crate::layout::{ScrollBarHit, ScrollTarget, SearchHit, SidePanel};
 use crate::scrollbar::Scrollable;
 use crate::search::{Matcher, Replacement};
+use crate::search_rows::{
+    self, LINE_INDENT, PieceKind, REPLACE_ALL, REPLACE_ROW, TOGGLES, file_text, summary, thousands,
+};
 use crate::search_view::{self, Input, Row};
-use crate::workspace_search::{FileMatches, LineMatch, MAX_MATCHES, Results};
-
-const TOGGLES: [&str; 4] = ["Aa", "ab", ".*", "Ig"];
-/// The Replace All button beside the replace input, and a hovered row's replace button.
-const REPLACE_ALL: &str = "⇄ All";
-const REPLACE_ROW: &str = "⇄";
-/// Cells a result line is indented by.
-const LINE_INDENT: u16 = 3;
+use crate::workspace_search::{FileMatches, LineMatch, MAX_MATCHES};
 
 /// Draws the view in `area` (the side panel below its title, without its border), and the
 /// results' scroll bar in the list's last column (the query and toggles keep the full width).
@@ -323,38 +319,9 @@ struct Styles {
     chevron: Style,
 }
 
-/// "12 results in 3 files", "No results found", with "Searching…" while running or about to.
-fn summary(r: &Results, pending: bool) -> String {
-    let plural = |n: usize, word: &str| format!("{} {word}{}", thousands(n), if n == 1 { "" } else { "s" });
-    let counts = format!("{} in {}", plural(r.total, "result"), plural(r.files.len(), "file"));
-    match (r.done && !pending, r.total) {
-        (true, 0) => "No results found".into(),
-        (true, _) => counts,
-        (false, 0) => "Searching…".into(),
-        (false, _) => format!("Searching… {counts}"),
-    }
-}
-
-/// 1234567 → "1,234,567".
-fn thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// " name  folder        12 ": the count right-aligned; the folder gives way first.
 fn draw_file(out: &mut ratatui::buffer::Buffer, x: u16, y: u16, width: u16, file: &FileMatches, s: &Styles) {
-    let name = file
-        .path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let dir = file.path.parent().map_or_else(String::new, |d| d.display().to_string());
+    let (name, dir) = file_text(file);
     let count = format!(" {} ", thousands(file.count()));
     let count_w = count.width() as u16;
     let room = width.saturating_sub(count_w + 2) as usize;
@@ -401,23 +368,19 @@ pub(super) fn draw_line(
     }
     let replacements = replace.map(|r| search_view::replacements(m, &p, r.matcher, r.with));
     // The text in styled pieces: plain, a match, its replacement, ….
-    let mut pieces: Vec<(&str, Style)> = Vec::new();
-    let mut at = 0;
-    for (k, r) in p.ranges.iter().enumerate() {
-        if r.start < at {
-            continue;
-        }
-        pieces.push((&p.text[at..r.start], base));
-        match (&replacements, replace) {
-            (Some(reps), Some(look)) => {
-                pieces.push((&p.text[r.start..r.end], look.removed));
-                pieces.push((&reps[k], look.inserted));
-            }
-            _ => pieces.push((&p.text[r.start..r.end], matched)),
-        }
-        at = r.end;
-    }
-    pieces.push((&p.text[at..], base));
+    let pieces: Vec<(&str, Style)> = search_rows::pieces(&p, replacements.as_deref())
+        .into_iter()
+        .map(|(text, kind)| {
+            let style = match (kind, replace) {
+                (PieceKind::Plain, _) => base,
+                (PieceKind::Matched, _) => matched,
+                (PieceKind::Removed, Some(look)) => look.removed,
+                (PieceKind::Inserted, Some(look)) => look.inserted,
+                _ => base,
+            };
+            (text, style)
+        })
+        .collect();
     let graphemes: Vec<(&str, Style)> = pieces
         .iter()
         .flat_map(|&(text, style)| text.graphemes(true).map(move |g| (g, style)))

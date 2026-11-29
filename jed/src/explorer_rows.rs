@@ -9,9 +9,9 @@ use crate::app::InlineRename;
 use crate::explorer::Explorer;
 use crate::git::{Decoration, Status};
 
-/// The inline rename field over a row's name.
+/// A text field's text, caret and selection: the Explorer's inline rename field over a row's name, the Search view's inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RenameField {
+pub struct FieldText {
     pub text: String,
     /// Byte offset of the caret.
     pub cursor: usize,
@@ -36,7 +36,7 @@ pub struct ExplorerRow {
     /// The folder a drag in flight would drop into.
     pub dropping: bool,
     /// Set on the row being renamed.
-    pub rename: Option<RenameField>,
+    pub rename: Option<FieldText>,
 }
 
 impl ExplorerRow {
@@ -82,7 +82,7 @@ pub fn explorer_rows(
                 decoration: git.and_then(|s| s.decoration(&e.path)),
                 selected: explorer.selected.as_deref() == Some(e.path.as_path()),
                 dropping: drop == Some(e.path.as_path()),
-                rename: rename.filter(|r| r.from == e.path).map(|r| RenameField {
+                rename: rename.filter(|r| r.from == e.path).map(|r| FieldText {
                     text: r.field.text.clone(),
                     cursor: r.field.cursor,
                     selection: r.field.selection(),

@@ -12,10 +12,11 @@ use gpui::{
 };
 use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
 use jed::gui::pos::ByteIdx;
-use jed::gui::{App, EventSource, MouseAction, MouseTarget, SidePoint};
+use jed::gui::{App, EventSource, MouseAction, MouseTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint};
 use tokio::sync::Notify;
 
 use crate::editor::{EditorElement, Frame, Metrics};
+use crate::field::Fields;
 use crate::side::{self, SideState};
 use crate::{font, keys};
 
@@ -46,6 +47,10 @@ pub struct Root {
     pub marked: Option<Marked>,
     /// What the side panel showed last (`None` while hidden), for its drags.
     pub side: Option<SideState>,
+    /// Where the side panel's input fields painted their text (cleared as each frame starts).
+    pub fields: Fields,
+    /// The Search input a press began a drag in: its moves map to offsets in that field.
+    field_drag: Option<SearchInput>,
     /// Wakes the loop task to rebuild its deadline: input changed the app's timers.
     poke: Arc<Notify>,
     /// Wheel movement not yet worth a whole notch.
@@ -75,6 +80,8 @@ impl Root {
             frame: None,
             marked: None,
             side: None,
+            fields: Fields::default(),
+            field_drag: None,
             poke,
             wheel_residue: 0.,
             shut_down: false,
@@ -196,6 +203,34 @@ impl Root {
         );
     }
 
+    /// A press in a Search input: the caret goes where the text was hit, and moves with the
+    /// pointer until the button is released.
+    pub fn search_field_down(
+        &mut self,
+        input: SearchInput,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self.field_offset(input, position);
+        self.field_drag = Some(input);
+        let target = MouseTarget::SidePanel(SideHit::Search(Some(SearchPoint {
+            part: SearchPart::Input(input, at),
+            list_row: None,
+            row: None,
+        })));
+        self.side_down(target, position, window, cx);
+    }
+
+    /// The byte offset in `input`'s text under `position` (0 when it painted no text).
+    fn field_offset(&self, input: SearchInput, position: Point<Pixels>) -> usize {
+        self.fields
+            .borrow()
+            .iter()
+            .find(|g| g.input == input)
+            .map_or(0, |g| g.offset_at(position.x))
+    }
+
     /// The pointer moved over a side panel element (`target`): Source Control's hover.
     pub fn side_move(&mut self, target: MouseTarget, cx: &mut Context<Self>) {
         if self.side.is_none() {
@@ -239,6 +274,13 @@ impl Root {
             return;
         };
         let layout = state.layout;
+        let mut point = layout.point_at(position);
+        if let Some(input) = self.field_drag {
+            point.field = self.field_offset(input, position);
+            if kind == MouseEventKind::Up(MouseButton::Left) {
+                self.field_drag = None;
+            }
+        }
         // Clicks count by cell: a row is one cell however the pointer sits in it.
         let at = match target {
             MouseTarget::ExplorerRow(i) => (0, i.min(usize::from(u16::MAX)) as u16),
@@ -249,7 +291,7 @@ impl Root {
         };
         let mut action = MouseAction::new(kind, at);
         action.modifiers = keys::modifiers(&modifiers);
-        self.app.side_mouse(target, layout.point_at(position), action);
+        self.app.side_mouse(target, point, action);
         self.turn(cx);
     }
 

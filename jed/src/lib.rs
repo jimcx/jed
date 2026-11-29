@@ -201,6 +201,7 @@ mod scm;
 mod scm_rows;
 mod scrollbar;
 mod search;
+mod search_rows;
 mod search_view;
 mod selection;
 mod semantic;
@@ -246,6 +247,7 @@ mod test_util;
 mod theme;
 #[cfg(test)]
 mod todo_tests;
+mod tools_rows;
 #[cfg(test)]
 mod tools_tests;
 mod tools_view;
@@ -748,23 +750,31 @@ pub fn load() -> Result<Loaded, ExitCode> {
 pub mod gui {
     pub use crate::app::{
         ActivityItem, App, Deadline, Drag, EditorGrid, EventSource, Focus, GroupContent, GroupFrame, Mode,
-        SideExplorer, SidePoint, SideScm, Wake, WorkspaceFrame,
+        SideExplorer, SidePoint, SideScm, SideTools, Wake, WorkspaceFrame,
     };
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
+    pub use crate::command::SearchCommand;
     pub use crate::command::{Command, Motion};
     pub use crate::edit::{CursorStyle, Settings};
     pub use crate::editor_rows::*;
-    pub use crate::explorer_rows::{ExplorerRow, RenameField};
+    pub use crate::explorer_rows::{ExplorerRow, FieldText};
+    pub use crate::grouped::RowKey as SearchRowKey;
     pub use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
     pub use crate::layout::{ACTIVITY_WIDTH, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, SidePanel};
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
     pub use crate::scm::RowKey as ScmRowKey;
     pub use crate::scm_rows::{ScmRow, ScmRowKind};
+    pub use crate::search_rows::{
+        LINE_INDENT, PieceKind, REPLACE_ALL, REPLACE_ROW, SearchRow, SearchRowKind, SideSearch, TOGGLES,
+    };
+    pub use crate::search_view::Input as SearchInput;
     pub use crate::splash::{Item as SplashItem, items as splash_items};
     pub use crate::tab_bar::{Keys, Op as TabOp, TabBar};
     pub use crate::theme::Theme;
+    pub use crate::tools_rows::ToolRow;
+    pub use crate::tools_view::RowKey as ToolsRowKey;
     pub use crate::view::View;
     pub use crate::{Loaded, load};
     /// The key and mouse event types `App::handle_event` takes (the patched crossterm).

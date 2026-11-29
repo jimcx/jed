@@ -13,13 +13,16 @@ use gpui::{
 };
 use jed::gui::jtui::style::Style;
 use jed::gui::{
-    App, CommitText, ExplorerRow, HistoryCells, HistoryRow, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, MouseTarget, RenameField,
-    ScmPart, ScmPoint, ScmRow, ScmRowKey, ScmRowKind, SideExplorer, SideHistory, SideHit, SidePanel, SidePoint,
-    SideScm, Theme,
+    App, CommitText, ExplorerRow, HistoryCells, HistoryRow, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, MouseTarget, ScmPart,
+    ScmPoint, ScmRow, ScmRowKey, ScmRowKind, SearchPart, SearchPoint, SideExplorer, SideHistory, SideHit, SidePanel,
+    SidePoint, SideScm, SideSearch, Theme,
 };
 
 use crate::editor::hsla;
+use crate::field::{FieldColors, FieldElement};
 use crate::root::Root;
+use crate::side_search::search_view;
+use crate::side_tools::tools_view;
 
 /// The activity bar's width and each icon's height.
 pub const ACTIVITY_W: f32 = 48.;
@@ -58,7 +61,12 @@ impl SideLayout {
         let room = ((viewport.width - left) / advance).floor().max(0.) as i32;
         let max = (room - i32::from(MIN_EDITOR_WIDTH)).max(i32::from(MIN_SIDE_WIDTH));
         let cols = i32::from(app.ui.side_width).clamp(i32::from(MIN_SIDE_WIDTH), max) as u16;
-        let body_top = px(TITLE_H + HEADER_H);
+        // Search and Tools have no section header row: their body starts under the title.
+        let header = match app.ui.side_panel {
+            SidePanel::Search | SidePanel::Tools => 0.,
+            _ => HEADER_H,
+        };
+        let body_top = px(TITLE_H + header);
         let rows = ((viewport.height - body_top) / px(ROW_H)).floor().max(1.) as usize;
         Some(SideLayout {
             left,
@@ -90,6 +98,7 @@ impl SideLayout {
             width: self.width_at(p.x),
             to_bottom: body - row,
             body,
+            field: 0,
         }
     }
 
@@ -99,8 +108,17 @@ impl SideLayout {
         if p.x < self.left || p.x >= self.left + self.width {
             return MouseTarget::Nothing;
         }
+        let search = |list_row| {
+            MouseTarget::SidePanel(SideHit::Search(Some(SearchPoint {
+                part: SearchPart::Elsewhere,
+                list_row,
+                row: None,
+            })))
+        };
         let blank = || match state.panel {
             SidePanel::SourceControl => MouseTarget::SidePanel(SideHit::Scm(None)),
+            SidePanel::Search => search(None),
+            SidePanel::Tools => MouseTarget::SidePanel(SideHit::Tools(None)),
             _ => MouseTarget::SidePanel(SideHit::Plain),
         };
         let Some(n) = self.body_row(p.y) else {
@@ -115,6 +133,7 @@ impl SideLayout {
                 RegionKind::Tree { scroll, count } if scroll + k < count => MouseTarget::ExplorerRow(scroll + k),
                 RegionKind::Tree { .. } => blank(),
                 RegionKind::Scm => blank(),
+                RegionKind::SearchList => search(Some(k)),
                 RegionKind::FileHistory { .. } | RegionKind::GitHistory { .. } if k == 0 => {
                     if matches!(region.kind, RegionKind::FileHistory { .. }) {
                         MouseTarget::FileHistoryDivider
@@ -152,6 +171,8 @@ pub enum RegionKind {
     },
     /// Source Control's list (and its note).
     Scm,
+    /// The Search view's results list (under its header rows).
+    SearchList,
 }
 
 /// `rows` body rows from body row `first`.
@@ -171,12 +192,12 @@ pub struct SideState {
 }
 
 /// Neutral styles of theme `keys` patched over each other, as gpui colours: (text, background).
-fn colors(theme: &Theme, keys: &[&str]) -> (Hsla, Option<Hsla>) {
+pub(crate) fn colors(theme: &Theme, keys: &[&str]) -> (Hsla, Option<Hsla>) {
     let style = keys.iter().fold(Style::new(), |s, k| s.patch(theme.neutral(k)));
     (style.fg.map_or_else(Hsla::default, hsla), style.bg.map(hsla))
 }
 
-fn painted<E: Styled>(mut el: E, (fg, bg): (Hsla, Option<Hsla>)) -> E {
+pub(crate) fn painted<E: Styled>(mut el: E, (fg, bg): (Hsla, Option<Hsla>)) -> E {
     el = el.text_color(fg);
     if let Some(bg) = bg {
         el = el.bg(bg);
@@ -230,6 +251,10 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
     let panel = root.app.ui.side_panel;
     let explorer = (panel == SidePanel::Explorer).then(|| root.app.side_explorer(layout.rows));
     let scm = (panel == SidePanel::SourceControl).then(|| root.app.side_scm(layout.rows));
+    let search = (panel == SidePanel::Search).then(|| root.app.side_search(layout.rows, layout.cols));
+    let tools = (panel == SidePanel::Tools).then(|| root.app.side_tools(layout.rows));
+    root.fields.borrow_mut().clear();
+    let fields = root.fields.clone();
     let theme = &root.app.theme;
     let base = colors(theme, &["sideBar"]);
     let mut state = SideState {
@@ -306,6 +331,21 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
             });
         }
         scm_view(theme, scm, layout.cols, cx)
+    } else if let Some(search) = search {
+        state.regions[0] = Some(Region {
+            first: SideSearch::header_rows(
+                search.replacing,
+                search.details,
+                search.error.is_some(),
+                search.summary.is_some(),
+                search.warning.is_some(),
+            ),
+            rows: search.list_rows,
+            kind: RegionKind::SearchList,
+        });
+        search_view(theme, search, &fields, cx)
+    } else if let Some(tools) = tools {
+        tools_view(theme, tools, cx)
     } else {
         div()
             .p(px(16.))
@@ -361,12 +401,16 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
         // A move no row took (the branch line, a history section, blank space): no row is hovered.
         if root.app.ui.side_panel == SidePanel::SourceControl && root.app.scm.hover.is_some() {
             root.side_move(MouseTarget::SidePanel(SideHit::Scm(None)), cx);
+        } else if root.app.ui.side_panel == SidePanel::Search && root.app.search_hovered().is_some() {
+            root.side_move(MouseTarget::SidePanel(SideHit::Search(None)), cx);
         }
     }))
     .on_hover(cx.listener(|root, hovered: &bool, _window, cx| {
         // The pointer leaving the panel takes the hovered Source Control row's buttons away.
         if !*hovered && root.app.ui.side_panel == SidePanel::SourceControl {
             root.side_move(MouseTarget::SidePanel(SideHit::Scm(None)), cx);
+        } else if !*hovered && root.app.ui.side_panel == SidePanel::Search && root.app.search_hovered().is_some() {
+            root.side_move(MouseTarget::SidePanel(SideHit::Search(None)), cx);
         }
     }))
     .on_scroll(cx.listener(|root, ev: &gpui::ScrollEvent, _window, cx| {
@@ -875,7 +919,11 @@ fn explorer_row(theme: &Theme, row: &ExplorerRow, focused: bool, cx: &mut Contex
         (false, _) => "",
     };
     let name = match &row.rename {
-        Some(field) => rename_field(theme, field, focused).into_any_element(),
+        Some(field) => div()
+            .flex_1()
+            .min_w_0()
+            .child(FieldElement::new(field.clone(), "", field_colors(theme), focused))
+            .into_any_element(),
         None => div().flex_1().truncate().child(row.name.clone()).into_any_element(),
     };
     let mut el = div()
@@ -907,73 +955,15 @@ fn explorer_row(theme: &Theme, row: &ExplorerRow, focused: bool, cx: &mut Contex
     )
 }
 
-/// The text of a rename field cut at its selection, with where the caret sits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Segments<'a> {
-    pub before: &'a str,
-    pub selected: &'a str,
-    pub after: &'a str,
-    /// The caret stands before the selection (else after it, or at the end).
-    pub caret_first: bool,
-}
-
-pub fn segments(field: &RenameField) -> Segments<'_> {
-    let t = field.text.as_str();
-    match &field.selection {
-        Some(sel) => Segments {
-            before: &t[..sel.start],
-            selected: &t[sel.clone()],
-            after: &t[sel.end..],
-            caret_first: field.cursor <= sel.start,
-        },
-        None => Segments {
-            before: &t[..field.cursor],
-            selected: "",
-            after: &t[field.cursor..],
-            caret_first: false,
-        },
-    }
-}
-
-/// The inline rename input: text, a selection quad and a caret, drawn natively.
-fn rename_field(theme: &Theme, field: &RenameField, focused: bool) -> impl IntoElement {
+/// The colours of an input field: the side bar's input fill, its selection and its hint.
+pub fn field_colors(theme: &Theme) -> FieldColors {
     let (fg, bg) = colors(theme, &["sideBar", "dialog.input"]);
-    let (_, sel_bg) = colors(theme, &["sideBar", "dialog.input", "editor.selection"]);
-    let seg = segments(field);
-    let caret = || {
-        div()
-            .flex_none()
-            .w(px(1.))
-            .h(px(15.))
-            .bg(if focused { fg } else { Hsla::transparent_black() })
-    };
-    let mut el = div()
-        .flex()
-        .items_center()
-        .flex_1()
-        .h(px(18.))
-        .px(px(2.))
-        .text_color(fg)
-        .overflow_hidden();
-    if let Some(bg) = bg {
-        el = el.bg(bg);
+    FieldColors {
+        fg,
+        bg,
+        selection: colors(theme, &["sideBar", "dialog.input", "editor.selection"]).1,
+        placeholder: colors(theme, &["sideBar", "dialog.input", "sideBar.dim"]).0,
     }
-    if seg.caret_first {
-        el = el.child(div().flex_none().child(seg.before.to_string())).child(caret());
-    } else {
-        el = el.child(div().flex_none().child(seg.before.to_string()));
-    }
-    if !seg.selected.is_empty() {
-        let mut s = div().flex_none().child(seg.selected.to_string());
-        if let Some(b) = sel_bg {
-            s = s.bg(b);
-        }
-        el = el.child(s);
-    }
-    if !seg.caret_first {
-        el = el.child(caret());
-    }
-    el.child(div().flex_none().child(seg.after.to_string()))
 }
 
 /// The pixel point of the activity bar's icon `index`, centred (tests).
@@ -985,29 +975,6 @@ pub fn icon_point(index: usize) -> Point<Pixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn field(text: &str, cursor: usize, selection: Option<std::ops::Range<usize>>) -> RenameField {
-        RenameField {
-            text: text.into(),
-            cursor,
-            selection,
-        }
-    }
-
-    #[test]
-    fn rename_segments_split_at_the_selection_and_the_caret() {
-        let f = field("main.rs", 4, Some(0..4));
-        let s = segments(&f);
-        assert_eq!(
-            (s.before, s.selected, s.after, s.caret_first),
-            ("", "main", ".rs", false)
-        );
-        let f = field("main.rs", 0, Some(0..4));
-        assert!(segments(&f).caret_first);
-        let f = field("main.rs", 2, None);
-        let s = segments(&f);
-        assert_eq!((s.before, s.selected, s.after), ("ma", "", "in.rs"));
-    }
 
     #[test]
     fn width_at_counts_the_pointer_column_plus_one() {

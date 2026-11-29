@@ -17,7 +17,7 @@ mod hover;
 mod keys;
 mod markdown;
 mod palette;
-mod panel;
+pub(crate) mod panel;
 mod popup;
 mod quick_diff;
 mod review;

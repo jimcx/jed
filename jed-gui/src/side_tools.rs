@@ -1,0 +1,86 @@
+//! The Tools view of the side panel, native gpui like the rest of `side.rs`: `tools_view` draws a
+//! row per tool (state mark, name, dim detail, error badge) from its neutral model in jed
+//! (`SideTools`).
+
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div, px};
+use jed::gui::{MouseTarget, SideHit, SideTools, Theme, ToolsRowKey};
+
+use crate::root::Root;
+use crate::side::{ROW_H, colors};
+
+/// The Tools view's body: a row per tool.
+pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> AnyElement {
+    let mut list = div().flex().flex_col().flex_1().min_h_0().w_full().overflow_hidden();
+    for (i, row) in tools.rows.iter().enumerate() {
+        let fill: &[&str] = if row.selected && tools.focused {
+            &["list.active"]
+        } else if row.selected {
+            &["sideBar", "list.inactive"]
+        } else {
+            &["sideBar"]
+        };
+        let (fg, bg) = colors(theme, fill);
+        let key: ToolsRowKey = row.key.clone();
+        let with = |k: &'static str| colors(theme, &[fill, &[k]].concat()).0;
+        let mut el = div()
+            .id(("tools-row", i))
+            .flex()
+            .items_center()
+            .flex_none()
+            .w_full()
+            .h(px(ROW_H))
+            .px(px(8.))
+            .gap(px(6.))
+            .text_size(px(13.))
+            .text_color(fg)
+            .overflow_hidden();
+        if let Some(bg) = bg {
+            el = el.bg(bg);
+        }
+        el = el
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(14.))
+                    .text_center()
+                    .text_color(with(row.mark_key))
+                    .child(row.mark.clone()),
+            )
+            .child(div().flex_none().child(row.name.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(with("sideBar.dim"))
+                    .child(row.detail.clone()),
+            );
+        if row.errors > 0 {
+            let (badge_fg, badge_bg) = colors(theme, &[fill, &["tools.errorBadge"]].concat());
+            let mut badge = div()
+                .flex_none()
+                .px(px(5.))
+                .text_size(px(11.))
+                .text_color(badge_fg)
+                .child(row.errors.to_string());
+            if let Some(b) = badge_bg {
+                badge = badge.bg(b).rounded(px(8.));
+            }
+            el = el.child(badge);
+        }
+        list = list.child(el.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
+                root.side_down(
+                    MouseTarget::SidePanel(SideHit::Tools(Some(Some(key.clone())))),
+                    ev.position,
+                    window,
+                    cx,
+                );
+                cx.stop_propagation();
+            }),
+        ));
+    }
+    list.into_any_element()
+}

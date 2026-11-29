@@ -305,6 +305,7 @@ fn at(to_bottom: u16, body: u16) -> SidePoint {
         width: 0,
         to_bottom,
         body,
+        field: 0,
     }
 }
 
@@ -549,4 +550,242 @@ async fn gui_g_scm_notes_replace_the_list() {
     let scm = app.side_scm(10);
     assert_eq!((scm.note, scm.rows.len()), (Some(NO_CHANGES), 0));
     assert_eq!(scm.branch.as_deref(), Some("main"));
+}
+
+// gui-g3: the Search and Tools views' models and the pointer on them.
+mod search_and_tools {
+    use super::*;
+    use crate::command::SearchCommand;
+    use crate::mouse_target::{SearchPart, SearchPoint};
+    use crate::search_rows::{PieceKind, SearchRowKind};
+    use crate::search_view::Input;
+
+    /// `a.txt` (two lines with "foo") and `src/b.rs` (one), searched for "foo" through the view.
+    async fn search_app() -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::workspace::normalize(dir.path());
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("a.txt"), "foo one\nthe foo\n").unwrap();
+        std::fs::write(root.join("src/b.rs"), "let x = foo;\n").unwrap();
+        let mut app = Loaded::scratch(&root, None).unwrap().into_app(false);
+        app.begin();
+        app.test_execute(Command::FindInFiles);
+        app.type_text("foo");
+        assert!(
+            app.settle(
+                |a| a.search.as_ref().is_some_and(|r| r.done && r.total == 3) && a.search_view.deadline().is_none()
+            )
+            .await
+        );
+        (dir, app)
+    }
+
+    fn target(part: SearchPart, list_row: Option<usize>, row: Option<crate::grouped::RowKey>) -> MouseTarget {
+        MouseTarget::SidePanel(SideHit::Search(Some(SearchPoint { part, list_row, row })))
+    }
+
+    fn part(app: &mut App, part: SearchPart) {
+        click(app, target(part, None, None));
+    }
+
+    /// The header and each visible row as a frontend paints them: the summary, the files with
+    /// their names, folders and counts, a line's matched piece.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_search_rows_are_a_neutral_model() {
+        let (_dir, mut app) = search_app().await;
+        let s = app.side_search(20, 40);
+        assert_eq!(s.query.text, "foo");
+        assert_eq!(s.summary.as_deref(), Some("3 results in 2 files"));
+        assert_eq!(s.toggles, [false; 4]);
+        assert!(!s.details && !s.replacing && s.error.is_none());
+        // One header row (the query) and the summary.
+        assert_eq!(s.list_rows, 20 - 2);
+        // a.txt, its two lines, src/b.rs, its line.
+        assert_eq!(s.count, 5);
+        assert_eq!(s.rows.len(), 5);
+        let SearchRowKind::File {
+            name,
+            dir,
+            count,
+            collapsed,
+        } = &s.rows[0].kind
+        else {
+            panic!("a file row first");
+        };
+        assert_eq!(
+            (name.as_str(), dir.as_str(), count.as_str(), *collapsed),
+            ("a.txt", "", "2", false)
+        );
+        let SearchRowKind::Line { pieces, .. } = &s.rows[1].kind else {
+            panic!("a line row");
+        };
+        assert_eq!(
+            pieces.iter().map(|(t, k)| (t.as_str(), *k)).collect::<Vec<_>>(),
+            [
+                ("", PieceKind::Plain),
+                ("foo", PieceKind::Matched),
+                (" one", PieceKind::Plain)
+            ]
+        );
+        let SearchRowKind::File { dir, .. } = &s.rows[3].kind else {
+            panic!("src/b.rs's row");
+        };
+        assert_eq!(dir, "src");
+    }
+
+    /// The toggles, the details button and the replace toggle through the pointer; the header
+    /// grows with the inputs they show, and the list gets the rows left.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_search_toggles_details_and_replace() {
+        let (_dir, mut app) = search_app().await;
+        part(&mut app, SearchPart::Toggle(SearchCommand::ToggleCase));
+        let s = app.side_search(20, 40);
+        assert!(s.toggles[0] && app.search_view.options.case_sensitive);
+        part(&mut app, SearchPart::Toggle(SearchCommand::ToggleRegex));
+        assert!(app.side_search(20, 40).toggles[2]);
+        part(&mut app, SearchPart::Details);
+        let s = app.side_search(20, 40);
+        assert!(s.details && s.details_lit);
+        // Query, include, exclude, summary.
+        assert_eq!(s.list_rows, 20 - 4);
+        part(&mut app, SearchPart::ReplaceToggle);
+        let s = app.side_search(20, 40);
+        assert!(s.replacing);
+        assert_eq!(s.list_rows, 20 - 5);
+        assert_eq!(app.ui.focus, Focus::SidePanel);
+    }
+
+    /// While replacing with text in the replace input, a drawn line's match is struck and
+    /// followed by its replacement.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_search_shows_the_replacement_preview() {
+        let (_dir, mut app) = search_app().await;
+        part(&mut app, SearchPart::ReplaceToggle);
+        part(&mut app, SearchPart::Input(Input::Replace, 0));
+        app.type_text("bar");
+        let s = app.side_search(20, 40);
+        assert_eq!(s.replace.text, "bar");
+        let SearchRowKind::Line { pieces, .. } = &s.rows[1].kind else {
+            panic!("a line row");
+        };
+        let kinds: Vec<_> = pieces.iter().map(|(t, k)| (t.as_str(), *k)).collect();
+        assert!(kinds.contains(&("foo", PieceKind::Removed)));
+        assert!(kinds.contains(&("bar", PieceKind::Inserted)));
+        assert!(!kinds.iter().any(|(_, k)| *k == PieceKind::Matched));
+    }
+
+    /// A press in an input puts the caret at the offset the frontend resolved and takes the
+    /// keys; a drag extends the selection to the offset it resolves.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_search_input_press_and_drag_set_the_caret_and_selection() {
+        let (_dir, mut app) = search_app().await;
+        let down = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (0, 0));
+        let at = |field| SidePoint {
+            field,
+            ..SidePoint::default()
+        };
+        app.side_mouse(target(SearchPart::Input(Input::Query, 1), None, None), at(0), down);
+        assert_eq!(app.search_view.query.cursor, 1);
+        assert!(app.side_dragging());
+        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0));
+        app.side_mouse(MouseTarget::Nothing, at(3), drag);
+        assert_eq!(app.search_view.query.selection(), Some(1..3));
+        let s = app.side_search(20, 40);
+        assert_eq!(s.query.selection, Some(1..3));
+        assert!(s.focused && s.input == Input::Query);
+        let up = MouseAction::new(MouseEventKind::Up(MouseButton::Left), (0, 0));
+        app.side_mouse(MouseTarget::Nothing, at(3), up);
+        assert!(!app.side_dragging());
+    }
+
+    /// A chevron collapses its file, a line row opens the match, the hovered row's `×`
+    /// dismisses it, and the pointer over a row marks it hovered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_search_rows_collapse_open_hover_and_dismiss() {
+        let (_dir, mut app) = search_app().await;
+        let keys: Vec<_> = app.side_search(20, 40).rows.iter().map(|r| r.key.clone()).collect();
+        // Collapse a.txt: its two lines go.
+        click(
+            &mut app,
+            target(SearchPart::Chevron(keys[0].0.clone()), Some(0), Some(keys[0].clone())),
+        );
+        let s = app.side_search(20, 40);
+        assert_eq!(s.count, 3);
+        assert!(matches!(s.rows[0].kind, SearchRowKind::File { collapsed: true, .. }));
+        // The pointer over the second file's row.
+        let b = s.rows[1].key.clone();
+        let over = target(SearchPart::Row(b.clone()), Some(1), Some(b.clone()));
+        mouse(&mut app, MouseEventKind::Moved, over, 0);
+        let s = app.side_search(20, 40);
+        assert!(s.rows[1].hovered && !s.rows[0].hovered);
+        assert_eq!(app.search_hovered(), Some(&b));
+        // A line row opens the match.
+        let line = s.rows[2].key.clone();
+        click(&mut app, target(SearchPart::Row(line.clone()), Some(2), Some(line)));
+        assert!(
+            app.settle(|a| a.active_buffer().is_some_and(|b| b.path.ends_with("b.rs")))
+                .await
+        );
+        // Dismissing the file removes its rows.
+        click(&mut app, target(SearchPart::Dismiss(b.clone()), Some(1), Some(b)));
+        assert_eq!(app.side_search(20, 40).count, 1);
+    }
+
+    /// An invalid regex shows its message in the header (no results under it), and the header
+    /// counts that row.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_search_invalid_regex_shows_its_message() {
+        let (_dir, mut app) = search_app().await;
+        part(&mut app, SearchPart::Toggle(SearchCommand::ToggleRegex));
+        part(&mut app, SearchPart::Input(Input::Query, 3));
+        app.type_text("(");
+        assert!(app.settle(|a| a.search_view.error.is_some()).await);
+        let s = app.side_search(20, 40);
+        assert!(s.error.as_deref().is_some_and(|e| !e.is_empty()));
+        assert!(s.rows.is_empty() && s.count == 0);
+        // Query and the message: no summary under an error.
+        assert!(s.summary.is_none());
+        assert_eq!(s.list_rows, 20 - 2);
+    }
+
+    /// The wheel over the list scrolls it and moves the hover to the row under the pointer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_search_wheel_scrolls_the_list() {
+        let (_dir, mut app) = search_app().await;
+        // Three rows of room: the five rows scroll.
+        assert_eq!(app.side_search(5, 40).rows.len(), 3);
+        let t = target(SearchPart::Elsewhere, Some(0), None);
+        mouse(&mut app, MouseEventKind::ScrollDown, t, 0);
+        let s = app.side_search(5, 40);
+        assert_eq!(s.scroll, 2);
+        assert!(s.rows[0].hovered);
+    }
+
+    /// The Tools view's rows (jed's own log is always there) and a click selecting one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_tools_rows_and_click() {
+        let (_dir, mut app) = search_app().await;
+        let t = app.side_tools(10);
+        let jed = t.rows.iter().find(|r| r.name == "jed").expect("jed's row");
+        assert_eq!((jed.mark.as_str(), jed.detail.as_str()), ("≡", "jed's own log"));
+        assert_eq!(t.count, t.rows.len());
+        let key = jed.key.clone();
+        click(
+            &mut app,
+            MouseTarget::SidePanel(SideHit::Tools(Some(Some(key.clone())))),
+        );
+        let t = app.side_tools(10);
+        assert!(t.rows.iter().any(|r| r.key == key && r.selected));
+        // Below the rows: nothing, but the focus is the panel's.
+        click(&mut app, MouseTarget::SidePanel(SideHit::Tools(Some(None))));
+        assert_eq!(app.ui.focus, Focus::SidePanel);
+        // The wheel over a short list stays put.
+        mouse(
+            &mut app,
+            MouseEventKind::ScrollDown,
+            MouseTarget::SidePanel(SideHit::Tools(None)),
+            0,
+        );
+        assert_eq!(app.side_tools(10).scroll, 0);
+    }
 }

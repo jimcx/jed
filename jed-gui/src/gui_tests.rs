@@ -847,3 +847,131 @@ fn gui_g_history_sections_collapse_and_resize(cx: &mut TestAppContext) {
     let after = region(&root, &cx);
     assert_eq!(after.rows, g.rows + 4, "the section grew by the dragged rows");
 }
+
+/// How many files the current search found.
+fn search_rows(root: &Entity<Root>, cx: &VisualTestContext) -> usize {
+    root.read_with(cx, |r, _| r.app.search.as_ref().map_or(0, |s| s.files.len()))
+}
+
+/// The search for "foo" run through the view with keys, to the end.
+fn searched(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let (root, mut cx, dir) = open(cx, "foo\nbar foo\n");
+    run(&root, &mut cx, Command::FindInFiles);
+    cx.simulate_input("foo");
+    until(&root, &mut cx, |a| {
+        a.search.as_ref().is_some_and(|r| r.done && r.total == 2) && a.search_view.deadline().is_none()
+    });
+    cx.run_until_parked();
+    (root, cx, dir)
+}
+
+/// The text field element registers where it painted: a press puts the caret at the offset
+/// under the pointer and a drag selects to the offset under it.
+#[gpui::test]
+fn gui_g_search_field_press_and_drag_map_the_pointer_to_offsets(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = searched(cx);
+    let left = root.read_with(&cx, |r, _| r.fields.borrow().iter().next().map(|g| g.left));
+    let left = left.expect("the query field registered its text");
+    let y = side_state(&root, &cx).layout.body_top + gpui::px(ROW_H * 0.5);
+    let cursor =
+        |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.search_view.query.cursor);
+    // Left of the first glyph: offset 0; far past the text: its end.
+    press(&mut cx, point(left + gpui::px(0.5), y), 1);
+    assert_eq!(cursor(&root, &cx), 0);
+    assert!(root.read_with(&cx, |r, _| r.app.side_dragging()));
+    let to = point(left + gpui::px(60.), y);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    let sel = root.read_with(&cx, |r, _| r.app.search_view.query.selection());
+    assert_eq!(sel, Some(0..3), "the drag selected the whole query");
+    assert!(!root.read_with(&cx, |r, _| r.app.side_dragging()));
+    click_at(&mut cx, to);
+    assert_eq!(cursor(&root, &cx), 3);
+}
+
+/// Typing a query lists its results; a toggle's press re-runs the search; a press on a line
+/// opens the match; the details button shows the two filter inputs.
+#[gpui::test]
+fn gui_g_search_toggle_details_and_result_rows_take_presses(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = searched(cx);
+    assert_eq!(search_rows(&root, &cx), 1);
+    // The toggles' block is the query row's right end: the case toggle is its first 22px.
+    let case = row_edge(&root, &cx, 0, 8. + 108. - 11.);
+    click_at(&mut cx, case);
+    assert!(root.read_with(&cx, |r, _| r.app.search_view.options.case_sensitive));
+    until(&root, &mut cx, |a| {
+        a.search.as_ref().is_some_and(|r| r.done && r.total == 2) && a.search_view.deadline().is_none()
+    });
+    // The details button is the last 20px of the block: two inputs appear under the query.
+    let details = row_edge(&root, &cx, 0, 8. + 10.);
+    click_at(&mut cx, details);
+    assert!(root.read_with(&cx, |r, _| r.app.search_view.details));
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.fields.borrow().len()),
+        1,
+        "empty inputs paint no text"
+    );
+    // Query, include, exclude, summary, then the file row and its two lines: press the second line.
+    let line = row_point(&root, &cx, 6);
+    click_at(&mut cx, line);
+    // The match opened: its text is selected in the editor, which the list's focus leaves alone.
+    let sel = root.update(&mut cx, |r, _| {
+        let (_, view) = r.app.active_mut().unwrap();
+        let p = view.selections.primary();
+        (p.anchor.0, p.head.0, r.app.ui.focus)
+    });
+    assert_eq!((sel.0, sel.1), (8, 11));
+    assert_eq!(sel.2, jed::gui::Focus::SidePanel);
+}
+
+/// A Tools row takes a press and is selected.
+#[gpui::test]
+fn gui_g_tools_rows_take_presses(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    run(&root, &mut cx, Command::ShowTools);
+    cx.run_until_parked();
+    let jed = root.update(&mut cx, |r, _| {
+        r.app.side_tools(20).rows.iter().position(|row| row.name == "jed")
+    });
+    let jed = jed.expect("jed's own log row is always listed");
+    let at = row_point(&root, &cx, jed);
+    click_at(&mut cx, at);
+    let selected = root.read_with(&cx, |r, _| {
+        let rows = r.app.tools_rows();
+        r.app.tools_view.selected_row(&rows)
+    });
+    assert_eq!(selected, Some(jed));
+}
+
+/// A query longer than its input scrolls sideways to keep the caret in view, and a press at the
+/// input's left edge maps through that scroll to a byte offset past the start of the text.
+#[gpui::test]
+fn gui_g_search_field_press_maps_through_the_scroll(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = searched(cx);
+    cx.simulate_input(&"x".repeat(80));
+    cx.run_until_parked();
+    let (left, scroll) = root.read_with(&cx, |r, _| {
+        let fields = r.fields.borrow();
+        let g = fields.iter().next().expect("the query field registered its text");
+        (g.left, g.scroll)
+    });
+    assert!(scroll > gpui::px(0.), "the caret at the end scrolled the text");
+    let y = side_state(&root, &cx).layout.body_top + gpui::px(ROW_H * 0.5);
+    press(&mut cx, point(left + gpui::px(0.5), y), 1);
+    release(&mut cx, point(left + gpui::px(0.5), y));
+    let cursor = root.read_with(&cx, |r, _| r.app.search_view.query.cursor);
+    assert!(
+        cursor > 10 && cursor < 83,
+        "the left edge shows text past the start, got {cursor}"
+    );
+}

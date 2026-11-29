@@ -7,6 +7,7 @@
 //! one window whose `Root` view owns the `App`.
 
 mod editor;
+mod field;
 mod font;
 #[cfg(test)]
 mod gui_tests;
@@ -14,6 +15,8 @@ mod input;
 mod keys;
 mod root;
 mod side;
+mod side_search;
+mod side_tools;
 
 use std::process::ExitCode;
 

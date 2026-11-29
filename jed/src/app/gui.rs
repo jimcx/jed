@@ -27,9 +27,11 @@ use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideH
 use crate::layout::{GroupId, SidePanel, bar_and_rest};
 use crate::mouse_target::{DragPoint, EditorHit, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
 use crate::scm_rows::{self, ScmRow, scm_rows};
+use crate::search_rows::{self, SideSearch, field_text, result_rows};
 use crate::selection::{Selection, Selections};
 use crate::side_sections::split;
 use crate::tab_bar::{TabBar, tab_bar};
+use crate::tools_rows::{ToolRow, tool_rows};
 use jtui::split::Divider;
 
 /// What woke the event loop: a background result or a timer that came due. Hand it to
@@ -632,6 +634,17 @@ pub struct SideScm {
     pub history: Option<SideHistory>,
 }
 
+/// The Tools view as the side panel draws it.
+#[derive(Debug, Clone)]
+pub struct SideTools {
+    /// The visible rows (`scroll..`).
+    pub rows: Vec<ToolRow>,
+    pub count: usize,
+    pub scroll: usize,
+    /// The side panel has the keyboard (the selection shows in its active colour).
+    pub focused: bool,
+}
+
 /// Where a side panel pointer event lands beyond its target: the panel's width a border drag
 /// would set, and the numbers a history divider drag needs (rows of the body, as `split` counts).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -642,6 +655,8 @@ pub struct SidePoint {
     pub to_bottom: u16,
     /// The body's rows.
     pub body: u16,
+    /// A text field drag's offset in the field's text (byte).
+    pub field: usize,
 }
 
 impl SidePoint {
@@ -831,12 +846,122 @@ impl App {
         out
     }
 
+    /// Fits the Search view to a body of `rows` rows (the header: inputs, messages, summary; the
+    /// results under it) and gives what it shows: the GUI's `ui::search`. `cols` is the panel's
+    /// width in cells (a result line is cut to it).
+    pub fn side_search(&mut self, rows: usize, cols: u16) -> SideSearch {
+        let panel_focus = self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none();
+        let view = &self.search_view;
+        let results = self.search.as_ref().filter(|_| view.error.is_none());
+        let pending = view.deadline().is_some();
+        let mut summary = None;
+        let mut warning = None;
+        match results {
+            Some(r) if !r.query.pattern.is_empty() || pending => {
+                summary = Some(search_rows::summary(r, pending));
+                if r.truncated {
+                    warning = Some(format!(
+                        "Results truncated at {} matches",
+                        search_rows::thousands(crate::workspace_search::MAX_MATCHES)
+                    ));
+                }
+            }
+            None if pending => summary = Some("Searching…".to_string()),
+            _ => {}
+        }
+        let error = view.error.as_ref().map(|e| e.to_string());
+        let header = SideSearch::header_rows(
+            view.replacing,
+            view.details,
+            error.is_some(),
+            summary.is_some(),
+            warning.is_some(),
+        );
+        let list_rows = rows.saturating_sub(header);
+        let mut out = SideSearch {
+            replacing: view.replacing,
+            details: view.details,
+            toggles: [
+                view.options.case_sensitive,
+                view.options.whole_word,
+                view.options.regex,
+                view.include_ignored,
+            ],
+            details_lit: view.details || view.hidden_filter(),
+            query: field_text(&view.query),
+            replace: field_text(&view.replace),
+            include: field_text(&view.include),
+            exclude: field_text(&view.exclude),
+            input: view.input,
+            focused: panel_focus,
+            list_focused: view.list_focused,
+            error,
+            summary,
+            warning,
+            list_rows,
+            count: 0,
+            scroll: 0,
+            rows: Vec::new(),
+        };
+        let (Some(results), true) = (self.search.as_ref().filter(|_| out.error.is_none()), list_rows > 0) else {
+            return out;
+        };
+        let view = &mut self.search_view;
+        view.fit(results, list_rows);
+        let top = view.scroll(results);
+        let with = view.replacement(results);
+        let preview = with.as_ref().zip(results.matcher.as_ref()).map(|(w, m)| (m, w));
+        let text_cols = usize::from(cols).saturating_sub(usize::from(search_rows::LINE_INDENT) + 5);
+        out.count = crate::grouped::row_count(&results.files);
+        out.scroll = top;
+        out.rows = result_rows(
+            results,
+            top,
+            list_rows,
+            view.selected_row(results),
+            view.hover.as_ref(),
+            text_cols,
+            preview,
+        );
+        out
+    }
+
+    /// The Search results row under the pointer (its buttons show).
+    pub fn search_hovered(&self) -> Option<&crate::grouped::RowKey> {
+        self.search_view.hover.as_ref()
+    }
+
+    /// Fits the Tools view to a body of `rows` rows and gives what it shows: the GUI's
+    /// `ui::tools`. Notes the error counts drawn.
+    pub fn side_tools(&mut self, rows: usize) -> SideTools {
+        let panel_focus = self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none();
+        let errors = self.logs.error_counts();
+        let all = self.tools_rows();
+        self.tools_view.errors_drawn = errors;
+        let view = &mut self.tools_view;
+        view.fit(&all, rows);
+        let top = view.scroll(&all);
+        let selected = view.selected_row(&all);
+        SideTools {
+            rows: tool_rows(&all, top, rows, selected),
+            count: all.len(),
+            scroll: top,
+            focused: panel_focus,
+        }
+    }
+
     /// Whether a drag that started in the side panel (its border, an Explorer row) is in
     /// progress: the frontend then sends the pointer's moves and release to `side_mouse`.
     pub fn side_dragging(&self) -> bool {
         matches!(
             self.drag,
-            Some(Drag::SideBorder | Drag::Explorer(_) | Drag::HistoryDivider | Drag::FileHistoryDivider)
+            Some(
+                Drag::SideBorder
+                    | Drag::Explorer(_)
+                    | Drag::HistoryDivider
+                    | Drag::FileHistoryDivider
+                    | Drag::Field(super::mouse::FieldTarget::Search(_))
+            )
         )
     }
 
@@ -858,6 +983,7 @@ impl App {
                     body: at.body,
                 },
                 Some(Drag::Explorer(_)) => DragPoint::Target(Box::new(target.clone())),
+                Some(Drag::Field(_)) => DragPoint::Field(at.field),
                 _ => DragPoint::None,
             };
             match action.kind {

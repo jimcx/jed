@@ -79,8 +79,8 @@ mod touch;
 mod workspace_search;
 
 pub use gui::{
-    ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupFrame, SideExplorer, SidePoint, SideScm, Wake,
-    WorkspaceFrame,
+    ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupFrame, SideExplorer, SidePoint, SideScm,
+    SideTools, Wake, WorkspaceFrame,
 };
 pub use mode::Mode;
 
