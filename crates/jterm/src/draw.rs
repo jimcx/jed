@@ -309,25 +309,25 @@ mod tests {
 
     /// The shared widget keys with Dark+ colours, as an app's theme starts from.
     fn theme() -> jtui::theme::Theme {
-        jtui::theme::Theme::new(jtui::theme::widget_entries(true), true)
+        jtui::theme::Theme::new(jtui::theme::widget_entries(), true)
     }
 
     /// The widget keys plus distinct backgrounds for the editor keys the drawing reads, so a
     /// wrong key paints a wrong colour.
     fn full_theme() -> jtui::theme::Theme {
-        use ratatui::style::{Color, Style};
-        let bg = |r| Style::new().bg(Color::Rgb(r, 0, 0));
+        use jtui::style::{Rgb, Style};
+        let bg = |r| Style::new().bg(Rgb(r, 0, 0));
         let own = [
             ("editor", Style::new()),
             ("editor.selection", bg(10)),
             ("editor.findMatchHighlight", bg(20)),
             ("editor.findMatch", bg(30)),
-            ("dialog", Style::new().bg(Color::Rgb(40, 0, 0))),
-            ("palette.detail", Style::new().fg(Color::Rgb(0, 50, 0))),
+            ("dialog", Style::new().bg(Rgb(40, 0, 0))),
+            ("palette.detail", Style::new().fg(Rgb(0, 50, 0))),
             ("find.option", Style::new()),
             ("find.option.active", Style::new()),
         ];
-        jtui::theme::Theme::new(jtui::theme::widget_entries(true).into_iter().chain(own), true)
+        jtui::theme::Theme::new(jtui::theme::widget_entries().into_iter().chain(own), true)
     }
 
     /// The search paints its matches in `editor.findMatchHighlight` and the current one in

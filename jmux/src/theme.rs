@@ -1,12 +1,12 @@
 //! jmux's colours: Dark+ for the keys the shared widgets and `jterm::draw` read, plus the status bar's.
 //! The only file here that names a colour.
 
-use jtui::theme::{Theme, rgb, widget_entries};
-use ratatui::style::Style;
+use jtui::style::{Rgb, Style};
+use jtui::theme::{Theme, widget_entries};
 
 /// The theme for a client that shows 24-bit colour (`truecolor`) or the 256 colours.
 pub fn dark_plus(truecolor: bool) -> Theme {
-    let c = |hex: u32| rgb(hex, truecolor);
+    let c = Rgb::hex;
     let fg_bg = |fg: u32, bg: u32| Style::new().fg(c(fg)).bg(c(bg));
     // The keys of `jterm::draw::KEYS` that `widget_entries` doesn't have.
     let own = vec![
@@ -46,7 +46,7 @@ pub fn dark_plus(truecolor: bool) -> Theme {
         // A closed terminal's rows.
         ("commands.closed", Style::new().fg(c(0x5A5A5A))),
     ];
-    Theme::new(widget_entries(truecolor).into_iter().chain(own), truecolor)
+    Theme::new(widget_entries().into_iter().chain(own), truecolor)
 }
 
 #[cfg(test)]

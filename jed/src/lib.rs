@@ -79,6 +79,8 @@ mod grouped;
 mod gui_b_tests;
 #[cfg(test)]
 mod gui_c_tests;
+#[cfg(test)]
+mod gui_d_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;

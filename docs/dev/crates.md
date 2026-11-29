@@ -30,8 +30,8 @@ setup, `Identity`, `CursorShape`), `scrollbar` (model) and `scrollbar_draw` (bar
 `style::Styles` trait: `Theme` implements it), `field` (`TextField`) with `field_draw` (`draw_field`: one input row, scrolled, placeholder, selection) and `text` (its `&str` grapheme and word
 steps), `context_menu` (generic over the command type; jed aliases it to `Command`), `split` (the split tree,
 `Divider`, `SplitDir`, `DropSide`, `MIN_GROUP_*`; serde form is the session file's), `borders` (junction glyphs,
-colours via `Styles`), `theme` (`Theme::new(entries, truecolor)`: `get` / `find` / `dim` / `ansi` /
-`terminal_cell`, `rgb`, `squiggle`, 256-colour fallback; `widget_entries`: the keys the shared widgets read,
+colours via `Styles`), `style` (the neutral `Style { fg, bg, underline: Option<Rgb>, mods: Mods }` entries are written in; the `theme.rs` files alone name colours), `theme` (`Theme::new(entries, truecolor)` stores neutral styles and converts to ratatui once (`get` / `find`, 24-bit or the nearest of 256); `style(key)` is the neutral RGB for the GUI; `dim` / `ansi` /
+`terminal_cell`, `rgb`, `squiggle`; `widget_entries()`: the keys the shared widgets read,
 which an app's theme starts from; jed's `Theme` wraps it and adds the editor / syntax entries), `keymap`
 (`KeyCombo`, `Platform`, `Source`, `Binding<Ctx, Cmd>`, `Keymap<Ctx, Cmd>` and the keybindings file reader,
 generic over the app's `KeyContext` / `KeyCommand` types; defaults and the file name are passed in).

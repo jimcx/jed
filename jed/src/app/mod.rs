@@ -878,11 +878,42 @@ impl App {
                 break;
             }
             terminal.draw(|f| ui::render(f, self))?;
-            // The frame fitted the previews and scrolled the sources.
-            self.sync_markdown();
-            self.sync_hex_pages();
+            self.after_frame();
         }
         Ok(())
+    }
+
+    /// The steps before a frame is drawn, once per turn (so a burst of keys is one incremental
+    /// re-parse): the `sync_*` of every area, then the log errors and tool logs. The TUI's `run`,
+    /// the GUI's pump, `pump` and `settle` all call it.
+    pub fn before_frame(&mut self) {
+        self.sync_syntax();
+        self.sync_servers();
+        self.sync_quick_diff();
+        self.sync_spell();
+        self.sync_blame();
+        self.sync_diffs();
+        self.sync_markdown();
+        self.sync_hex_pages();
+        self.sync_commit_tabs();
+        self.sync_git_history();
+        self.sync_branch_history();
+        self.sync_file_history();
+        self.sync_backups();
+        self.report_log_errors();
+        self.sync_logs();
+    }
+
+    /// The steps after each drawn frame: the previews were fitted and the sources scrolled by it
+    /// (`sync_markdown`), the hex tabs' pages follow the view (`sync_hex_pages`).
+    pub fn after_frame(&mut self) {
+        self.sync_markdown();
+        self.sync_hex_pages();
+    }
+
+    /// The step at the end of an event loop turn, drawn or not: the crash backups' snapshot.
+    pub fn end_turn(&mut self) {
+        self.update_crash_snapshot();
     }
 
     pub async fn run(&mut self, terminal: &mut Term) -> anyhow::Result<()> {
@@ -894,22 +925,7 @@ impl App {
                 self.shutdown().await;
                 return Ok(());
             }
-            // Once per turn, so a burst of keys is one incremental re-parse.
-            self.sync_syntax();
-            self.sync_servers();
-            self.sync_quick_diff();
-            self.sync_spell();
-            self.sync_blame();
-            self.sync_diffs();
-            self.sync_markdown();
-            self.sync_hex_pages();
-            self.sync_commit_tabs();
-            self.sync_git_history();
-            self.sync_branch_history();
-            self.sync_file_history();
-            self.sync_backups();
-            self.report_log_errors();
-            self.sync_logs();
+            self.before_frame();
             if self.needs_redraw {
                 let t = Instant::now();
                 self.redraw(terminal)?;
@@ -917,8 +933,8 @@ impl App {
                     tracing::warn!(elapsed_ms = t.elapsed().as_millis() as u64, "slow frame");
                 }
             }
-            if self.pointer != pointer {
-                pointer = self.pointer;
+            if self.pointer() != pointer {
+                pointer = self.pointer();
                 crate::terminal::set_pointer(terminal.backend_mut(), pointer)?;
             }
             self.sync_cursor_shape(terminal.backend_mut())?;
@@ -944,7 +960,7 @@ impl App {
                     _ = std::future::ready(()) => break,
                 }
             }
-            self.update_crash_snapshot();
+            self.end_turn();
         }
     }
 
@@ -1127,12 +1143,23 @@ impl App {
     /// Re-sends the window's OSC 2 title when a `.workspace` reload changed `[window] title`
     /// (the title stack was pushed at start; this never pushes it again).
     pub fn sync_window_title(&mut self, out: &mut impl std::io::Write) -> std::io::Result<()> {
-        if self.title_dirty {
+        if self.take_title().is_some() {
             out.write_all(self.identity.title_sequence().as_bytes())?;
             out.flush()?;
-            self.title_dirty = false;
         }
         Ok(())
+    }
+
+    /// The window title's text once after `[window] title` changed (a `.workspace` reload), else
+    /// `None`; the GUI sets its window title from it, the TUI sends it as OSC 2
+    /// (`sync_window_title`).
+    pub fn take_title(&mut self) -> Option<String> {
+        std::mem::take(&mut self.title_dirty).then(|| self.identity.title_text())
+    }
+
+    /// The mouse pointer's shape wanted now; a frontend applies it when it changes.
+    pub fn pointer(&self) -> crate::terminal::Pointer {
+        self.pointer
     }
 
     /// The whitespace the editor draws: the `render_whitespace` setting, or — after "View: Toggle
@@ -1218,7 +1245,7 @@ impl App {
         }
     }
 
-    fn handle_event(&mut self, ev: Event) {
+    pub fn handle_event(&mut self, ev: Event) {
         // A pointer move draws nothing by itself: every handler it reaches sets `needs_redraw`
         // when what it shows changed (hover rows, popups, tooltips, scroll bar thumbs).
         let moved = matches!(&ev, Event::Mouse(m) if m.kind == crossterm::event::MouseEventKind::Moved);
@@ -2294,21 +2321,7 @@ impl App {
         while let Ok(msg) = self.rx.try_recv() {
             self.handle_app_event(msg);
         }
-        self.sync_syntax();
-        self.sync_servers();
-        self.sync_quick_diff();
-        self.sync_spell();
-        self.sync_blame();
-        self.sync_diffs();
-        self.sync_markdown();
-        self.sync_hex_pages();
-        self.sync_commit_tabs();
-        self.sync_git_history();
-        self.sync_branch_history();
-        self.sync_file_history();
-        self.sync_backups();
-        self.report_log_errors();
-        self.sync_logs();
+        self.before_frame();
     }
 
     /// Whether something asked for a redraw since the last call (clears it, as a frame would).
@@ -2343,21 +2356,7 @@ impl App {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             // As the event loop does each turn.
-            self.sync_syntax();
-            self.sync_servers();
-            self.sync_quick_diff();
-            self.sync_spell();
-            self.sync_blame();
-            self.sync_diffs();
-            self.sync_markdown();
-            self.sync_hex_pages();
-            self.sync_commit_tabs();
-            self.sync_git_history();
-            self.sync_branch_history();
-            self.sync_file_history();
-            self.sync_backups();
-            self.report_log_errors();
-            self.sync_logs();
+            self.before_frame();
             if done(self) {
                 break;
             }

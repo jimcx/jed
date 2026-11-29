@@ -7,8 +7,11 @@ use std::collections::HashMap;
 
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::style::{Mods, Rgb, Style as Neutral};
+
 pub struct Theme {
-    styles: HashMap<&'static str, Style>,
+    /// Each key's neutral style and its ratatui conversion (made once in `new`, so `get` is a lookup).
+    styles: HashMap<&'static str, (Neutral, Style)>,
     /// Terminal panes' colours (`terminal_cell`).
     terminal: TerminalColors,
 }
@@ -46,17 +49,20 @@ pub const ANSI_RESET: &str = "\x1b[0m";
 
 impl Theme {
     /// A theme of `entries` (a later entry replaces an earlier one with the same key).
-    /// `truecolor` says whether the terminal shows 24-bit colour (the entries were built for
-    /// it, see `rgb`): it picks how `terminal_cell` maps RGB cells.
-    pub fn new(entries: impl IntoIterator<Item = (&'static str, Style)>, truecolor: bool) -> Self {
-        let styles: HashMap<&'static str, Style> = entries.into_iter().collect();
-        let fg = |key: &str| styles.get(key).and_then(|s| s.fg).unwrap_or(Color::Reset);
+    /// `truecolor` says whether the terminal shows 24-bit colour: `get` and `find` convert the
+    /// entries to ratatui in it (or the nearest 256 colours), and `terminal_cell` maps RGB cells.
+    pub fn new(entries: impl IntoIterator<Item = (&'static str, Neutral)>, truecolor: bool) -> Self {
+        let styles: HashMap<&'static str, (Neutral, Style)> = entries
+            .into_iter()
+            .map(|(k, s)| (k, (s, s.to_ratatui(truecolor))))
+            .collect();
+        let fg = |key: &str| styles.get(key).and_then(|s| s.1.fg).unwrap_or(Color::Reset);
         let terminal = TerminalColors {
             ansi: ANSI_KEYS.map(fg),
             fg: fg("terminal.foreground"),
             bg: styles
                 .get("terminal.background")
-                .and_then(|s| s.bg)
+                .and_then(|s| s.1.bg)
                 .unwrap_or(Color::Reset),
             truecolor,
         };
@@ -69,7 +75,7 @@ impl Theme {
     }
 
     pub fn get(&self, key: &str) -> Style {
-        self.styles.get(key).copied().unwrap_or_else(|| {
+        self.styles.get(key).map(|e| e.1).unwrap_or_else(|| {
             tracing::warn!(key, "missing theme key");
             Style::default()
         })
@@ -77,7 +83,12 @@ impl Theme {
 
     /// `key`'s style, `None` (and no warning) when the theme doesn't define it.
     pub fn find(&self, key: &str) -> Option<Style> {
-        self.styles.get(key).copied()
+        self.styles.get(key).map(|e| e.1)
+    }
+
+    /// `key`'s neutral style (RGB colours whatever the terminal's depth), `None` when undefined.
+    pub fn style(&self, key: &str) -> Option<Neutral> {
+        self.styles.get(key).map(|e| e.0)
     }
 
     /// `style` dimmed for code the server says is compiled out: its foreground (the editor's when
@@ -147,21 +158,21 @@ impl Theme {
 
 /// The Dark+ entries for the keys the shared widgets read: the scroll bar thumb, border lines, the
 /// tab bar, text fields, context menus and terminal panes (default colours and the ANSI palette).
-/// Every app's theme starts from these (`Theme::new(widget_entries(t).into_iter().chain(its own), t)`)
-/// and must not repeat a key. `truecolor` picks RGB colours or the nearest of the 256.
-pub fn widget_entries(truecolor: bool) -> Vec<(&'static str, Style)> {
-    let c = |hex: u32| rgb(hex, truecolor);
-    let fg_bg = |fg: u32, bg: u32| Style::new().fg(c(fg)).bg(c(bg));
+/// Every app's theme starts from these (`Theme::new(widget_entries().into_iter().chain(its own), t)`)
+/// and must not repeat a key.
+pub fn widget_entries() -> Vec<(&'static str, Neutral)> {
+    let c = Rgb::hex;
+    let fg_bg = |fg: u32, bg: u32| Neutral::new().fg(c(fg)).bg(c(bg));
     vec![
         // The editors' scroll bar thumb (its track is the editor's background): Dark+'s
         // translucent sliders blended over the editor — #79797966, hover #646464B3, while
         // dragged #BFBFBF66.
-        ("scrollbarSlider.background", Style::new().bg(c(0x424242))),
-        ("scrollbarSlider.hoverBackground", Style::new().bg(c(0x4F4F4F))),
-        ("scrollbarSlider.activeBackground", Style::new().bg(c(0x5E5E5E))),
+        ("scrollbarSlider.background", Neutral::new().bg(c(0x424242))),
+        ("scrollbarSlider.hoverBackground", Neutral::new().bg(c(0x4F4F4F))),
+        ("scrollbarSlider.activeBackground", Neutral::new().bg(c(0x5E5E5E))),
         ("dialog.input", fg_bg(0xCCCCCC, 0x3C3C3C)),
-        ("sideBar.border", Style::new().fg(c(0x3C3C3C))),
-        ("tabBar", Style::new().bg(c(0x252526))),
+        ("sideBar.border", Neutral::new().fg(c(0x3C3C3C))),
+        ("tabBar", Neutral::new().bg(c(0x252526))),
         ("tab.active", fg_bg(0xFFFFFF, 0x1E1E1E)),
         ("tab.inactive", fg_bg(0x969696, 0x2D2D2D)),
         ("tab.unfocusedActive", fg_bg(0x8F8F8F, 0x1E1E1E)),
@@ -173,47 +184,82 @@ pub fn widget_entries(truecolor: bool) -> Vec<(&'static str, Style)> {
         ("tab.groupNumber", fg_bg(0x6E6E6E, 0x252526)),
         // A shell tab's state glyph: `○` at the prompt, `●` while a command runs, and a red
         // `○` when the last command failed.
-        ("tab.shellRunning", Style::new().fg(c(0x3794FF))),
-        ("tab.shellIdle", Style::new().fg(c(0x858585))),
-        ("tab.shellError", Style::new().fg(c(0xF48771))),
+        ("tab.shellRunning", Neutral::new().fg(c(0x3794FF))),
+        ("tab.shellIdle", Neutral::new().fg(c(0x858585))),
+        ("tab.shellError", Neutral::new().fg(c(0xF48771))),
         // Where a dragged tab would land on a tab bar (VS Code's `tab.dropBorder`).
         ("tab.dropMarker", fg_bg(0xFFFFFF, 0x007ACC)),
         ("editorGroup.border", fg_bg(0x444444, 0x1E1E1E)),
-        ("tab.deleted", Style::new().add_modifier(Modifier::CROSSED_OUT)),
-        ("panel.border", Style::new().fg(c(0x4B4B4B))),
+        ("tab.deleted", Neutral::new().add_modifier(Mods::CROSSED_OUT)),
+        ("panel.border", Neutral::new().fg(c(0x4B4B4B))),
         // Terminal panes (Dark+'s integrated terminal: its foreground, the panel's background,
         // the ANSI palette), and their tabs' state marks.
-        ("terminal.foreground", Style::new().fg(c(0xCCCCCC))),
-        ("terminal.background", Style::new().bg(c(0x1E1E1E))),
-        ("terminal.ansiBlack", Style::new().fg(c(0x000000))),
-        ("terminal.ansiRed", Style::new().fg(c(0xCD3131))),
-        ("terminal.ansiGreen", Style::new().fg(c(0x0DBC79))),
-        ("terminal.ansiYellow", Style::new().fg(c(0xE5E510))),
-        ("terminal.ansiBlue", Style::new().fg(c(0x2472C8))),
-        ("terminal.ansiMagenta", Style::new().fg(c(0xBC3FBC))),
-        ("terminal.ansiCyan", Style::new().fg(c(0x11A8CD))),
-        ("terminal.ansiWhite", Style::new().fg(c(0xE5E5E5))),
-        ("terminal.ansiBrightBlack", Style::new().fg(c(0x666666))),
-        ("terminal.ansiBrightRed", Style::new().fg(c(0xF14C4C))),
-        ("terminal.ansiBrightGreen", Style::new().fg(c(0x23D18B))),
-        ("terminal.ansiBrightYellow", Style::new().fg(c(0xF5F543))),
-        ("terminal.ansiBrightBlue", Style::new().fg(c(0x3B8EEA))),
-        ("terminal.ansiBrightMagenta", Style::new().fg(c(0xD670D6))),
-        ("terminal.ansiBrightCyan", Style::new().fg(c(0x29B8DB))),
-        ("terminal.ansiBrightWhite", Style::new().fg(c(0xE5E5E5))),
+        ("terminal.foreground", Neutral::new().fg(c(0xCCCCCC))),
+        ("terminal.background", Neutral::new().bg(c(0x1E1E1E))),
+        ("terminal.ansiBlack", Neutral::new().fg(c(0x000000))),
+        ("terminal.ansiRed", Neutral::new().fg(c(0xCD3131))),
+        ("terminal.ansiGreen", Neutral::new().fg(c(0x0DBC79))),
+        ("terminal.ansiYellow", Neutral::new().fg(c(0xE5E510))),
+        ("terminal.ansiBlue", Neutral::new().fg(c(0x2472C8))),
+        ("terminal.ansiMagenta", Neutral::new().fg(c(0xBC3FBC))),
+        ("terminal.ansiCyan", Neutral::new().fg(c(0x11A8CD))),
+        ("terminal.ansiWhite", Neutral::new().fg(c(0xE5E5E5))),
+        ("terminal.ansiBrightBlack", Neutral::new().fg(c(0x666666))),
+        ("terminal.ansiBrightRed", Neutral::new().fg(c(0xF14C4C))),
+        ("terminal.ansiBrightGreen", Neutral::new().fg(c(0x23D18B))),
+        ("terminal.ansiBrightYellow", Neutral::new().fg(c(0xF5F543))),
+        ("terminal.ansiBrightBlue", Neutral::new().fg(c(0x3B8EEA))),
+        ("terminal.ansiBrightMagenta", Neutral::new().fg(c(0xD670D6))),
+        ("terminal.ansiBrightCyan", Neutral::new().fg(c(0x29B8DB))),
+        ("terminal.ansiBrightWhite", Neutral::new().fg(c(0xE5E5E5))),
         // The context menu: a shade lighter than the editor, a filled selected row.
-        ("menu.background", Style::new().bg(c(0x252526))),
-        ("menu.foreground", Style::new().fg(c(0xCCCCCC))),
-        ("menu.selectionBackground", Style::new().bg(c(0x04395E))),
-        ("menu.selectionForeground", Style::new().fg(c(0xFFFFFF))),
-        ("menu.disabledForeground", Style::new().fg(c(0x6E6E6E))),
-        ("menu.separator", Style::new().fg(c(0x454545))),
+        ("menu.background", Neutral::new().bg(c(0x252526))),
+        ("menu.foreground", Neutral::new().fg(c(0xCCCCCC))),
+        ("menu.selectionBackground", Neutral::new().bg(c(0x04395E))),
+        ("menu.selectionForeground", Neutral::new().fg(c(0xFFFFFF))),
+        ("menu.disabledForeground", Neutral::new().fg(c(0x6E6E6E))),
+        ("menu.separator", Neutral::new().fg(c(0x454545))),
     ]
 }
 
+/// `style` as a ratatui style: RGB colours as they are with `truecolor`, else the nearest of the 256.
+pub fn to_ratatui(style: Neutral, truecolor: bool) -> Style {
+    let color = |c: Rgb| {
+        if truecolor {
+            Color::Rgb(c.0, c.1, c.2)
+        } else {
+            Color::Indexed(to_ansi256(c.0, c.1, c.2))
+        }
+    };
+    let mut modifier = Modifier::empty();
+    for (bit, m) in [
+        (Mods::BOLD, Modifier::BOLD),
+        (Mods::ITALIC, Modifier::ITALIC),
+        (Mods::UNDERLINED, Modifier::UNDERLINED),
+        (Mods::REVERSED, Modifier::REVERSED),
+        (Mods::CROSSED_OUT, Modifier::CROSSED_OUT),
+        (Mods::DIM, Modifier::DIM),
+    ] {
+        if style.mods.contains(bit) {
+            modifier |= m;
+        }
+    }
+    let mut s = Style::new().add_modifier(modifier);
+    if let Some(c) = style.fg {
+        s = s.fg(color(c));
+    }
+    if let Some(c) = style.bg {
+        s = s.bg(color(c));
+    }
+    if let Some(c) = style.underline {
+        s = s.underline_color(color(c));
+    }
+    s
+}
+
 /// An underline in `color`, the text's own colour kept.
-pub fn squiggle(color: Color) -> Style {
-    Style::new().underline_color(color).add_modifier(Modifier::UNDERLINED)
+pub fn squiggle(color: Rgb) -> Neutral {
+    Neutral::new().underline_color(color).add_modifier(Mods::UNDERLINED)
 }
 
 /// Whether the terminal advertises 24-bit colour.
@@ -282,19 +328,19 @@ mod tests {
 
     /// The widget entries plus the keys `dim` reads (the editor's colours, the inactive fallback).
     fn test_theme(truecolor: bool) -> Theme {
-        let c = |hex: u32| rgb(hex, truecolor);
+        let c = Rgb::hex;
         let extra = [
-            ("editor", Style::new().fg(c(0xD4D4D4)).bg(c(0x1E1E1E))),
-            ("semantic.inactive", Style::new().fg(c(0x5A5A5A))),
-            ("keyword", Style::new().fg(c(0x569CD6))),
+            ("editor", Neutral::new().fg(c(0xD4D4D4)).bg(c(0x1E1E1E))),
+            ("semantic.inactive", Neutral::new().fg(c(0x5A5A5A))),
+            ("keyword", Neutral::new().fg(c(0x569CD6))),
         ];
-        Theme::new(widget_entries(truecolor).into_iter().chain(extra), truecolor)
+        Theme::new(widget_entries().into_iter().chain(extra), truecolor)
     }
 
     /// `widget_entries` has no repeated key and defines every key `Theme::new` reads.
     #[test]
     fn widget_entries_are_unique_and_cover_the_terminal_keys() {
-        let entries = widget_entries(true);
+        let entries = widget_entries();
         let mut keys: Vec<&str> = entries.iter().map(|(k, _)| *k).collect();
         let total = keys.len();
         keys.sort_unstable();
@@ -303,7 +349,7 @@ mod tests {
         for k in ANSI_KEYS.iter().chain(&["terminal.foreground", "terminal.background"]) {
             assert!(keys.contains(k), "{k} missing");
         }
-        assert_eq!(widget_entries(false).len(), total);
+        assert_eq!(widget_entries().len(), total);
         assert!(test_theme(false).find("scrollbarSlider.background").is_some());
         assert!(test_theme(true).truecolor() && !test_theme(false).truecolor());
     }
@@ -311,11 +357,11 @@ mod tests {
     /// A later entry replaces an earlier one with the same key.
     #[test]
     fn later_entries_win() {
-        let first = Style::new().fg(Color::Rgb(1, 2, 3));
-        let second = Style::new().fg(Color::Rgb(4, 5, 6));
+        let first = Neutral::new().fg(Rgb(1, 2, 3));
+        let second = Neutral::new().fg(Rgb(4, 5, 6));
         let theme = Theme::new([("k", first), ("other", first), ("k", second)], true);
-        assert_eq!(theme.find("k"), Some(second));
-        assert_eq!(theme.find("other"), Some(first));
+        assert_eq!(theme.find("k"), Some(second.to_ratatui(true)));
+        assert_eq!(theme.find("other"), Some(first.to_ratatui(true)));
         assert_eq!(theme.find("missing"), None);
     }
 
@@ -342,14 +388,15 @@ mod tests {
     /// `ansi` writes the modifiers then the foreground in the theme's colour depth; nothing for a style without any.
     #[test]
     fn ansi_escapes_follow_the_style() {
-        let styled = Style::new()
-            .fg(Color::Rgb(1, 2, 3))
-            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
-        let indexed = Style::new().fg(Color::Indexed(42)).add_modifier(Modifier::ITALIC);
-        let theme = Theme::new([("a", styled), ("b", indexed), ("c", Style::new())], true);
+        let styled = Neutral::new()
+            .fg(Rgb(1, 2, 3))
+            .add_modifier(Mods::BOLD | Mods::UNDERLINED);
+        let italic = Neutral::new().fg(Rgb(0, 0x7A, 0xCC)).add_modifier(Mods::ITALIC);
+        let entries = [("a", styled), ("b", italic), ("c", Neutral::new())];
+        let theme = Theme::new(entries, true);
         assert_eq!(theme.ansi("a"), "\x1b[1;4;38;2;1;2;3m");
-        assert_eq!(theme.ansi("b"), "\x1b[3;38;5;42m");
         assert_eq!(theme.ansi("c"), "");
+        assert_eq!(Theme::new(entries, false).ansi("b"), "\x1b[3;38;5;32m");
     }
 
     #[test]
@@ -395,6 +442,35 @@ mod tests {
                 assert!(matches!(key_fg("terminal.ansiRed"), Color::Indexed(_)));
             }
         }
+    }
+
+    /// RGB becomes `Color::Rgb` with truecolor and the nearest 256-colour index without, the
+    /// modifiers and underline colour along; `Theme::style` stays RGB while `get` is indexed.
+    #[test]
+    fn neutral_style_converts_to_ratatui() {
+        let s = Neutral::new()
+            .fg(Rgb::hex(0x007ACC))
+            .bg(Rgb(1, 2, 3))
+            .underline_color(Rgb::hex(0xF14C4C))
+            .add_modifier(Mods::BOLD | Mods::CROSSED_OUT);
+        let t = s.to_ratatui(true);
+        assert_eq!(t.fg, Some(Color::Rgb(0, 0x7A, 0xCC)));
+        assert_eq!(t.bg, Some(Color::Rgb(1, 2, 3)));
+        assert_eq!(t.underline_color, Some(Color::Rgb(0xF1, 0x4C, 0x4C)));
+        assert_eq!(t.add_modifier, Modifier::BOLD | Modifier::CROSSED_OUT);
+        let low = s.to_ratatui(false);
+        assert_eq!(low.fg, Some(Color::Indexed(32)));
+        assert!(matches!(low.bg, Some(Color::Indexed(_))));
+        assert_eq!(low.add_modifier, t.add_modifier);
+        assert_eq!(Neutral::new().to_ratatui(true), Style::new());
+
+        let theme = test_theme(false);
+        assert_eq!(theme.style("keyword").unwrap().fg, Some(Rgb(0x56, 0x9C, 0xD6)));
+        assert_eq!(
+            theme.get("keyword").fg,
+            Some(Color::Indexed(to_ansi256(0x56, 0x9C, 0xD6)))
+        );
+        assert_eq!(theme.style("nope"), None);
     }
 
     #[test]

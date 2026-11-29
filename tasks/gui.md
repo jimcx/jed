@@ -1,7 +1,7 @@
 ---
 id: gui
 name: Native GUI (gpui)
-summary: a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI (gui-a groundwork, gui-b fitting and gui-c mouse targets done)
+summary: a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI (gui-a groundwork, gui-b fitting, gui-c mouse targets and gui-d theme / event loop done)
 status: in-progress
 priority: 0
 dependencies: []
@@ -50,9 +50,12 @@ A second frontend, `jed-gui`, drawing jed in a native window with gpui (Zed's GP
       - Done: `jed/src/mouse_target.rs` holds the neutral `MouseTarget` (model payloads: Explorer entry index, history rows, `SideHit`, `EditorHit { group, view: ViewPoint, special }`, `BarPoint`, popup rows, find / palette / cheat sheet / keys parts), `MouseAction { kind, modifiers, at, outside_side }` (`at` only for click counting, anchoring and touch) and `DragPoint`. `app/mouse_hit.rs` is the TUI resolver (`mouse_target`, `drag_point`, `mouse_action`, `pointer_at`): the only app code reading `HitMap` for the mouse. `app/mouse.rs`: `App::mouse_on` (press, wheel, move), `drag_start` / `drag_move` / `drag_end`, `route_mouse` (the TUI's way in: touch hold, `Drag::Report`, then drag or plain). Every sub-handler takes `(&MouseTarget, &MouseAction)`. End-to-end tests in `jed/src/gui_c_tests.rs`.
       - For later subtasks: the shared entry is `mouse_on` (`App::mouse(kind, x, y)` stays the cell-based test helper). `Drag` is still private in `app::mouse` and `tab_drag` is `pub(crate)`, so jed-gui reaches `drag_*` only once they are made `pub` (gui-e / gui-f). `Hit` is still the resolver's first step; `HitMap` stays in `layout.rs` (doc'd as the TUI's). Non-mouse `hits` readers left: `commit_tabs.rs` and `shell.rs` sizing, `tasks.rs` title row, `tab_drag.rs`'s terminal-strip shade (draw time).
       - Deferred: `handle_mouse` resolves both `mouse_target` and `drag_point` on each drag move (cheap; fold into one when the GUI needs it).
-    - gui-d: theme and event loop.
+    - ✅ gui-d: theme and event loop.
       - Theme: `jtui::theme` / `style` store a neutral `Style { fg, bg, mods }` with RGB colours. `theme.get` converts to ratatui at the edge, so `ui/` is unchanged.
       - Event loop: `App::run` splits into `before_frame` (the `sync_*` steps), `after_frame` (`sync_markdown`, `sync_hex_pages`, crash snapshot), `handle_event`, `handle_app_event`, `next_timer` / `on_timer`, and `title` / `pointer`. The TUI's `run` and the test `pump` / `settle` call them in place of their own copies.
+      - Done: `jtui::style` holds the neutral `Rgb`, `Mods` and `Style { fg, bg, underline, mods }` (ratatui-like builders); `jtui::theme::Theme::new` takes neutral entries, keeps each key's neutral style beside its ratatui conversion (made once, so `get` / `find` stay lookups) and `Theme::style(key)` gives the neutral (always RGB) one; `widget_entries()` / `own_entries()` lost their `truecolor` parameter. `App::before_frame` (the sync list), `after_frame` (markdown / hex pages, after each draw), `end_turn` (crash snapshot), `take_title() -> Option<String>` (the title text; the TUI wraps it as OSC 2) and `pointer()`; `run`, `pump` and `settle` share them. Tests in `jed/src/gui_d_tests.rs`.
+      - For later subtasks: the crash snapshot is `end_turn`, not part of `after_frame` (which runs up to twice a turn). `handle_event` is `pub`; `handle_app_event`, `next_timer` and `on_timer` stay private because `AppEvent` / `Timer` are (clippy `private_interfaces`).
+      - Deferred: gui-e needs public wrappers for the event / timer steps (e.g. `App::pump_app_events()`, a public next deadline and `fire_due()`), or `AppEvent` / `Timer` made visible.
     - gui-e: the window, runtime and editor.
       - Runtime: `App` lives in an `Entity`. tokio is entered for the app's lifetime, and the foreground event pump drives the frame steps.
       - Model: a neutral `editor_rows` row model is extracted from `ui/editor.rs`'s layered walk (syntax, brackets, diagnostics, spell marks, occurrences, find matches, selections, blame, gutter markers). It keeps the overlap-only, O(selections · log n) rules, and the TUI paints from it with unchanged output.
