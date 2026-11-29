@@ -123,6 +123,34 @@ async fn gui_f_overflowing_tabs_get_arrows_and_reveal_the_active_one() {
     assert!(hit.tabs.iter().all(|t| t.x1 <= 50));
 }
 
+/// A click on `‹` scrolls the bar back to earlier tabs and one on `›` forward again.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_f_clicking_the_arrows_scrolls_the_tabs() {
+    let names: Vec<String> = (0..6).map(|i| format!("file-number-{i}.txt")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (_dir, mut app) = app_with_tabs(&refs).await;
+    let shown =
+        |frame: &WorkspaceFrame| -> Vec<usize> { frame.groups[0].tab_bar.hit.tabs.iter().map(|t| t.index).collect() };
+    let frame = app.workspace_frame(50, 10);
+    let before = shown(&frame);
+    let scroll = app.groups.active_group().scroll;
+    assert!(scroll > 0, "the last tab is revealed, so the bar starts scrolled");
+    let back = frame.groups[0].tab_bar.hit.arrows.clone().unwrap().back;
+    click(&mut app, &frame, back.start, 0);
+    assert_eq!(app.groups.active_group().scroll, scroll - 1, "‹ scrolled back one tab");
+    let frame = app.workspace_frame(50, 10);
+    let after_back = shown(&frame);
+    assert_ne!(after_back, before, "other tabs are shown");
+    assert!(
+        after_back.iter().min() < before.iter().min(),
+        "earlier ones: {after_back:?}"
+    );
+    let forward = frame.groups[0].tab_bar.hit.arrows.clone().unwrap().forward;
+    click(&mut app, &frame, forward.start, 0);
+    assert_eq!(app.groups.active_group().scroll, scroll, "› scrolled forward again");
+    assert_eq!(shown(&app.workspace_frame(50, 10)), before);
+}
+
 /// Pressing a tab activates it; its `×` closes it; the pointer over the bar elsewhere focuses the
 /// group.
 #[tokio::test(flavor = "multi_thread")]
