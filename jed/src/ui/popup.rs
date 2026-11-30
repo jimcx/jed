@@ -1,7 +1,8 @@
 //! Popups anchored at a buffer position in an editor view: the hover (`ui::hover`), the
 //! completion list (`ui::completion`) and the code actions (`ui::code_action`). Their placement
-//! is `popup_place` (re-exported here); `frame` draws the border and fill. The caller draws the
-//! content and returns the rect for `HitMap` (mouse events on it don't fall through).
+//! is `popup_place` (`cell_of` re-exported here; `popup_rows` uses `place` / `Side` from
+//! there); `frame` draws the border and fill. The caller draws the content and returns the rect
+//! for `HitMap` (mouse events on it don't fall through).
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;

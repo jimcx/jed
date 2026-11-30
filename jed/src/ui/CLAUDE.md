@@ -25,7 +25,7 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `cheatsheet.rs` — the keyboard cheat sheet overlay over the editor area (columns, scroll bar, `cheatSheet.heading`)
 - `keys.rs` — the Keyboard Shortcuts view overlay: search box (or the `Press key combination…` record hint), rows in key / title / context / source columns, selection, scroll bar (`ScrollTarget::Keys`)
 - `palette.rs`, `cheatsheet.rs`, `keys.rs` paint `overlay_rows` geometry (also jed-gui's `overlay.rs`)
-- `popup.rs` — popups at a buffer position: `cell_of` / `place` live in `popup_place.rs` (re-exported), `frame`, `draw_runs`; hover, completion and code actions paint the `popup_rows` views (also jed-gui's)
+- `popup.rs` — popups at a buffer position: `cell_of` / `place` live in `popup_place.rs` (`cell_of` re-exported), `frame`, `draw_runs`; hover, completion and code actions paint the `popup_rows` views (also jed-gui's)
 - `context_menu.rs` — the context menu: borderless popup, hints from the keymap, `hits.context_menu`
 - `hover.rs`, `completion.rs`, `code_action.rs` — the hover popup, the completion list, the code action list (the lightbulb is drawn in `mod.rs`)
 - `quick_diff.rs` — the gutter's peek (removed lines, Stage, `×` close), from `popup_rows::peek_view`
