@@ -414,7 +414,6 @@ impl Element for EditorElement {
                 window.paint_quad(fill(shade, laid.shade_color));
             }
         }
-        crate::popups::paint(&laid.popups, laid.frame.origin, m, window, cx);
         if let Some(find) = laid.find.take() {
             use gpui::{ParentElement as _, Styled as _};
             let mut whole = gpui::IntoElement::into_any_element(
@@ -428,6 +427,8 @@ impl Element for EditorElement {
             whole.prepaint_as_root(bounds.origin, space, window, cx);
             whole.paint(window, cx);
         }
+        // Over the find widget, as the TUI draws them and as `workspace_target` hit-tests them.
+        crate::popups::paint(&laid.popups, laid.frame.origin, m, window, cx);
         self.root.update(cx, |root, _| root.app.after_frame());
     }
 }
