@@ -51,7 +51,7 @@ use crate::view::{TextScroll, View};
 /// if it is on screen: the wrapped rows of the lines from the view's top down to `line`, less the
 /// rows of the top line scrolled past. Only the visible lines are laid out, so a line below the
 /// view costs at most the screen's height.
-fn row_screen_row(
+pub(crate) fn row_screen_row(
     view: &mut View,
     rope: &ropey::Rope,
     revision: u64,
@@ -81,7 +81,13 @@ fn row_screen_row(
 }
 
 /// The screen row of `line`'s first row (`row_screen_row`).
-fn line_screen_row(view: &mut View, rope: &ropey::Rope, revision: u64, line: usize, tab_width: usize) -> Option<usize> {
+pub(crate) fn line_screen_row(
+    view: &mut View,
+    rope: &ropey::Rope,
+    revision: u64,
+    line: usize,
+    tab_width: usize,
+) -> Option<usize> {
     row_screen_row(view, rope, revision, line, 0, tab_width)
 }
 
@@ -467,22 +473,19 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 blame_hash = hash;
                 if let Some((g, line)) = bulb
                     && g == id
-                    && text.x >= editor_area.x + 2
-                    && let Some(row) = if wrapping {
-                        let tab_width = app.settings.for_buffer(buf).tab_width;
-                        line_screen_row(&mut tab.view, &buf.rope, buf.revision(), line, tab_width)
-                    } else {
-                        line.checked_sub(tab.view.top_line())
-                    }
-                    && row < text.height as usize
+                    && let Some(at) = crate::popup_place::bulb_rect(
+                        &mut tab.view,
+                        &buf.rope,
+                        buf.revision(),
+                        app.settings.for_buffer(buf).tab_width,
+                        crate::popup_place::BulbSpot {
+                            editor: editor_area,
+                            text,
+                            wrapping,
+                            line,
+                        },
+                    )
                 {
-                    // Over the gutter's first two cells (a space and the widest numbers' first digit).
-                    let at = Rect {
-                        x: editor_area.x,
-                        y: text.y + row as u16,
-                        width: 2,
-                        height: 1,
-                    };
                     let style = app
                         .theme
                         .get("gutter")

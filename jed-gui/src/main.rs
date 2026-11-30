@@ -14,6 +14,7 @@ mod gui_tests;
 mod input;
 mod keys;
 mod menu;
+mod popups;
 mod root;
 mod side;
 mod side_review;

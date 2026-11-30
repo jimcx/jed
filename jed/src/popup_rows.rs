@@ -1,0 +1,461 @@
+//! The rows of the editor's popups as data, with no drawing: the hover, the completion list and
+//! the code action list, each placed (`popup_place`) around its anchor cell in a group's editor
+//! area and cut into styled runs. `ui::hover` / `ui::completion` / `ui::code_action` paint them
+//! in cells, jed-gui's `EditorElement` in pixels (from `App::editor_popups`). A run's `key` is a
+//! theme key patched over the row's style (`None`: the row's own).
+
+use ratatui::layout::Rect;
+use ropey::Rope;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use crate::buffer::pos::ByteIdx;
+use crate::code_action::{self, Action};
+use crate::completion::{self, Filter};
+use crate::hover::{self, Kind};
+use crate::popup_place::{Side, place};
+
+/// Some text in one style.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupRun {
+    pub text: String,
+    pub key: Option<&'static str>,
+}
+
+/// A popup's theme keys: the box's fill and text, its border, and a selected row's background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chrome {
+    pub background: &'static str,
+    pub foreground: &'static str,
+    pub border: &'static str,
+    pub selected: Option<&'static str>,
+}
+
+const HOVER: Chrome = Chrome {
+    background: "editorHoverWidget.background",
+    foreground: "editorHoverWidget.foreground",
+    border: "editorHoverWidget.border",
+    selected: None,
+};
+const SUGGEST: Chrome = Chrome {
+    background: "editorSuggestWidget.background",
+    foreground: "editorSuggestWidget.foreground",
+    border: "editorSuggestWidget.border",
+    selected: Some("editorSuggestWidget.selectedBackground"),
+};
+const ACTIONS: Chrome = Chrome {
+    background: "editorActionList.background",
+    foreground: "editorActionList.foreground",
+    border: "editorActionList.border",
+    selected: Some("editorActionList.focusBackground"),
+};
+
+/// One row of the hover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoverRow {
+    /// A line across the box, joined to its side borders.
+    Rule,
+    /// Text from the second column inside the border.
+    Text(Vec<PopupRun>),
+}
+
+/// The hover popup: its box and the rows shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverView {
+    /// The box with its border, and the inside.
+    pub rect: Rect,
+    pub inner: Rect,
+    pub chrome: Chrome,
+    pub rows: Vec<HoverRow>,
+    /// Which of `rows` is the "Quick Fix…" link.
+    pub link: Option<usize>,
+    /// More rows above / below the ones shown ("…" in the border).
+    pub more_above: bool,
+    pub more_below: bool,
+}
+
+/// One row of a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListRow {
+    pub selected: bool,
+    /// In the first column (a kind's icon, the preferred mark).
+    pub mark: Option<PopupRun>,
+    /// From the third column.
+    pub runs: Vec<PopupRun>,
+    /// Right-aligned, ending at the inside's right edge.
+    pub detail: Option<PopupRun>,
+}
+
+/// A list popup (completion, code actions): its box and the rows shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListView {
+    pub rect: Rect,
+    pub inner: Rect,
+    pub chrome: Chrome,
+    pub rows: Vec<ListRow>,
+    /// The index in the whole list of `rows[0]`.
+    pub top: usize,
+    pub more_above: bool,
+    pub more_below: bool,
+}
+
+/// The runs of `parts` (text, key) with neighbours of one key joined.
+fn runs(parts: impl IntoIterator<Item = (String, Option<&'static str>)>) -> Vec<PopupRun> {
+    let mut out: Vec<PopupRun> = Vec::new();
+    for (text, key) in parts {
+        match out.last_mut() {
+            Some(last) if last.key == key => last.text.push_str(&text),
+            _ => out.push(PopupRun { text, key }),
+        }
+    }
+    out
+}
+
+/// The hover for the anchor cell in the editor `area`; fits `popup` to it (`top`, `link_row`
+/// in screen rows). `None` without room.
+pub fn hover_view(popup: &mut hover::Popup, anchor: (u16, u16), area: Rect) -> Option<HoverView> {
+    // Border and a column of padding on each side.
+    let width = hover::width(&popup.lines)
+        .min(hover::MAX_WIDTH)
+        .min(area.width.saturating_sub(4) as usize);
+    if width == 0 {
+        return None;
+    }
+    let all = hover::wrap(&popup.lines, width);
+    let height = all.len().min(hover::MAX_HEIGHT) as u16 + 2;
+    let rect = place(area, anchor, width as u16 + 4, height, Side::Above)?;
+    let inner = Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2);
+    let shown = inner.height as usize;
+    popup.fit(all.len(), shown);
+    popup.link_row = None;
+    let mut link = None;
+    let mut rows = Vec::new();
+    for (r, row) in all.iter().skip(popup.top).take(shown).enumerate() {
+        let line = &popup.lines[row.line];
+        if line.kind == Kind::Rule {
+            rows.push(HoverRow::Rule);
+            continue;
+        }
+        if line.kind == Kind::Link {
+            popup.link_row = Some(inner.y + r as u16);
+            link = Some(r);
+        }
+        let mut used = 0;
+        let mut spans = line.code.iter().peekable();
+        let mut parts = Vec::new();
+        for (off, g) in line.text[row.range.clone()].grapheme_indices(true) {
+            let at = row.range.start + off;
+            let w = g.width();
+            if used + w > width {
+                break;
+            }
+            while spans.peek().is_some_and(|s| s.end <= at) {
+                spans.next();
+            }
+            let key = match line.kind {
+                Kind::Code => Some("textPreformat.foreground"),
+                Kind::Diagnostic(severity) if at == 0 => Some(severity.icon_key()),
+                Kind::Source => Some("editorHoverWidget.source"),
+                Kind::Link => Some("textLink.foreground"),
+                _ if spans.peek().is_some_and(|s| s.start <= at) => Some("textPreformat.foreground"),
+                Kind::Heading => Some("editorHoverWidget.heading"),
+                _ => None,
+            };
+            used += w;
+            parts.push((g.to_string(), key));
+        }
+        rows.push(HoverRow::Text(runs(parts)));
+    }
+    Some(HoverView {
+        rect,
+        inner,
+        chrome: HOVER,
+        rows,
+        link,
+        more_above: popup.top > 0,
+        more_below: popup.top + shown < all.len(),
+    })
+}
+
+/// One line, control chars as spaces.
+fn clean(s: &str) -> String {
+    let line = s.lines().next().unwrap_or("");
+    line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+/// `d` cut to `room` cells with a trailing "…" when it doesn't fit.
+fn cut(d: &str, room: usize) -> String {
+    if d.width() <= room {
+        return d.to_string();
+    }
+    let mut t = String::new();
+    let mut w = 0;
+    for g in d.graphemes(true) {
+        if w + g.width() + 1 > room {
+            break;
+        }
+        w += g.width();
+        t.push_str(g);
+    }
+    t.push('…');
+    t
+}
+
+/// The completion list below (above, without room) its word's anchor cell in the editor
+/// `area`; fits `popup` to it. `None` without room or items.
+pub fn completion_view(
+    popup: &mut completion::Popup,
+    filter: &mut Filter,
+    rope: &Rope,
+    head: ByteIdx,
+    (ax, ay): (u16, u16),
+    area: Rect,
+) -> Option<ListView> {
+    if popup.shown.is_empty() {
+        return None;
+    }
+    let label_w = popup
+        .shown
+        .iter()
+        .map(|&i| popup.items[i].label.width())
+        .max()
+        .unwrap_or(0);
+    let detail_w = popup
+        .shown
+        .iter()
+        .filter_map(|&i| popup.items[i].detail.as_deref())
+        .map(|d| clean(d).width())
+        .max()
+        .unwrap_or(0)
+        .min(30);
+    let mut content = 2 + label_w.min(completion::MAX_WIDTH);
+    if detail_w > 0 {
+        content += 2 + detail_w;
+    }
+    let content = content
+        .min(completion::MAX_WIDTH)
+        .min(area.width.saturating_sub(2) as usize);
+    if content < 4 {
+        return None;
+    }
+    let count = popup.shown.len().min(completion::MAX_ROWS) as u16;
+    // The labels start under the word: border and icon column to its left.
+    let x = ax.saturating_sub(3).max(area.x);
+    let rect = place(area, (x, ay), content as u16 + 2, count + 2, Side::Below)?;
+    let inner = Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2);
+    let shown = inner.height as usize;
+    popup.fit(shown);
+    let mut hits = Vec::new();
+    let mut rows = Vec::new();
+    for r in 0..shown {
+        let Some(&index) = popup.shown.get(popup.top + r) else {
+            break;
+        };
+        let item = &popup.items[index];
+        let selected = popup.top + r == popup.selected;
+        let (icon, key) = completion::icon(item.kind);
+        let query = popup.item_query(rope, head, item).unwrap_or_default();
+        filter.score(&query, &item.label, Some(&mut hits));
+        let end = inner.width as usize;
+        let mut x = 2;
+        let mut chars = 0u32;
+        let mut matched = hits.iter().peekable();
+        let label = clean(&item.label);
+        let label_fits = label.width() <= end.saturating_sub(x);
+        let mut parts = Vec::new();
+        for g in label.graphemes(true) {
+            let w = g.width();
+            let room = if label_fits { end } else { end.saturating_sub(1) };
+            if x + w > room {
+                parts.push(("…".to_string(), None));
+                x += 1;
+                break;
+            }
+            while matched.peek().is_some_and(|&&h| h < chars) {
+                matched.next();
+            }
+            let key = matched
+                .peek()
+                .is_some_and(|&&h| h == chars)
+                .then_some("editorSuggestWidget.highlightForeground");
+            if w > 0 {
+                parts.push((g.to_string(), key));
+            }
+            x += w;
+            chars += g.chars().count() as u32;
+        }
+        let mut detail = None;
+        if selected && let Some(d) = item.detail.as_deref() {
+            let d = clean(d);
+            let room = end.saturating_sub(x + 2);
+            if room >= 4 {
+                detail = Some(PopupRun {
+                    text: cut(&d, room),
+                    key: Some("editorSuggestWidget.detail"),
+                });
+            }
+        }
+        rows.push(ListRow {
+            selected,
+            mark: Some(PopupRun {
+                text: icon.to_string(),
+                key: Some(key),
+            }),
+            runs: runs(parts),
+            detail,
+        });
+    }
+    Some(ListView {
+        rect,
+        inner,
+        chrome: SUGGEST,
+        rows,
+        top: popup.top,
+        more_above: popup.top > 0,
+        more_below: popup.top + shown < popup.shown.len(),
+    })
+}
+
+/// A row's text after the mark: the title, and a disabled action's reason.
+fn action_label(a: &Action) -> String {
+    match &a.disabled {
+        Some(reason) => format!("{}  ({})", clean(&a.title), clean(reason)),
+        None => clean(&a.title),
+    }
+}
+
+/// The code action list below (above, without room) the anchor cell in the editor `area`; fits
+/// `popup` to it. `None` without room.
+pub fn code_actions_view(popup: &mut code_action::Popup, (ax, ay): (u16, u16), area: Rect) -> Option<ListView> {
+    let labels: Vec<String> = popup.actions.iter().map(action_label).collect();
+    let widest = labels.iter().map(|l| l.width()).max().unwrap_or(0);
+    let content = (2 + widest)
+        .min(code_action::MAX_WIDTH)
+        .min(area.width.saturating_sub(2) as usize);
+    if content < 4 {
+        return None;
+    }
+    let count = popup.actions.len().min(code_action::MAX_ROWS) as u16;
+    let rect = place(
+        area,
+        (ax.saturating_sub(1).max(area.x), ay),
+        content as u16 + 2,
+        count + 2,
+        Side::Below,
+    )?;
+    let inner = Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2);
+    let shown = inner.height as usize;
+    popup.fit(shown);
+    let mut rows = Vec::new();
+    for r in 0..shown {
+        let index = popup.top + r;
+        let Some(action) = popup.actions.get(index) else {
+            break;
+        };
+        let key = action
+            .disabled
+            .is_some()
+            .then_some("editorActionList.disabledForeground");
+        let end = inner.width as usize;
+        let text = &labels[index];
+        let fits = text.width() <= end.saturating_sub(2);
+        let mut x = 2;
+        let mut shown_text = String::new();
+        for g in text.graphemes(true) {
+            let w = g.width();
+            let room = if fits { end } else { end.saturating_sub(1) };
+            if x + w > room {
+                shown_text.push('…');
+                break;
+            }
+            shown_text.push_str(g);
+            x += w;
+        }
+        rows.push(ListRow {
+            selected: index == popup.selected,
+            mark: action.preferred.then(|| PopupRun {
+                text: "★".to_string(),
+                key: Some("editorActionList.preferred"),
+            }),
+            runs: vec![PopupRun { text: shown_text, key }],
+            detail: None,
+        });
+    }
+    Some(ListView {
+        rect,
+        inner,
+        chrome: ACTIONS,
+        rows,
+        top: popup.top,
+        more_above: popup.top > 0,
+        more_below: popup.top + shown < popup.actions.len(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hover::Line;
+
+    fn popup(lines: Vec<Line>) -> hover::Popup {
+        hover::Popup {
+            group: crate::layout::GroupId::default(),
+            buffer: Default::default(),
+            revision: 0,
+            scroll: (0, 0, 0),
+            anchor: ByteIdx(0),
+            range: (ByteIdx(0), ByteIdx(0)),
+            lines,
+            fixes_at: 0,
+            diagnostics: None,
+            link_row: None,
+            mouse: false,
+            top: 0,
+            rows: 0,
+            shown: 0,
+        }
+    }
+
+    fn line(kind: Kind, text: &str, code: Vec<std::ops::Range<usize>>) -> Line {
+        Line {
+            text: text.into(),
+            kind,
+            code,
+        }
+    }
+
+    /// Rules, code spans and the link row become rows and runs; the box goes above the anchor and
+    /// a popup too tall for the room is cut and marks the rows below.
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn hover_rows_are_runs_keyed_by_theme() {
+        let mut p = popup(vec![
+            line(Kind::Text, "see x here", vec![4..5]),
+            line(Kind::Rule, "", vec![]),
+            line(Kind::Link, "Quick Fix…", vec![]),
+        ]);
+        let v = hover_view(&mut p, (10, 10), Rect::new(0, 0, 80, 20)).unwrap();
+        assert_eq!(v.rect.y + v.rect.height, 10, "above the anchor's row");
+        let code = Some("textPreformat.foreground");
+        let HoverRow::Text(first) = &v.rows[0] else {
+            panic!("text")
+        };
+        assert_eq!(
+            first.iter().map(|r| (r.text.as_str(), r.key)).collect::<Vec<_>>(),
+            [("see ", None), ("x", code), (" here", None)]
+        );
+        assert_eq!(v.rows[1], HoverRow::Rule);
+        assert_eq!((v.link, p.link_row), (Some(2), Some(v.inner.y + 2)));
+
+        let many = (0..40).map(|i| line(Kind::Text, &format!("row {i}"), vec![])).collect();
+        let mut p = popup(many);
+        let v = hover_view(&mut p, (10, 10), Rect::new(0, 0, 80, 40)).unwrap();
+        assert_eq!(
+            (v.rows.len(), v.more_above, v.more_below),
+            (hover::MAX_HEIGHT, false, true)
+        );
+        p.scroll_by(5);
+        let v = hover_view(&mut p, (10, 10), Rect::new(0, 0, 80, 40)).unwrap();
+        assert!(v.more_above && matches!(&v.rows[0], HoverRow::Text(r) if r[0].text == "row 5"));
+    }
+}

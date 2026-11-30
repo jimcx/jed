@@ -7,19 +7,13 @@
 //! (keys, wheel) with "…" in the border where rows are cut.
 
 use ratatui::Frame;
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::popup::{self, Side};
+use super::popup;
 use crate::app::App;
-use crate::completion::{self, MAX_ROWS, MAX_WIDTH};
 use crate::layout::{CompletionHit, GroupHit};
-
-/// One line, control chars as spaces.
-fn clean(s: &str) -> String {
-    let line = s.lines().next().unwrap_or("");
-    line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
-}
+use crate::popup_rows::{self, ListView};
+use crate::theme::Theme;
 
 /// Draws the list if it has rows and its word is on screen; returns where.
 pub fn render(f: &mut Frame, app: &mut App, groups: &[GroupHit]) -> Option<CompletionHit> {
@@ -33,137 +27,58 @@ pub fn render(f: &mut Frame, app: &mut App, groups: &[GroupHit]) -> Option<Compl
     let buf = app.buffers.get(popup.anchor.buffer)?;
     let rope = &buf.rope;
     let head = tab.view.selections.primary().head;
-    let (ax, ay) = popup::cell_of(
+    let anchor = popup::cell_of(
         rope,
         &mut tab.view,
         hit.text,
         popup.anchor.start,
         app.settings.for_buffer(buf).tab_width,
     )?;
-    let area = hit.editor;
+    let view = popup_rows::completion_view(popup, &mut state.filter, rope, head, anchor, hit.editor)?;
+    Some(paint_list(f, &app.theme, &view))
+}
 
-    let label_w = popup
-        .shown
-        .iter()
-        .map(|&i| popup.items[i].label.width())
-        .max()
-        .unwrap_or(0);
-    let detail_w = popup
-        .shown
-        .iter()
-        .filter_map(|&i| popup.items[i].detail.as_deref())
-        .map(|d| clean(d).width())
-        .max()
-        .unwrap_or(0)
-        .min(30);
-    let mut content = 2 + label_w.min(MAX_WIDTH);
-    if detail_w > 0 {
-        content += 2 + detail_w;
-    }
-    let content = content.min(MAX_WIDTH).min(area.width.saturating_sub(2) as usize);
-    if content < 4 {
-        return None;
-    }
-    let rows = popup.shown.len().min(MAX_ROWS) as u16;
-    // The labels start under the word: border and icon column to its left.
-    let x = ax.saturating_sub(3).max(area.x);
-    let rect = popup::place(area, (x, ay), content as u16 + 2, rows + 2, Side::Below)?;
-
-    let theme = &app.theme;
+/// Paints a list popup; returns where.
+pub(super) fn paint_list(f: &mut Frame, theme: &Theme, view: &ListView) -> CompletionHit {
+    let rect = view.rect;
     let base = theme
-        .get("editorSuggestWidget.background")
-        .patch(theme.get("editorSuggestWidget.foreground"));
-    let border = base.patch(theme.get("editorSuggestWidget.border"));
-    let selected = base.patch(theme.get("editorSuggestWidget.selectedBackground"));
-    let highlight = theme.get("editorSuggestWidget.highlightForeground");
-    let detail_style = theme.get("editorSuggestWidget.detail");
+        .get(view.chrome.background)
+        .patch(theme.get(view.chrome.foreground));
+    let border = base.patch(theme.get(view.chrome.border));
+    let selected = view.chrome.selected.map_or(base, |key| base.patch(theme.get(key)));
     let out = f.buffer_mut();
     let inner = popup::frame(out, rect, base, border);
-    let shown = inner.height as usize;
-    popup.fit(shown);
-    let mut hits = Vec::new();
-    for r in 0..shown {
-        let Some(&index) = popup.shown.get(popup.top + r) else {
-            break;
-        };
-        let item = &popup.items[index];
+    for (r, row) in view.rows.iter().enumerate() {
         let y = inner.y + r as u16;
-        let row = if popup.top + r == popup.selected {
-            selected
-        } else {
-            base
-        };
+        let style = if row.selected { selected } else { base };
         for x in inner.x..inner.x + inner.width {
-            out[(x, y)].set_symbol(" ").set_style(row);
+            out[(x, y)].set_symbol(" ").set_style(style);
         }
-        let (icon, key) = completion::icon(item.kind);
-        out.set_stringn(inner.x, y, icon.to_string(), 1, row.patch(theme.get(key)));
-        let query = popup.item_query(rope, head, item).unwrap_or_default();
-        state.filter.score(&query, &item.label, Some(&mut hits));
-        let end = inner.x + inner.width;
-        let mut x = inner.x + 2;
-        let mut chars = 0u32;
-        let mut matched = hits.iter().peekable();
-        let label = clean(&item.label);
-        let label_fits = label.width() <= (end - x) as usize;
-        for g in label.graphemes(true) {
-            let w = g.width() as u16;
-            let room = if label_fits { end } else { end.saturating_sub(1) };
-            if x + w > room {
-                out.set_stringn(x, y, "…", 1, row);
-                x += 1;
-                break;
-            }
-            while matched.peek().is_some_and(|&&h| h < chars) {
-                matched.next();
-            }
-            let style = if matched.peek().is_some_and(|&&h| h == chars) {
-                row.patch(highlight)
-            } else {
-                row
-            };
-            if w > 0 {
-                out.set_stringn(x, y, g, w as usize, style);
-            }
-            x += w;
-            chars += g.chars().count() as u32;
+        if let Some(mark) = &row.mark {
+            popup::draw_runs(out, theme, (inner.x, y), std::slice::from_ref(mark), style);
         }
-        if popup.top + r == popup.selected
-            && let Some(d) = item.detail.as_deref()
-        {
-            let d = clean(d);
-            let room = end.saturating_sub(x + 2) as usize;
-            if room >= 4 {
-                let style = row.patch(detail_style);
-                let (text, w) = if d.width() <= room {
-                    (d.clone(), d.width())
-                } else {
-                    let mut t = String::new();
-                    let mut w = 0;
-                    for g in d.graphemes(true) {
-                        if w + g.width() + 1 > room {
-                            break;
-                        }
-                        w += g.width();
-                        t.push_str(g);
-                    }
-                    t.push('…');
-                    (t, w + 1)
-                };
-                out.set_stringn(end - w as u16, y, &text, w, style);
-            }
+        popup::draw_runs(out, theme, (inner.x + 2, y), &row.runs, style);
+        if let Some(d) = &row.detail {
+            let w = d.text.width() as u16;
+            popup::draw_runs(
+                out,
+                theme,
+                (inner.x + inner.width - w, y),
+                std::slice::from_ref(d),
+                style,
+            );
         }
     }
     let more_at = rect.x + rect.width.saturating_sub(3);
-    if popup.top > 0 {
+    if view.more_above {
         out.set_stringn(more_at, rect.y, "…", 1, border);
     }
-    if popup.top + shown < popup.shown.len() {
+    if view.more_below {
         out.set_stringn(more_at, rect.y + rect.height - 1, "…", 1, border);
     }
-    Some(CompletionHit {
+    CompletionHit {
         rect,
         rows: inner,
-        top: popup.top,
-    })
+        top: view.top,
+    }
 }

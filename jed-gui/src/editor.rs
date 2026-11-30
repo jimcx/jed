@@ -100,7 +100,7 @@ impl Frame {
 }
 
 /// The pixel bounds of cells `r` counted from `origin`.
-fn cell_bounds(origin: Point<Pixels>, m: &Metrics, r: Rect) -> Bounds<Pixels> {
+pub(crate) fn cell_bounds(origin: Point<Pixels>, m: &Metrics, r: Rect) -> Bounds<Pixels> {
     Bounds::new(
         origin + point(m.advance * f32::from(r.x), m.line_height * f32::from(r.y)),
         size(m.advance * f32::from(r.width), m.line_height * f32::from(r.height)),
@@ -185,6 +185,8 @@ pub struct Laid {
     /// The theme's `editor` style: the background of a view that isn't text.
     editor: Style,
     cursor_style: CursorStyle,
+    /// The editor popups, resolved to paint operations.
+    popups: Vec<crate::popups::Op>,
 }
 
 impl Element for EditorElement {
@@ -300,6 +302,8 @@ impl Element for EditorElement {
                 .iter()
                 .map(|d| cell_bounds(origin, &metrics, d.rect))
                 .collect();
+            root.app.fill_popups(&mut layout);
+            let popups = crate::popups::popup_ops(&root.app.theme, &layout.popups, origin, &metrics);
             let (area, grid, cursor) = focused.unwrap_or((
                 Rect::new(0, 0, cols as u16, height as u16),
                 EditorGrid {
@@ -326,6 +330,7 @@ impl Element for EditorElement {
                 cursor_color,
                 editor,
                 cursor_style,
+                popups,
             }
         })
     }
@@ -387,6 +392,7 @@ impl Element for EditorElement {
                 window.paint_quad(fill(shade, laid.shade_color));
             }
         }
+        crate::popups::paint(&laid.popups, laid.frame.origin, m, window, cx);
         self.root.update(cx, |root, _| root.app.after_frame());
     }
 }
@@ -450,7 +456,7 @@ fn pieces(text: &str) -> Vec<(usize, &str, usize, bool)> {
 /// Paints `text` starting at cell `col` of the row at `y`: its background (when it has one), then
 /// the glyphs. `text_x` is the x of cell 0.
 #[allow(clippy::too_many_arguments)]
-fn paint_text(
+pub(crate) fn paint_text(
     text: &str,
     col: usize,
     style: &Style,

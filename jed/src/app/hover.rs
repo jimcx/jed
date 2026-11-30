@@ -77,7 +77,7 @@ impl App {
     /// The scroll (top line, its sub-row, left column) of the view `group`'s active tab shows
     /// `buffer` in: a text tab's, or a review diff's (rows from its top, no sub-row) of that
     /// buffer's file. `None`: the group shows something else.
-    fn scroll_of(&self, group: GroupId, buffer: BufferId) -> Option<(usize, usize, usize)> {
+    pub(super) fn scroll_of(&self, group: GroupId, buffer: BufferId) -> Option<(usize, usize, usize)> {
         let g = self.groups.get(group)?;
         if let Some(t) = g.active_tab() {
             return (t.buffer == buffer).then(|| (t.view.top_line(), t.view.top_row(), t.view.left_col));

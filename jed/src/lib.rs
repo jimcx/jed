@@ -89,6 +89,8 @@ mod gui_e_tests;
 mod gui_f_tests;
 #[cfg(test)]
 mod gui_g_tests;
+#[cfg(test)]
+mod gui_h_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
@@ -170,6 +172,8 @@ mod panic;
 mod path_filter;
 mod paths;
 mod perf;
+mod popup_place;
+mod popup_rows;
 mod problems;
 mod quick_diff;
 mod recent;
@@ -750,11 +754,12 @@ pub fn load() -> Result<Loaded, ExitCode> {
 /// `handle_wake`, `before_frame`, drawing from `workspace_frame` and `group_layout`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
 pub mod gui {
     pub use crate::app::{
-        ActivityItem, App, Deadline, Drag, EditorGrid, EventSource, Focus, GroupContent, GroupFrame, Mode, SideBar,
-        SideExplorer, SidePoint, SideScm, SideTools, Wake, WorkspaceFrame,
+        ActivityItem, App, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent, GroupFrame,
+        Mode, SideBar, SideExplorer, SidePoint, SideScm, SideTools, Wake, WorkspaceFrame,
     };
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
+    pub use crate::code_action::BULB;
     pub use crate::command::SearchCommand;
     pub use crate::command::{Command, Motion};
     pub use crate::context_menu::{MenuRowView, MenuView};
@@ -766,6 +771,7 @@ pub mod gui {
     pub use crate::layout::{ACTIVITY_WIDTH, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, ScrollTarget, SidePanel};
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
+    pub use crate::popup_rows::{Chrome, HoverRow, HoverView, ListRow, ListView, PopupRun};
     pub use crate::review::Pane as ReviewPane;
     pub use crate::review_rows::*;
     pub use crate::scm::RowKey as ScmRowKey;

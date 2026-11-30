@@ -9,16 +9,13 @@
 //! A longer one shows "…" in its bottom (more below) / top (more above) border and scrolls with
 //! the wheel.
 
-use ratatui::Frame;
-use ratatui::layout::Rect;
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
-
-use super::popup::{self, Side};
+use super::popup;
 use crate::app::App;
 use crate::buffer::pos;
-use crate::hover::{self, Kind};
 use crate::layout::GroupHit;
+use crate::popup_rows::{self, HoverRow};
+use ratatui::Frame;
+use ratatui::layout::Rect;
 
 /// Draws the popup if there is one and its anchor is on screen; returns its rect.
 pub fn render(f: &mut Frame, app: &mut App, groups: &[GroupHit]) -> Option<Rect> {
@@ -49,80 +46,37 @@ pub fn render(f: &mut Frame, app: &mut App, groups: &[GroupHit]) -> Option<Rect>
             (h.text_x[1] + x, h.rows.y + row as u16)
         }
     };
-    let area = hit.editor;
-    // Border and a column of padding on each side.
-    let width = hover::width(&popup.lines)
-        .min(hover::MAX_WIDTH)
-        .min(area.width.saturating_sub(4) as usize);
-    if width == 0 {
-        return None;
-    }
-    let rows = hover::wrap(&popup.lines, width);
-    let height = rows.len().min(hover::MAX_HEIGHT) as u16 + 2;
-    let rect = popup::place(area, anchor, width as u16 + 4, height, Side::Above)?;
+    let view = popup_rows::hover_view(popup, anchor, hit.editor)?;
+    let rect = view.rect;
 
     let theme = &app.theme;
     let base = theme
-        .get("editorHoverWidget.background")
-        .patch(theme.get("editorHoverWidget.foreground"));
-    let border = base.patch(theme.get("editorHoverWidget.border"));
-    let code = base.patch(theme.get("textPreformat.foreground"));
-    let heading = base.patch(theme.get("editorHoverWidget.heading"));
-    let source = base.patch(theme.get("editorHoverWidget.source"));
-    let link = base.patch(theme.get("textLink.foreground"));
+        .get(view.chrome.background)
+        .patch(theme.get(view.chrome.foreground));
+    let border = base.patch(theme.get(view.chrome.border));
     let out = f.buffer_mut();
     let inner = popup::frame(out, rect, base, border);
-    let shown = inner.height as usize;
-    popup.fit(rows.len(), shown);
-    popup.link_row = None;
-    let x0 = inner.x + 1;
-    for (r, row) in rows.iter().skip(popup.top).take(shown).enumerate() {
+    for (r, row) in view.rows.iter().enumerate() {
         let y = inner.y + r as u16;
-        let line = &popup.lines[row.line];
-        if line.kind == Kind::Rule {
-            for x in inner.x..inner.x + inner.width {
-                out.set_stringn(x, y, "─", 1, border);
+        match row {
+            HoverRow::Rule => {
+                for x in inner.x..inner.x + inner.width {
+                    out.set_stringn(x, y, "─", 1, border);
+                }
+                // Join the side borders.
+                out.set_stringn(rect.x, y, "├", 1, border);
+                out.set_stringn(rect.x + rect.width - 1, y, "┤", 1, border);
             }
-            // Join the side borders.
-            out.set_stringn(rect.x, y, "├", 1, border);
-            out.set_stringn(rect.x + rect.width - 1, y, "┤", 1, border);
-            continue;
-        }
-        if line.kind == Kind::Link {
-            popup.link_row = Some(y);
-        }
-        let mut x = x0;
-        let end = x0 + width as u16;
-        let mut spans = line.code.iter().peekable();
-        for (off, g) in line.text[row.range.clone()].grapheme_indices(true) {
-            let at = row.range.start + off;
-            let w = g.width();
-            if x + w as u16 > end {
-                break;
+            HoverRow::Text(runs) => {
+                popup::draw_runs(out, theme, (inner.x + 1, y), runs, base);
             }
-            while spans.peek().is_some_and(|s| s.end <= at) {
-                spans.next();
-            }
-            let style = match line.kind {
-                Kind::Code => code,
-                Kind::Diagnostic(severity) if at == 0 => base.patch(theme.get(severity.icon_key())),
-                Kind::Source => source,
-                Kind::Link => link,
-                _ if spans.peek().is_some_and(|s| s.start <= at) => code,
-                Kind::Heading => heading,
-                _ => base,
-            };
-            if w > 0 {
-                out.set_stringn(x, y, g, w, style);
-            }
-            x += w as u16;
         }
     }
     let more_at = rect.x + rect.width.saturating_sub(3);
-    if popup.top > 0 {
+    if view.more_above {
         out.set_stringn(more_at, rect.y, "…", 1, border);
     }
-    if popup.top + shown < rows.len() {
+    if view.more_below {
         out.set_stringn(more_at, rect.y + rect.height - 1, "…", 1, border);
     }
     Some(rect)

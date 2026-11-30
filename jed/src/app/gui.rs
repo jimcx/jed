@@ -415,6 +415,8 @@ pub enum GroupContent {
 pub struct WorkspaceFrame {
     pub groups: Vec<GroupFrame>,
     pub dividers: Vec<Divider>,
+    /// The editor popups over the groups (`App::fill_popups`, once the grids are known).
+    pub popups: super::gui_popups::EditorPopups,
 }
 
 impl WorkspaceFrame {
@@ -467,7 +469,11 @@ impl App {
                 },
             });
         }
-        WorkspaceFrame { groups, dividers }
+        WorkspaceFrame {
+            groups,
+            dividers,
+            popups: Default::default(),
+        }
     }
 
     /// What the pointer is over at window cell (`x`, `y`) of `frame`: a divider, a group's tab,
@@ -479,6 +485,9 @@ impl App {
         }
         let (px, py) = cell_u16(x, y);
         let at = Position { x: px, y: py };
+        if let Some(popup) = self.popup_target(frame, px, py) {
+            return popup;
+        }
         if let Some(d) = frame.dividers.iter().find(|d| d.rect.contains(at)) {
             return MouseTarget::Divider(d.clone());
         }
@@ -506,7 +515,11 @@ impl App {
             }
             if g.editor.contains(at) {
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
-                return self.group_editor_target(g.id, g.grid, ex, ey);
+                let mut target = self.group_editor_target(g.id, g.grid, ex, ey);
+                if let (MouseTarget::Editor(hit), Some(group)) = (&mut target, self.bulb_at(frame, px, py)) {
+                    hit.special = Special::Bulb(group);
+                }
+                return target;
             }
         }
         MouseTarget::Nothing

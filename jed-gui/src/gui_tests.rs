@@ -1570,3 +1570,108 @@ fn gui_g_scm_modifier_clicks_pick_files(cx: &mut TestAppContext) {
     press_mod(&mut cx, first, ctrl);
     assert_eq!(picked(&root, &cx), 2, "ctrl-click adds a file to the selected one");
 }
+
+// gui-h1: the editor popups. The hover, the completion list and the code action list are painted
+// natively over the groups from the app's neutral views, placed from the editor font's cell
+// metrics; presses and the wheel on them go through `workspace_mouse` like any editor pointer.
+
+/// A window on `a.txt` with a few words and `al` typed at the end, the cursor after it and word
+/// completion asked for (no server: the buffer's words).
+fn completing(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let mut text = String::from("alpha\nalphabet\nalpine\n");
+    for i in 0..20 {
+        text.push_str(&format!("alx{i:02}\n"));
+    }
+    text.push_str("al");
+    let (root, mut cx, dir) = open(cx, &text);
+    run(
+        &root,
+        &mut cx,
+        Command::Move {
+            motion: Motion::DocEnd,
+            select: false,
+        },
+    );
+    run(&root, &mut cx, Command::TriggerSuggest);
+    until(&root, &mut cx, |a| {
+        a.completion.popup.as_ref().is_some_and(|p| !p.shown.is_empty())
+    });
+    cx.run_until_parked();
+    (root, cx, dir)
+}
+
+#[gpui::test]
+fn gui_h_completion_list_is_placed_from_the_cursor_cell_and_a_click_accepts(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = completing(cx);
+    let f = layout(&root, &cx);
+    let v = f.popups.completion.clone().expect("the list is laid out");
+    let g = f.groups.iter().find(|g| g.active).unwrap();
+    // The word `al` starts at the text area's left: the labels sit under it.
+    assert_eq!(v.inner.x + 2, g.editor.x + g.grid.gutter_cols as u16);
+    // The pointer on a row's pixel lands on that cell.
+    let second = workspace_cell(&root, &cx, v.inner.x + 3, v.inner.y + 1);
+    let cell = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().window_cell_at(second));
+    assert_eq!(cell, (i32::from(v.inner.x + 3), i32::from(v.inner.y + 1)));
+    let label: String = v.rows[1].runs.iter().map(|r| r.text.as_str()).collect();
+    click_at(&mut cx, second);
+    assert!(root.read_with(&cx, |r, _| r.app.completion.popup.is_none()));
+    assert!(text(&root, &cx).ends_with(&format!("\n{label}")), "{label} inserted");
+}
+
+#[gpui::test]
+fn gui_h_the_wheel_scrolls_the_completion_list_and_not_the_editor(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = completing(cx);
+    let v = layout(&root, &cx).popups.completion.clone().unwrap();
+    assert_eq!(v.top, 0);
+    let inside = workspace_cell(&root, &cx, v.inner.x + 3, v.inner.y + 1);
+    let top = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+        root.update(cx, |r, _| r.app.active_mut().map_or(0, |(_, v)| v.top_line()))
+    };
+    let before = top(&root, &mut cx);
+    root.update_in(&mut cx, |r, _, cx| r.wheel(-2.0, inside, Modifiers::default(), cx));
+    cx.run_until_parked();
+    let after = layout(&root, &cx).popups.completion.clone().expect("still open");
+    assert!(after.top > 0, "the list scrolled");
+    assert_eq!(top(&root, &mut cx), before, "the editor did not");
+}
+
+#[gpui::test]
+fn gui_h_hover_is_laid_out_above_its_anchor_and_scrolls_with_the_wheel(cx: &mut TestAppContext) {
+    use jed::gui::HoverRow;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"word\n".repeat(30));
+    for _ in 0..20 {
+        run(
+            &root,
+            &mut cx,
+            Command::Move {
+                motion: Motion::Down,
+                select: false,
+            },
+        );
+    }
+    root.update(&mut cx, |r, cx| {
+        r.app.demo_hover(40);
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let f = layout(&root, &cx);
+    let v = f.popups.hover.clone().expect("the hover is laid out");
+    assert!(v.more_below && !v.more_above);
+    let cursor_row = f.groups.iter().find(|g| g.active).unwrap().editor.y + 20;
+    assert_eq!(v.rect.y + v.rect.height, cursor_row, "above the anchor's row");
+    let inside = workspace_cell(&root, &cx, v.inner.x + 2, v.inner.y + 1);
+    root.update_in(&mut cx, |r, _, cx| r.wheel(-1.0, inside, Modifiers::default(), cx));
+    cx.run_until_parked();
+    let v = layout(&root, &cx).popups.hover.clone().unwrap();
+    assert!(v.more_above, "scrolled");
+    let HoverRow::Text(runs) = &v.rows[0] else {
+        panic!("text")
+    };
+    assert_ne!(runs[0].text, "hover row 0");
+}

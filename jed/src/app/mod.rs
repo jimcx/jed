@@ -28,6 +28,7 @@ mod format;
 mod git;
 mod git_history;
 mod gui;
+mod gui_popups;
 #[cfg(test)]
 pub use git_history::StreamProbe;
 mod hex;
@@ -82,6 +83,7 @@ pub use gui::{
     ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupFrame, SideBar, SideExplorer, SidePoint,
     SideScm, SideTools, Wake, WorkspaceFrame,
 };
+pub use gui_popups::EditorPopups;
 pub use mode::Mode;
 
 use std::collections::{HashMap, HashSet};

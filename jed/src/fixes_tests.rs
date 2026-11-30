@@ -407,17 +407,17 @@ fn quick_fix(app: &mut App) {
 }
 
 /// Where `needle` starts in `TEXT`.
-fn at(needle: &str) -> usize {
+pub(crate) fn at(needle: &str) -> usize {
     TEXT.find(needle).unwrap()
 }
 
 /// An LSP range on one line.
-fn range(line: u32, from: u32, to: u32) -> Value {
+pub(crate) fn range(line: u32, from: u32, to: u32) -> Value {
     json!({ "start": { "line": line, "character": from }, "end": { "line": line, "character": to } })
 }
 
 /// A `WorkspaceEdit` of `path`: (line, from, to, new text) each.
-fn workspace_edit(path: &Path, edits: &[(u32, u32, u32, &str)]) -> Value {
+pub(crate) fn workspace_edit(path: &Path, edits: &[(u32, u32, u32, &str)]) -> Value {
     let edits: Vec<Value> = edits
         .iter()
         .map(|&(line, from, to, text)| json!({ "range": range(line, from, to), "newText": text }))
@@ -427,7 +427,7 @@ fn workspace_edit(path: &Path, edits: &[(u32, u32, u32, &str)]) -> Value {
 
 /// `a.cpp` open and synced with a fake server (`options`), line 5's two diagnostics published
 /// (a warning over `x = value`; an error on `value`, with `data`).
-async fn actions_app(dir: &Path, options: FakeOptions) -> (App, Arc<FakeLauncher>, PathBuf) {
+pub(crate) async fn actions_app(dir: &Path, options: FakeOptions) -> (App, Arc<FakeLauncher>, PathBuf) {
     let root = project(dir, &[("a.cpp", TEXT)]);
     let fake = FakeLauncher::new(FakeOptions { utf8: true, ..options });
     let mut app = open_app(&root, fake.clone());
