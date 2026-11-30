@@ -214,17 +214,12 @@ impl Root {
         &mut self,
         target: MouseTarget,
         position: Point<Pixels>,
+        modifiers: Modifiers,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        self.side_event(
-            MouseEventKind::Down(MouseButton::Left),
-            target,
-            position,
-            Modifiers::default(),
-            cx,
-        );
+        self.side_event(MouseEventKind::Down(MouseButton::Left), target, position, modifiers, cx);
     }
 
     /// A right press on a side row (`target`): the app opens the row's menu when it has one, and
@@ -233,6 +228,7 @@ impl Root {
         &mut self,
         target: MouseTarget,
         position: Point<Pixels>,
+        modifiers: Modifiers,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -241,7 +237,7 @@ impl Root {
             MouseEventKind::Down(MouseButton::Right),
             target,
             position,
-            Modifiers::default(),
+            modifiers,
             cx,
         );
         self.menu_at = self.app.context_menu.is_some().then_some(position);
@@ -260,7 +256,7 @@ impl Root {
     ) {
         let along = f32::from(position.y - top).clamp(0., f32::from(len)) as u16;
         if let Some(bar) = self.app.side_bar_point(target, along, len) {
-            self.side_down(MouseTarget::ScrollBar(bar), position, window, cx);
+            self.side_down(MouseTarget::ScrollBar(bar), position, Modifiers::default(), window, cx);
         }
     }
 
@@ -296,6 +292,7 @@ impl Root {
         &mut self,
         input: SearchInput,
         position: Point<Pixels>,
+        modifiers: Modifiers,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -306,7 +303,7 @@ impl Root {
             list_row: None,
             row: None,
         })));
-        self.side_down(target, position, window, cx);
+        self.side_down(target, position, modifiers, window, cx);
     }
 
     /// The byte offset in `input`'s text under `position` (0 when it painted no text).

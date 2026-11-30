@@ -1,9 +1,22 @@
-//! gui-g1, jed's half ("the shell and the Explorer"): what the `jed::gui` facade gives jed-gui to
-//! draw the activity bar and the Explorer natively. The neutral row model (`side_explorer`: depth,
-//! chevron state, git colour key, selection, drop shade, the inline rename field, fitted through
-//! `Explorer::fit`), and the pointer on them as `MouseTarget`s through `side_mouse`: an icon
-//! toggling a view (a greyed one doing nothing), rows selecting, expanding and opening, the
-//! wheel, a border drag setting the width and an Explorer drag moving a file into a folder.
+//! gui-g, jed's half: what the `jed::gui` facade gives jed-gui to draw the side panel natively,
+//! one section per subtask.
+//! - gui-g1 (this file's top level, "the shell and the Explorer"): the activity bar and the
+//!   neutral Explorer row model (`side_explorer`: depth, chevron state, git colour key, selection,
+//!   drop shade, the inline rename field, fitted through `Explorer::fit`), and the pointer on them
+//!   as `MouseTarget`s through `side_mouse`: an icon toggling a view (a greyed one doing nothing),
+//!   rows selecting, expanding and opening, the wheel, a border drag setting the width and an
+//!   Explorer drag moving a file into a folder.
+//! - gui-g2 (`repo_app` and the tests after it): the Git History / File History sections
+//!   (`side_explorer`'s split, headers collapsing, divider drags, commit rows) and Source Control
+//!   (`side_scm`: branch line, sections, rows, hover buttons, staging, refresh, the notes).
+//! - gui-g3 (`mod search_and_tools`): Search (`side_search`: toggles, inputs, details, result
+//!   rows and pieces, field drags) and Tools (`side_tools`).
+//! - gui-g4 (`mod review_menus_and_bars`): Code Review (`side_review`: summary, FILES,
+//!   CONVERSATIONS, PENDING, empty state, errors; presses, divider drags and the wheel by part),
+//!   the scroll bar API (`side_bar`, `side_bar_point`, a thumb drag through `side_mouse`), the
+//!   context menu's rows (`context_menu_view`) and hover redraws (`redraw_pending`).
+//!
+//! jed-gui's `gui_g_*` tests cover the native elements of each view.
 
 use crossterm::event::{MouseButton, MouseEventKind};
 
@@ -893,8 +906,15 @@ mod review_menus_and_bars {
         app.side_review(30, 40);
         click(&mut app, part(ReviewPart::File("dir/f2.rs".into())));
         assert_eq!(app.ui.focus, Focus::SidePanel);
-        let m = app.side_review(30, 40);
-        assert!(m.files.unwrap().rows[2].selected);
+        let files = app.side_review(30, 40).files.unwrap();
+        assert!(files.rows[2].selected);
+        assert_eq!(files.sel, Sel::Active, "the panel has the keys");
+        app.ui.focus = Focus::Editor;
+        assert_eq!(
+            app.side_review(30, 40).files.unwrap().sel,
+            Sel::Inactive,
+            "the selection dims once focus leaves"
+        );
         click(&mut app, part(ReviewPart::FilesHeader));
         assert!(app.review.view.files_collapsed);
         click(&mut app, part(ReviewPart::FilesHeader));
@@ -924,7 +944,6 @@ mod review_menus_and_bars {
         mouse(&mut app, MouseEventKind::Up(MouseButton::Left), MouseTarget::Nothing, 0);
         assert_eq!(app.review.view.conv.section_height, before + 2);
         assert!(!app.side_dragging());
-        assert_eq!(Sel::Active, Sel::Active);
     }
 
     /// The wheel over CONVERSATIONS scrolls that list, over anything else the files.

@@ -20,9 +20,6 @@ use crate::scrollbar::{Scroll, Scrollable};
 use crate::side_sections::split;
 use crate::theme::Theme;
 
-/// The summary keeps at least this many cells before the author is dropped from the suffix.
-const MIN_SUMMARY: usize = 8;
-
 /// What the side panel drew, for hit-testing.
 #[derive(Default)]
 pub struct SideHits {
@@ -503,17 +500,14 @@ fn draw_commit(out: &mut Cells, list: Rect, y: u16, commit: &Commit, style: Styl
         return;
     }
     let text = CommitText::new(commit, now);
-    let (ago, author, short) = (text.ago, text.author.as_str(), text.short.as_str());
-    let full = format!("{author}, {ago}  {short}");
-    let no_author = format!("{ago}  {short}");
-    let hash_only = short.to_string();
-    let fits = |s: &str| width >= s.width() + MIN_SUMMARY + 2;
-    let (suffix, kind) = if fits(&full) {
-        (full, 0)
-    } else if fits(&no_author) {
-        (no_author, 1)
-    } else if width >= hash_only.width() + 4 {
-        (hash_only, 2)
+    let (ago, author, short) = (text.ago.as_str(), text.author.as_str(), text.short.as_str());
+    let parts = text.parts(width);
+    let (suffix, kind) = if parts.author {
+        (format!("{author}, {ago}  {short}"), 0)
+    } else if parts.ago {
+        (format!("{ago}  {short}"), 1)
+    } else if parts.short {
+        (short.to_string(), 2)
     } else {
         (String::new(), 3)
     };
@@ -532,12 +526,12 @@ fn draw_commit(out: &mut Cells, list: Rect, y: u16, commit: &Commit, style: Styl
         0 => {
             put(author, style.patch(theme.get("gitHistory.author")), &mut x);
             put(", ", style, &mut x);
-            put(&ago, style.patch(theme.get("gitHistory.date")), &mut x);
+            put(ago, style.patch(theme.get("gitHistory.date")), &mut x);
             put("  ", style, &mut x);
             put(short, style.patch(theme.get("gitHistory.hash")), &mut x);
         }
         1 => {
-            put(&ago, style.patch(theme.get("gitHistory.date")), &mut x);
+            put(ago, style.patch(theme.get("gitHistory.date")), &mut x);
             put("  ", style, &mut x);
             put(short, style.patch(theme.get("gitHistory.hash")), &mut x);
         }

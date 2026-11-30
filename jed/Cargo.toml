@@ -3,6 +3,10 @@ name = "jed"
 version = "0.1.0"
 edition.workspace = true
 
+[features]
+# Test fixtures for jed-gui's tests (`review_rows::demo_review`); never in a normal build.
+testing = []
+
 [dependencies]
 jtui = { path = "../crates/jtui" }
 jterm = { path = "../crates/jterm" }

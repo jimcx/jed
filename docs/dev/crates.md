@@ -50,6 +50,8 @@ Modules: `spec` (`Spec`, `DEFAULT_ENV`, and the `StartGate` test latch), `run`, 
 `run::NO_SPAWN`, `Run::test_hold_state` / `test_screen_free`, `select::test_parser`. Real-shell tests of `Run` are
 `run/real_tests.rs` (a small `Tasks` stand-in builds the specs); jed's `tasks/mod.rs` tests keep what concerns `Tasks`.
 The `testing` feature (jed's and jmux's dev-dependencies turn it on) adds `testing`: `fake_shell()` / `FAKE_PROMPT` (the `fakesh` binary), and prompt checks for the few real-shell tests
+
+jed has a `testing` feature too (`jed-gui`'s dev-dependency turns it on; a normal build never has it): fixtures jed-gui's tests need and jed's own `cfg(test)` can't give it, today `review_rows::demo_review` (a loaded Code Review without a forge). `scripts/check --no-gui` builds without it.
 (`has_prompt`, `ends_with_prompt`, `after_prompt`, `line_is`: a row is a line alone or after a prompt) that accept root's `#` as well as `$`, since CI containers run as root.
 Kitty keyboard protocol for the hosted program (`run.rs`, `keys.rs`): `TitleCallback` keeps the flag stacks (main / alternate, capped at 256) from `CSI > < = u` and queues the answers to `CSI ? u`, DA1, DSR (`CSI 5 n` status, `CSI 6 n` cursor position) and DECRQM for mode 2026 (nothing else is answered); `process_chunk` hands them to the reader, which sends them as `Input::Reply`; `feed` clears the stacks on `ESC c`. `Run::kitty_flags()` is the active screen's flags, `keys::encode(key, KeyModes { application_cursor, kitty_flags })` the encoder (0 = xterm's bytes).
 

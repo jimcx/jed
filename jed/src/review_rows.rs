@@ -673,6 +673,7 @@ pub fn files_header_selected(state: &ReviewState) -> bool {
 /// A loaded review for frontend tests (jed-gui's), without a forge: `files` changed files
 /// (`dir/f0.rs`, …), `threads` line threads, one merge request comment and `drafts` pending
 /// drafts, in `state` with its drafts store. The merge request is `!7` on `git.example.com`.
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub fn demo_review(state: &mut ReviewState, files: usize, threads: usize, drafts: usize) {
     use crate::forge::{Anchor, BranchRef, Comment, MergeRequest, RepoRef, Side, Thread};

@@ -44,7 +44,13 @@ fn button(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                root.side_down(search_target(part.clone(), None, None), ev.position, window, cx);
+                root.side_down(
+                    search_target(part.clone(), None, None),
+                    ev.position,
+                    ev.modifiers,
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
             }),
         )
@@ -75,7 +81,7 @@ fn input(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                root.search_field_down(which, ev.position, window, cx);
+                root.search_field_down(which, ev.position, ev.modifiers, window, cx);
                 cx.stop_propagation();
             }),
         )
@@ -127,6 +133,7 @@ pub fn search_view(theme: &Theme, search: SideSearch, fields: &Fields, cx: &mut 
                 root.side_down(
                     search_target(SearchPart::ReplaceToggle, None, None),
                     ev.position,
+                    ev.modifiers,
                     window,
                     cx,
                 );
@@ -274,7 +281,13 @@ fn result_row(
                         .on_mouse_down(MouseButton::Left, {
                             let target = target.clone();
                             cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                                root.side_down(target(SearchPart::Chevron(path.clone())), ev.position, window, cx);
+                                root.side_down(
+                                    target(SearchPart::Chevron(path.clone())),
+                                    ev.position,
+                                    ev.modifiers,
+                                    window,
+                                    cx,
+                                );
                                 cx.stop_propagation();
                             })
                         }),
@@ -356,7 +369,7 @@ fn result_row(
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                        root.side_down(target(part.clone()), ev.position, window, cx);
+                        root.side_down(target(part.clone()), ev.position, ev.modifiers, window, cx);
                         cx.stop_propagation();
                     }),
                 )
@@ -376,7 +389,13 @@ fn result_row(
     el.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_down(press(SearchPart::Row(key.clone())), ev.position, window, cx);
+            root.side_down(
+                press(SearchPart::Row(key.clone())),
+                ev.position,
+                ev.modifiers,
+                window,
+                cx,
+            );
             cx.stop_propagation();
         }),
     )

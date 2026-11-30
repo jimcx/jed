@@ -25,11 +25,9 @@ use crate::buffer::pos::{self, DisplayCol};
 use crate::layout::{ScrollBarHit, ScrollTarget, SearchHit, SidePanel};
 use crate::scrollbar::Scrollable;
 use crate::search::{Matcher, Replacement};
-use crate::search_rows::{
-    self, LINE_INDENT, PieceKind, REPLACE_ALL, REPLACE_ROW, TOGGLES, file_text, summary, thousands,
-};
+use crate::search_rows::{self, LINE_INDENT, PieceKind, REPLACE_ALL, REPLACE_ROW, TOGGLES, file_text, thousands};
 use crate::search_view::{self, Input, Row};
-use crate::workspace_search::{FileMatches, LineMatch, MAX_MATCHES};
+use crate::workspace_search::{FileMatches, LineMatch};
 
 /// Draws the view in `area` (the side panel below its title, without its border), and the
 /// results' scroll bar in the list's last column (the query and toggles keep the full width).
@@ -159,16 +157,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<SearchHit>, O
     }
     let results = app.search.as_ref().filter(|_| view.error.is_none());
     let pending = view.deadline().is_some();
-    match results {
-        Some(r) if !r.query.pattern.is_empty() || pending => {
-            line(out, &mut y, &summary(r, pending), dim);
-            if r.truncated {
-                let note = format!("Results truncated at {} matches", thousands(MAX_MATCHES));
-                line(out, &mut y, &note, base.patch(theme.get("search.warning")));
-            }
-        }
-        None if pending => line(out, &mut y, "Searching…", dim),
-        _ => {}
+    let (summary, note) = search_rows::status_lines(results, pending);
+    if let Some(summary) = summary {
+        line(out, &mut y, &summary, dim);
+    }
+    if let Some(note) = note {
+        line(out, &mut y, &note, base.patch(theme.get("search.warning")));
     }
 
     let focused = app.ui.focus == Focus::SidePanel && app.prompt.is_none() && app.palette.is_none();

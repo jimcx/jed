@@ -545,7 +545,8 @@ use crate::side::{self, ROW_H};
 
 /// Waits (pumping the app's background results) until `done` holds.
 fn until(root: &Entity<Root>, cx: &mut VisualTestContext, done: impl Fn(&jed::gui::App) -> bool) {
-    for _ in 0..500 {
+    // No wall-clock upper bound worth the name: only a real hang (minutes) fails.
+    for _ in 0..30_000 {
         if root.read_with(cx, |r, _| done(&r.app)) {
             return;
         }
@@ -691,36 +692,42 @@ fn gui_g_dragging_a_row_onto_a_folder_moves_the_file(cx: &mut TestAppContext) {
     assert!(!dir.path().join("a.txt").exists());
 }
 
+/// Runs `git args` in `dir` as a fixed author (no global git identity is needed) and returns
+/// whether it succeeded.
+fn git_try(dir: &std::path::Path, args: &[&str]) -> bool {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    out.status.success()
+}
+
+/// `git_try` that must succeed.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A window over a repository whose `a.txt` has a commit, then an edit and an untracked file;
 /// Source Control shown and its status read.
 fn open_repo(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    git(&["init", "-q", "-b", "main"]);
+    git(root, &["init", "-q", "-b", "main"]);
     std::fs::write(root.join("a.txt"), "one\n").unwrap();
-    git(&["add", "-A"]);
-    git(&[
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.com",
-        "commit",
-        "-q",
-        "-m",
-        "first",
-    ]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "first"]);
     std::fs::write(root.join("a.txt"), "two\n").unwrap();
     std::fs::write(root.join("new.txt"), "n\n").unwrap();
     let (root, cx) = open_dir(cx, dir.path(), &dir.path().join("a.txt"));
@@ -1168,12 +1175,19 @@ fn gui_g_explorer_row_opens_a_native_context_menu(cx: &mut TestAppContext) {
     let selected = root.read_with(&cx, |r, _| r.app.context_menu.as_ref().map(|m| m.selected));
     assert_eq!(selected, Some(target), "the pointer selects the item under it");
 
-    // A press on the item runs it: the menu is gone.
+    // A press on the item runs it ("New Folder…" on the folder row: its prompt opens) and the
+    // menu is gone.
+    assert!(root.read_with(&cx, |r, _| r.app.prompt.is_none()));
     click_at(&mut cx, over);
     assert!(
         root.read_with(&cx, |r, _| r.app.context_menu.is_none()),
         "running an item closes the menu"
     );
+    assert!(
+        root.read_with(&cx, |r, _| r.app.prompt.is_some()),
+        "the item's command ran: New Folder asks for a name"
+    );
+    root.update(&mut cx, |r, _| r.app.prompt = None);
 
     // A press elsewhere closes a menu.
     right_click_at(&mut cx, at);
@@ -1191,40 +1205,31 @@ fn gui_g_scm_conflict_rows_open_a_menu(cx: &mut TestAppContext) {
     let _entered = rt.enter();
     let dir = tempfile::tempdir().unwrap();
     let root_dir = dir.path();
-    let git = |args: &[&str], ok: bool| {
-        let out = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(args)
-            .current_dir(root_dir)
-            .output()
-            .unwrap();
-        assert!(
-            !ok || out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    git(&["init", "-q", "-b", "main"], true);
-    for (branch, text) in [("main", "base"), ("side", "side"), ("main", "main")] {
-        if branch == "side" {
-            git(&["checkout", "-qb", "side"], true);
-        } else if text == "main" {
-            git(&["checkout", "-q", "main"], true);
-        }
-        std::fs::write(root_dir.join("a.txt"), format!("{text}\n")).unwrap();
-        git(&["commit", "-qam", text, "--allow-empty"], text != "base");
-        if text == "base" {
-            git(&["add", "-A"], true);
-            git(&["commit", "-qm", "base"], true);
-        }
-    }
-    git(&["merge", "side"], false);
+    git(root_dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(root_dir.join("a.txt"), "base\n").unwrap();
+    git(root_dir, &["add", "-A"]);
+    git(root_dir, &["commit", "-qm", "base"]);
+    git(root_dir, &["checkout", "-qb", "side"]);
+    std::fs::write(root_dir.join("a.txt"), "side\n").unwrap();
+    git(root_dir, &["commit", "-qam", "side"]);
+    git(root_dir, &["checkout", "-q", "main"]);
+    std::fs::write(root_dir.join("a.txt"), "main\n").unwrap();
+    git(root_dir, &["commit", "-qam", "main"]);
+    assert!(!git_try(root_dir, &["merge", "side"]), "the merge conflicts");
+    std::fs::write(root_dir.join("n.txt"), "n\n").unwrap();
     let (root, mut cx) = open_dir(cx, root_dir, &root_dir.join("a.txt"));
     run(&root, &mut cx, Command::FocusScm);
     until(&root, &mut cx, |a| {
-        !a.git.running() && a.git.status.as_ref().is_some_and(|s| !s.entries.is_empty())
+        !a.git.running() && a.git.status.as_ref().is_some_and(|s| s.entries.len() == 2)
     });
     cx.run_until_parked();
+    // Rows: Merge Changes header, a.txt, Changes header, n.txt.
+    let at = row_point(&root, &cx, 3);
+    right_click_at(&mut cx, at);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.context_menu.is_none()),
+        "an ordinary file row has no menu"
+    );
     let at = row_point(&root, &cx, 1);
     right_click_at(&mut cx, at);
     assert!(
@@ -1261,7 +1266,7 @@ fn gui_g_review_rows_open_a_menu(cx: &mut TestAppContext) {
 fn many_files(cx: &mut TestAppContext, n: usize) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     for i in 0..n {
-        std::fs::write(dir.path().join(format!("f{i:03}.txt")), "x").unwrap();
+        std::fs::write(dir.path().join(format!("f{i:03}.txt")), "line\n".repeat(500)).unwrap();
     }
     let (root, cx) = open_dir(cx, dir.path(), &dir.path().join("f000.txt"));
     (root, cx, dir)
@@ -1331,20 +1336,22 @@ fn gui_g_short_lists_have_no_scroll_bar(cx: &mut TestAppContext) {
 fn gui_g_wheel_scrolls_the_tree_and_falls_through_to_the_editor(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
-    let (root, mut cx, dir) = many_files(cx, 120);
-    std::fs::write(dir.path().join("f000.txt"), "line\n".repeat(500)).unwrap();
+    let (root, mut cx, _dir) = many_files(cx, 120);
     until(&root, &mut cx, |a| a.explorer.row_count() == 120);
-    run(&root, &mut cx, Command::ReloadFromDisk);
-    cx.run_until_parked();
     let tree = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.explorer.scroll);
     let list = row_point(&root, &cx, 2);
     root.update_in(&mut cx, |r, _, cx| r.side_wheel(-3., list, cx));
     cx.run_until_parked();
     assert!(tree(&root, &cx) > 0, "the wheel over the tree scrolled it");
+    let editor_top = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+        root.update(cx, |r, _| r.app.active_mut().map_or(0, |(_, v)| v.top_line()))
+    };
+    assert_eq!(editor_top(&root, &mut cx), 0, "the side wheel left the editor");
     let (before, editor) = (tree(&root, &cx), cell_point(&root, &cx, 1, 1));
     root.update_in(&mut cx, |r, _, cx| r.wheel(-3., editor, Modifiers::default(), cx));
     cx.run_until_parked();
     assert_eq!(tree(&root, &cx), before, "the wheel over the editor leaves the tree");
+    assert!(editor_top(&root, &mut cx) > 0, "the wheel over the editor scrolled it");
     let up = root.update_in(&mut cx, |r, _, cx| {
         r.side_wheel(3., list, cx);
         r.app.explorer.scroll
@@ -1404,24 +1411,15 @@ fn gui_g_wheel_scrolls_a_history_section(cx: &mut TestAppContext) {
     let _entered = rt.enter();
     let dir = tempfile::tempdir().unwrap();
     let root_dir = dir.path();
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(root_dir)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    git(&["init", "-q", "-b", "main"]);
+    git(root_dir, &["init", "-q", "-b", "main"]);
     std::fs::write(root_dir.join("a.txt"), "0\n").unwrap();
-    git(&["add", "-A"]);
+    git(root_dir, &["add", "-A"]);
     for i in 0..60 {
         std::fs::write(root_dir.join("a.txt"), format!("{i}\n")).unwrap();
-        git(&["commit", "-qa", "-m", &format!("commit {i}"), "--allow-empty"]);
+        git(
+            root_dir,
+            &["commit", "-qa", "-m", &format!("commit {i}"), "--allow-empty"],
+        );
     }
     let (root, mut cx) = open_dir(cx, root_dir, &root_dir.join("a.txt"));
     until(&root, &mut cx, |a| {
@@ -1521,4 +1519,54 @@ fn gui_g_wheel_over_tools_stays_in_the_panel(cx: &mut TestAppContext) {
         )
     });
     assert_eq!((top, tools), (0, 0));
+}
+
+/// Shift-click picks a range of Source Control files and Ctrl-click toggles one: the modifiers of
+/// the press reach the app through every native row's handler.
+#[gpui::test]
+fn gui_g_scm_modifier_clicks_pick_files(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_repo(cx);
+    run(&root, &mut cx, Command::FocusScm);
+    until(&root, &mut cx, |a| {
+        !a.git.running() && a.git.status.as_ref().is_some_and(|s| s.entries.len() == 2)
+    });
+    cx.run_until_parked();
+    let picked = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            let status = r.app.git.status.as_ref().unwrap();
+            let rows = r.app.scm.rows(status);
+            r.app.scm.picked(&rows).len()
+        })
+    };
+    let press_mod = |cx: &mut VisualTestContext, at: Point<Pixels>, modifiers: Modifiers| {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            modifiers,
+            button: gpui::MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, modifiers);
+        cx.run_until_parked();
+    };
+    // Row 0 is the Changes header, rows 1 and 2 its files.
+    let (first, second) = (row_point(&root, &cx, 1), row_point(&root, &cx, 2));
+    click_at(&mut cx, first);
+    assert_eq!(picked(&root, &cx), 0, "a plain click picks nothing");
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    press_mod(&mut cx, second, shift);
+    assert_eq!(picked(&root, &cx), 2, "shift-click picks the range");
+    let ctrl = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    press_mod(&mut cx, first, ctrl);
+    assert_eq!(picked(&root, &cx), 0, "ctrl-click takes a file out of the picked ones");
+    press_mod(&mut cx, first, ctrl);
+    assert_eq!(picked(&root, &cx), 2, "ctrl-click adds a file to the selected one");
 }

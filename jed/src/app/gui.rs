@@ -712,7 +712,7 @@ impl App {
         self.explorer.fit(tree_rows);
         let drop = self.explorer_drop_target();
         let scroll = self.explorer.scroll;
-        let panel_focus = self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none();
+        let panel_focus = self.side_panel_focused();
         let file_history = (heights[0] > 0).then(|| self.side_file_history(usize::from(heights[0]), panel_focus));
         let history = (heights[1] > 0).then(|| self.side_git_history(false, usize::from(heights[1]), panel_focus));
         SideExplorer {
@@ -819,7 +819,7 @@ impl App {
     /// Fits the Source Control view to a body of `body` rows (the list, then the COMMITS pane)
     /// and gives what it shows: the GUI's `ui::scm`.
     pub fn side_scm(&mut self, body: usize) -> SideScm {
-        let panel_focus = self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none();
+        let panel_focus = self.side_panel_focused();
         let Some(status) = self.git.status.as_ref() else {
             return SideScm {
                 branch: None,
@@ -871,25 +871,11 @@ impl App {
     /// results under it) and gives what it shows: the GUI's `ui::search`. `cols` is the panel's
     /// width in cells (a result line is cut to it).
     pub fn side_search(&mut self, rows: usize, cols: u16) -> SideSearch {
-        let panel_focus = self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none();
+        let panel_focus = self.side_panel_focused();
         let view = &self.search_view;
         let results = self.search.as_ref().filter(|_| view.error.is_none());
         let pending = view.deadline().is_some();
-        let mut summary = None;
-        let mut warning = None;
-        match results {
-            Some(r) if !r.query.pattern.is_empty() || pending => {
-                summary = Some(search_rows::summary(r, pending));
-                if r.truncated {
-                    warning = Some(format!(
-                        "Results truncated at {} matches",
-                        search_rows::thousands(crate::workspace_search::MAX_MATCHES)
-                    ));
-                }
-            }
-            None if pending => summary = Some("Searching…".to_string()),
-            _ => {}
-        }
+        let (summary, warning) = search_rows::status_lines(results, pending);
         let error = view.error.as_ref().map(|e| e.to_string());
         let header = SideSearch::header_rows(
             view.replacing,
@@ -955,7 +941,7 @@ impl App {
     /// Fits the Tools view to a body of `rows` rows and gives what it shows: the GUI's
     /// `ui::tools`. Notes the error counts drawn.
     pub fn side_tools(&mut self, rows: usize) -> SideTools {
-        let panel_focus = self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none();
+        let panel_focus = self.side_panel_focused();
         let errors = self.logs.error_counts();
         let all = self.tools_rows();
         self.tools_view.errors_drawn = errors;
@@ -1011,9 +997,14 @@ impl App {
             .map(|m| crate::context_menu::menu_view(m, &self.keymap))
     }
 
+    /// The side panel has the keyboard (its selection shows in the active colour).
+    fn side_panel_focused(&self) -> bool {
+        self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none()
+    }
+
     /// The Code Review panel in a body of `rows` rows and `cols` cells: the GUI's `ui::review`.
     pub fn side_review(&mut self, rows: usize, cols: u16) -> SideReview {
-        let focused = self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none();
+        let focused = self.side_panel_focused();
         let forge_name = self.review.review().map(|r| r.kind.display_name());
         let pending_on = self.pending_review_id().and(forge_name);
         let local_head = self.git.status.as_ref().and_then(|s| s.head_id.clone());

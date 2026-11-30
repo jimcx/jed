@@ -16,7 +16,41 @@ pub struct CommitText {
     pub short: String,
 }
 
+/// Which pieces of a commit row's right-hand text fit: the author goes first, then the date, then
+/// the whole suffix (see [`CommitText::parts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommitParts {
+    pub author: bool,
+    pub ago: bool,
+    pub short: bool,
+}
+
+/// The summary keeps at least this many cells before the suffix shows.
+pub const MIN_SUMMARY: usize = 8;
+
 impl CommitText {
+    /// The pieces of `author, ago  short` that fit a row `cols` cells wide next to a summary of
+    /// at least `MIN_SUMMARY` cells (measured in display width, as the TUI draws).
+    pub fn parts(&self, cols: usize) -> CommitParts {
+        use unicode_width::UnicodeWidthStr;
+        let (author, ago, short) = (self.author.width(), self.ago.width(), self.short.width());
+        let fits = |suffix: usize| cols >= suffix + MIN_SUMMARY + 2;
+        let (author_on, ago_on, short_on) = if fits(author + 2 + ago + 2 + short) {
+            (true, true, true)
+        } else if fits(ago + 2 + short) {
+            (false, true, true)
+        } else if cols >= short + 4 {
+            (false, false, true)
+        } else {
+            (false, false, false)
+        };
+        CommitParts {
+            author: author_on,
+            ago: ago_on,
+            short: short_on,
+        }
+    }
+
     /// `commit`'s text at `now` (milliseconds since the Unix epoch).
     pub fn new(commit: &Commit, now: u64) -> CommitText {
         CommitText {
@@ -137,5 +171,26 @@ mod tests {
             ("Fix it", "Alice", "aaaaaaa")
         );
         assert_eq!(t.ago, history::ago(1_000_000, now));
+    }
+
+    #[test]
+    fn commit_text_sheds_the_author_then_the_date_as_the_panel_narrows() {
+        let c = CommitText {
+            summary: "Fix".into(),
+            author: "Alice".into(),
+            ago: "3d ago".into(),
+            short: "abcdef0".into(),
+        };
+        let parts = |cols: usize| {
+            let p = c.parts(cols);
+            (p.author, p.ago, p.short)
+        };
+        // "Alice, 3d ago  abcdef0" is 5 + 2 + 6 + 2 + 7 = 22 cells, plus 8 for the summary and 2.
+        assert_eq!(parts(32), (true, true, true));
+        assert_eq!(parts(31), (false, true, true));
+        assert_eq!(parts(25), (false, true, true));
+        assert_eq!(parts(24), (false, false, true));
+        assert_eq!(parts(11), (false, false, true));
+        assert_eq!(parts(10), (false, false, false));
     }
 }

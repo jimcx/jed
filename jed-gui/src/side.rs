@@ -13,9 +13,9 @@ use gpui::{
 };
 use jed::gui::jtui::style::Style;
 use jed::gui::{
-    App, CommitText, ExplorerRow, HistoryCells, HistoryRow, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, MouseTarget, ScmPart,
-    ScmPoint, ScmRow, ScmRowKey, ScmRowKind, SearchPart, SearchPoint, SideExplorer, SideHistory, SideHit, SidePanel,
-    SidePoint, SideScm, SideSearch, Theme,
+    App, ExplorerRow, HistoryCells, HistoryRow, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, MouseTarget, ScmPart, ScmPoint,
+    ScmRow, ScmRowKey, ScmRowKind, SearchPart, SearchPoint, SideExplorer, SideHistory, SideHit, SidePanel, SidePoint,
+    SideScm, SideSearch, Theme,
 };
 use jed::gui::{ReviewPart, ScrollTarget};
 
@@ -262,7 +262,7 @@ pub fn activity_bar(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                        root.side_down(MouseTarget::Icon(panel), ev.position, window, cx);
+                        root.side_down(MouseTarget::Icon(panel), ev.position, ev.modifiers, window, cx);
                         cx.stop_propagation();
                     }),
                 ),
@@ -301,7 +301,13 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|root, ev: &gpui::MouseDownEvent, window, cx| {
-                        root.side_down(scm_target(ScmPart::Refresh, None), ev.position, window, cx);
+                        root.side_down(
+                            scm_target(ScmPart::Refresh, None),
+                            ev.position,
+                            ev.modifiers,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 ),
@@ -415,7 +421,7 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|root, ev: &gpui::MouseDownEvent, window, cx| {
-                root.side_down(MouseTarget::SideBorder, ev.position, window, cx);
+                root.side_down(MouseTarget::SideBorder, ev.position, ev.modifiers, window, cx);
                 cx.stop_propagation();
             }),
         );
@@ -444,7 +450,7 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
                 SidePanel::Review => SideHit::Review(None),
                 _ => SideHit::Plain,
             };
-            root.side_context(MouseTarget::SidePanel(blank), ev.position, window, cx);
+            root.side_context(MouseTarget::SidePanel(blank), ev.position, ev.modifiers, window, cx);
             cx.stop_propagation();
         }),
     )
@@ -456,7 +462,7 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
                 SidePanel::Review => SideHit::Review(None),
                 _ => SideHit::Plain,
             };
-            root.side_down(MouseTarget::SidePanel(blank), ev.position, window, cx);
+            root.side_down(MouseTarget::SidePanel(blank), ev.position, ev.modifiers, window, cx);
             cx.stop_propagation();
         }),
     )
@@ -653,7 +659,7 @@ fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &m
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                root.side_down(divider.clone(), ev.position, window, cx);
+                root.side_down(divider.clone(), ev.position, ev.modifiers, window, cx);
                 cx.stop_propagation();
             }),
         );
@@ -677,7 +683,7 @@ fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &m
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                root.side_down(header.clone(), ev.position, window, cx);
+                root.side_down(header.clone(), ev.position, ev.modifiers, window, cx);
                 cx.stop_propagation();
             }),
         );
@@ -714,33 +720,6 @@ fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &m
         .child(header)
         .child(list)
         .into_any_element()
-}
-
-/// The pieces of a commit row's right-hand text that fit `cols` cells (the TUI's rule: the author
-/// goes first, then the date, then the whole suffix; the summary keeps at least 8 cells).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CommitParts {
-    pub author: bool,
-    pub ago: bool,
-    pub short: bool,
-}
-
-pub fn commit_parts(cols: u16, c: &CommitText) -> CommitParts {
-    const MIN_SUMMARY: usize = 8;
-    let cols = usize::from(cols);
-    let n = |s: &str| s.chars().count();
-    let full = n(&c.author) + 2 + n(&c.ago) + 2 + n(&c.short);
-    let no_author = n(&c.ago) + 2 + n(&c.short);
-    let (author, ago, short) = if cols >= full + MIN_SUMMARY + 2 {
-        (true, true, true)
-    } else if cols >= no_author + MIN_SUMMARY + 2 {
-        (false, true, true)
-    } else if cols >= n(&c.short) + 4 {
-        (false, false, true)
-    } else {
-        (false, false, false)
-    };
-    CommitParts { author, ago, short }
 }
 
 /// One history row: a commit (summary, then `author, ago  short` as the width allows), a File
@@ -784,7 +763,7 @@ fn history_row(
     }
     el = match &row.cells {
         HistoryCells::Commit(c) => {
-            let parts = commit_parts(cols, c);
+            let parts = c.parts(usize::from(cols));
             let mut el = el.child(div().flex_1().min_w_0().truncate().child(c.summary.clone()));
             if parts.author {
                 el = el.child(
@@ -836,7 +815,7 @@ fn history_row(
     el.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_down(target.clone(), ev.position, window, cx);
+            root.side_down(target.clone(), ev.position, ev.modifiers, window, cx);
             cx.stop_propagation();
         }),
     )
@@ -936,7 +915,13 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                    root.side_down(scm_target(part.clone(), Some(key.clone())), ev.position, window, cx);
+                    root.side_down(
+                        scm_target(part.clone(), Some(key.clone())),
+                        ev.position,
+                        ev.modifiers,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             )
@@ -1055,14 +1040,14 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
     el.on_mouse_down(
         MouseButton::Right,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_context(menu.clone(), ev.position, window, cx);
+            root.side_context(menu.clone(), ev.position, ev.modifiers, window, cx);
             cx.stop_propagation();
         }),
     )
     .on_mouse_down(
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_down(down.clone(), ev.position, window, cx);
+            root.side_down(down.clone(), ev.position, ev.modifiers, window, cx);
             cx.stop_propagation();
         }),
     )
@@ -1123,14 +1108,14 @@ fn explorer_row(theme: &Theme, row: &ExplorerRow, focused: bool, cx: &mut Contex
     el.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_down(MouseTarget::ExplorerRow(index), ev.position, window, cx);
+            root.side_down(MouseTarget::ExplorerRow(index), ev.position, ev.modifiers, window, cx);
             cx.stop_propagation();
         }),
     )
     .on_mouse_down(
         MouseButton::Right,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_context(MouseTarget::ExplorerRow(index), ev.position, window, cx);
+            root.side_context(MouseTarget::ExplorerRow(index), ev.position, ev.modifiers, window, cx);
             cx.stop_propagation();
         }),
     )
@@ -1268,27 +1253,6 @@ mod tests {
         assert_eq!((p.width, p.to_bottom, p.body), (5, 6, 20));
         assert_eq!(at(10.).to_bottom, 20, "above the body: its whole height");
         assert_eq!(at(59. + ROW_H * 40.).to_bottom, 0, "below it: none");
-    }
-
-    #[test]
-    fn commit_text_sheds_the_author_then_the_date_as_the_panel_narrows() {
-        let c = CommitText {
-            summary: "Fix".into(),
-            author: "Alice".into(),
-            ago: "3d ago".into(),
-            short: "abcdef0".into(),
-        };
-        let parts = |cols| {
-            let p = commit_parts(cols, &c);
-            (p.author, p.ago, p.short)
-        };
-        // "Alice, 3d ago  abcdef0" is 5 + 2 + 6 + 2 + 7 = 22 cells, plus 8 for the summary and 2.
-        assert_eq!(parts(32), (true, true, true));
-        assert_eq!(parts(31), (false, true, true));
-        assert_eq!(parts(25), (false, true, true));
-        assert_eq!(parts(24), (false, false, true));
-        assert_eq!(parts(11), (false, false, true));
-        assert_eq!(parts(10), (false, false, false));
     }
 
     #[test]

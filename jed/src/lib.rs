@@ -762,7 +762,7 @@ pub mod gui {
     pub use crate::editor_rows::*;
     pub use crate::explorer_rows::{ExplorerRow, FieldText};
     pub use crate::grouped::RowKey as SearchRowKey;
-    pub use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
+    pub use crate::history_rows::{CommitParts, CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
     pub use crate::layout::{ACTIVITY_WIDTH, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, ScrollTarget, SidePanel};
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;

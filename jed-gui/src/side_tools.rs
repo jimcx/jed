@@ -76,6 +76,7 @@ pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> An
                 root.side_down(
                     MouseTarget::SidePanel(SideHit::Tools(Some(Some(key.clone())))),
                     ev.position,
+                    ev.modifiers,
                     window,
                     cx,
                 );

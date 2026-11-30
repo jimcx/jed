@@ -52,6 +52,25 @@ pub fn pieces<'a>(p: &'a Preview, replacements: Option<&'a [String]>) -> Vec<(&'
     out
 }
 
+/// The header's two lines under the inputs: the summary (`summary`, or "Searching…" while a search
+/// is about to start) and the truncation note, for `results` (`None` while there are none or the
+/// query failed). Shared by both frontends.
+pub fn status_lines(results: Option<&Results>, pending: bool) -> (Option<String>, Option<String>) {
+    match results {
+        Some(r) if !r.query.pattern.is_empty() || pending => {
+            let note = r.truncated.then(|| {
+                format!(
+                    "Results truncated at {} matches",
+                    thousands(crate::workspace_search::MAX_MATCHES)
+                )
+            });
+            (Some(summary(r, pending)), note)
+        }
+        None if pending => (Some("Searching…".to_string()), None),
+        _ => (None, None),
+    }
+}
+
 /// "12 results in 3 files", "No results found", with "Searching…" while running or about to.
 pub fn summary(r: &Results, pending: bool) -> String {
     let plural = |n: usize, word: &str| format!("{} {word}{}", thousands(n), if n == 1 { "" } else { "s" });

@@ -52,14 +52,14 @@ fn pressable<E: InteractiveElement + 'static>(el: E, target: MouseTarget, cx: &m
     el.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window: &mut Window, cx| {
-            root.side_down(target.clone(), ev.position, window, cx);
+            root.side_down(target.clone(), ev.position, ev.modifiers, window, cx);
             cx.stop_propagation();
         }),
     )
     .on_mouse_down(
         MouseButton::Right,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window: &mut Window, cx| {
-            root.side_context(right.clone(), ev.position, window, cx);
+            root.side_context(right.clone(), ev.position, ev.modifiers, window, cx);
             cx.stop_propagation();
         }),
     )

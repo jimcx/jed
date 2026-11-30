@@ -25,5 +25,6 @@ gpui_platform = { git = "https://github.com/zed-industries/zed.git", rev = "9fa2
 gpui_platform = { git = "https://github.com/zed-industries/zed.git", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", default-features = false, features = ["font-kit"] }
 
 [dev-dependencies]
+jed = { path = "../jed", features = ["testing"] }
 tempfile = { workspace = true }
 gpui = { git = "https://github.com/zed-industries/zed.git", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", features = ["test-support"] }
