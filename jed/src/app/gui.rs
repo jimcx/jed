@@ -13,12 +13,13 @@ use tokio::sync::mpsc;
 use ratatui::layout::{Position, Rect};
 
 use super::mouse::Drag;
-use super::mouse_hit::text_point_at;
+use super::mouse_hit::{diff_cell, diff_point_in, text_point_at};
 use super::tab_drag::{DropArea, drop_in_areas};
 use super::{App, AppEvent, Focus, Level, Timer};
 use crate::buffer::file::Eol;
 use crate::buffer::pos::{self, ByteIdx};
 use crate::buffer::undo::EditKind;
+use crate::diff_rows::{DiffRows, diff_rows};
 use crate::edit::WordWrap;
 use crate::editor_rows::{EditorRows, Overlay, editor_rows};
 use crate::explorer_rows::{ExplorerRow, explorer_rows};
@@ -26,7 +27,7 @@ use crate::find::Field as FindField;
 use crate::find_rows::{self, FindView, find_view};
 use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
-use crate::layout::{GroupId, ScrollTarget, SidePanel, bar_and_rest};
+use crate::layout::{DiffHit, GroupId, ScrollTarget, SidePanel, bar_and_rest};
 use crate::mouse_target::{DragPoint, EditorHit, FindPart, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
 use crate::review_rows::{ReviewEnv, SideReview, side_review};
 use crate::scm_rows::{self, ScmRow, scm_rows};
@@ -198,6 +199,37 @@ impl App {
         ))
     }
 
+    /// Lays group `group`'s active diff tab out in `cols` x `rows` cells: what the TUI's
+    /// `ui::diff` paints, from the same `diff_rows`. Fits the tab to the size; the find
+    /// widget's matches show on the active group's diff it searched, inline blame on a review
+    /// diff, and only the focused group shows the caret cell. `None` when the active tab is not
+    /// a diff. The frontend stores `DiffRows::hit` in `GroupFrame::diff` for the mouse.
+    pub fn group_diff(&mut self, group: GroupId, cols: u16, rows: u16) -> Option<DiffRows> {
+        let focused = self.editor_takes_input() && group == self.groups.active;
+        let active = group == self.groups.active;
+        let tab_width = self.settings.tab_width;
+        let now = self.review.clock.unwrap_or_else(crate::forge::time::now);
+        let d = self.groups.get_mut(group)?.active_diff_mut()?;
+        // The find widget's matches, over the active group's diff (the one it searched).
+        let find = (active && self.find.visible && self.find.diff.is_current(d.id, d.doc_key()))
+            .then(|| self.find.diff.matcher())
+            .flatten();
+        // Inline blame on a review diff: from the file's buffer (opened with the tab).
+        let blame = (self.blame.on && d.pair.is_review())
+            .then(|| self.buffers.find_path(&d.path).and_then(|b| self.buffers.get(b)))
+            .flatten();
+        Some(diff_rows(
+            d,
+            &self.theme,
+            tab_width,
+            focused,
+            find,
+            now,
+            blame,
+            Rect::new(0, 0, cols, rows),
+        ))
+    }
+
     /// Whether the keymap binds `key` in the current context (what `handle_event` would run): the
     /// frontend asks before it leaves a character-making key, macOS's Option, to the input method.
     pub fn binds(&self, key: &crossterm::event::KeyEvent) -> bool {
@@ -233,9 +265,29 @@ impl App {
         text_point_at(&buf.rope, &mut tab.view, text, x, y, clamp, tab_width)
     }
 
-    fn group_editor_target(&mut self, group: GroupId, grid: EditorGrid, x: i32, y: i32) -> MouseTarget {
+    fn group_editor_target(
+        &mut self,
+        group: GroupId,
+        grid: EditorGrid,
+        diff: Option<&DiffHit>,
+        x: i32,
+        y: i32,
+    ) -> MouseTarget {
         if self.prompt.is_some() {
             return MouseTarget::Nothing;
+        }
+        if let Some(h) = diff
+            && self.groups.get(group).is_some_and(|g| g.active_diff().is_some())
+        {
+            let (x, y) = (
+                x.clamp(0, i32::from(u16::MAX)) as u16,
+                y.clamp(0, i32::from(u16::MAX)) as u16,
+            );
+            return MouseTarget::Editor(EditorHit {
+                group,
+                view: diff_point_in(h, x, y),
+                special: Special::None,
+            });
         }
         if self.groups.get(group).is_none_or(|g| g.active_tab().is_none()) {
             return MouseTarget::Nothing;
@@ -399,6 +451,9 @@ pub struct GroupFrame {
     /// The editor's grid, as the frontend laid it out (it fills in the gutter and text columns
     /// after `group_layout`; until then the whole area is text).
     pub grid: EditorGrid,
+    /// The diff tab's buttons and columns as `group_diff` laid them out (the frontend stores
+    /// them here after calling it); the mouse over a `GroupContent::Diff` reads them.
+    pub diff: Option<DiffHit>,
 }
 
 /// What a group's editor area shows.
@@ -408,7 +463,9 @@ pub enum GroupContent {
     Splash,
     /// A text editor (`group_layout` gives its rows).
     Text,
-    /// A diff, hex, Markdown or shell tab (not drawn by the GUI yet).
+    /// A diff tab (`group_diff` gives its rows).
+    Diff,
+    /// A hex, Markdown or shell tab (not drawn by the GUI yet).
     Other,
 }
 
@@ -476,6 +533,8 @@ impl App {
                     GroupContent::Splash
                 } else if group.active_tab().is_some() {
                     GroupContent::Text
+                } else if group.active_diff().is_some() {
+                    GroupContent::Diff
                 } else {
                     GroupContent::Other
                 },
@@ -485,6 +544,7 @@ impl App {
                     text_cols: usize::from(editor.width),
                     rows: usize::from(editor.height),
                 },
+                diff: None,
             });
         }
         WorkspaceFrame {
@@ -574,7 +634,7 @@ impl App {
             }
             if g.editor.contains(at) {
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
-                let mut target = self.group_editor_target(g.id, g.grid, ex, ey);
+                let mut target = self.group_editor_target(g.id, g.grid, g.diff.as_ref(), ex, ey);
                 if let (MouseTarget::Editor(hit), Some(group)) = (&mut target, self.bulb_at(frame, px, py)) {
                     hit.special = Special::Bulb(group);
                 }
@@ -606,6 +666,17 @@ impl App {
                 DragPoint::Tab(drop_in_areas(areas, d.from, shell, px, py))
             }
             Some(Drag::Field(super::mouse::FieldTarget::Find(_))) => DragPoint::Field(frame.field_at),
+            Some(Drag::Diff(id)) => match frame.group(id).and_then(|g| g.diff.as_ref().map(|h| (g, h))) {
+                Some((g, h)) => {
+                    let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
+                    let (ex, ey) = (
+                        ex.clamp(0, i32::from(u16::MAX)) as u16,
+                        ey.clamp(0, i32::from(u16::MAX)) as u16,
+                    );
+                    DragPoint::Diff(diff_cell(h, ex, ey))
+                }
+                None => DragPoint::None,
+            },
             Some(Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column) => {
                 let Some(g) = frame.group(self.groups.active) else {
                     return DragPoint::None;

@@ -603,54 +603,12 @@ impl App {
     }
 
     fn diff_point(&self, g: GroupId, x: u16, y: u16) -> ViewPoint {
-        let (Some(h), Some(d)) = (
+        match (
             self.hits.group(g).and_then(|h| h.diff.as_ref()),
             self.any_group(g).and_then(|g| g.active_diff()),
-        ) else {
-            return ViewPoint::None;
-        };
-        let p = Position { x, y };
-        let part = if h.open_file.is_some_and(|r| r.contains(p)) {
-            DiffPart::OpenFile
-        } else if h.comment.is_some_and(|r| r.contains(p)) {
-            DiffPart::Comment
-        } else if h.open_version.is_some_and(|r| r.contains(p)) {
-            DiffPart::OpenVersion
-        } else if h.restore.is_some_and(|r| r.contains(p)) {
-            DiffPart::Restore
-        } else if let Some(b) = h.blocks.iter().find(|b| b.rect.contains(p)) {
-            let _ = d;
-            DiffPart::Block(BlockPoint {
-                thread: b.thread,
-                rel: b.first + (y - b.rect.y) as usize,
-                x: x.saturating_sub(b.rect.x) as usize,
-                width: b.rect.width,
-                on_toggle: b.toggle.is_some_and(|r| r.contains(p)),
-            })
-        } else {
-            DiffPart::None
-        };
-        ViewPoint::Diff(DiffPoint {
-            part,
-            button: h.buttons.iter().find(|(r, _)| r.contains(p)).map(|(_, k)| *k),
-            revert: h.reverts.iter().find(|(r, _)| r.contains(p)).map(|(_, k)| *k),
-            apply: h
-                .moves
-                .iter()
-                .find(|(r, _, _)| r.contains(p))
-                .map(|(_, k, right)| (*k, *right)),
-            cell: h.rows.contains(p).then(|| self.diff_cell(h, x, y)),
-        })
-    }
-
-    /// A pointer cell in a diff view's rows (clamped into them vertically).
-    fn diff_cell(&self, h: &crate::layout::DiffHit, x: u16, y: u16) -> DiffCell {
-        let row = (y.clamp(h.rows.y, (h.rows.y + h.rows.height).saturating_sub(1)) - h.rows.y) as usize;
-        DiffCell {
-            row,
-            dx: [x.saturating_sub(h.text_x[0]), x.saturating_sub(h.text_x[1])],
-            right_of_divider: h.divider.is_some_and(|d| x > d),
-            in_right_text: x >= h.text_x[1],
+        ) {
+            (Some(h), Some(_)) => diff_point_in(h, x, y),
+            _ => ViewPoint::None,
         }
     }
 
@@ -734,7 +692,7 @@ impl App {
                 None => DragPoint::None,
             },
             Drag::Diff(g) => match self.hits.group(g).and_then(|h| h.diff.as_ref()) {
-                Some(h) => DragPoint::Diff(self.diff_cell(h, x, y)),
+                Some(h) => DragPoint::Diff(diff_cell(h, x, y)),
                 None => DragPoint::None,
             },
             Drag::Terminal { run, .. } | Drag::Report { run, .. } => match self.terminal_area(run) {
@@ -901,4 +859,52 @@ pub(super) fn text_point_at(
         first_row: sub == 0,
         marker_col,
     })
+}
+
+/// The diff view's point under cell (`x`, `y`) given what the last draw laid out (`hit`, in the
+/// same cells as the pointer): the header and row buttons, a thread block, the rows' cell. Shared
+/// by the terminal's `HitMap` and jed-gui's `DiffRows`.
+pub(super) fn diff_point_in(h: &crate::layout::DiffHit, x: u16, y: u16) -> ViewPoint {
+    let p = Position { x, y };
+    let part = if h.open_file.is_some_and(|r| r.contains(p)) {
+        DiffPart::OpenFile
+    } else if h.comment.is_some_and(|r| r.contains(p)) {
+        DiffPart::Comment
+    } else if h.open_version.is_some_and(|r| r.contains(p)) {
+        DiffPart::OpenVersion
+    } else if h.restore.is_some_and(|r| r.contains(p)) {
+        DiffPart::Restore
+    } else if let Some(b) = h.blocks.iter().find(|b| b.rect.contains(p)) {
+        DiffPart::Block(BlockPoint {
+            thread: b.thread,
+            rel: b.first + (y - b.rect.y) as usize,
+            x: x.saturating_sub(b.rect.x) as usize,
+            width: b.rect.width,
+            on_toggle: b.toggle.is_some_and(|r| r.contains(p)),
+        })
+    } else {
+        DiffPart::None
+    };
+    ViewPoint::Diff(DiffPoint {
+        part,
+        button: h.buttons.iter().find(|(r, _)| r.contains(p)).map(|(_, k)| *k),
+        revert: h.reverts.iter().find(|(r, _)| r.contains(p)).map(|(_, k)| *k),
+        apply: h
+            .moves
+            .iter()
+            .find(|(r, _, _)| r.contains(p))
+            .map(|(_, k, right)| (*k, *right)),
+        cell: h.rows.contains(p).then(|| diff_cell(h, x, y)),
+    })
+}
+
+/// A pointer cell in a diff view's rows (clamped into them vertically).
+pub(super) fn diff_cell(h: &crate::layout::DiffHit, x: u16, y: u16) -> DiffCell {
+    let row = (y.clamp(h.rows.y, (h.rows.y + h.rows.height).saturating_sub(1)) - h.rows.y) as usize;
+    DiffCell {
+        row,
+        dx: [x.saturating_sub(h.text_x[0]), x.saturating_sub(h.text_x[1])],
+        right_of_divider: h.divider.is_some_and(|d| x > d),
+        in_right_text: x >= h.text_x[1],
+    }
 }

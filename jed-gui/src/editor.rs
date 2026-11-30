@@ -10,7 +10,9 @@ use gpui::{
     StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
-use jed::gui::{CursorStyle, EditorGrid, EditorRows, GroupContent, Rect, Run, TabOp, WorkspaceFrame, splash_items};
+use jed::gui::{
+    CursorStyle, DiffRows, EditorGrid, EditorRows, GroupContent, Rect, Run, TabOp, WorkspaceFrame, splash_items,
+};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -171,6 +173,8 @@ struct LaidGroup {
     /// The editor area and its rows when the active tab is text.
     editor: Bounds<Pixels>,
     rows: Option<EditorRows>,
+    /// A diff tab's rows (gui-i1), the cells' runs in the editor font.
+    diff: Option<DiffRows>,
     /// The tab bar's operations with their styles resolved.
     bar: Vec<(TabOp, Style)>,
     /// The splash's pieces with their styles (a group with no tabs).
@@ -259,6 +263,14 @@ impl Element for EditorElement {
             let mut groups = Vec::new();
             let mut focused = None;
             for g in &mut layout.groups {
+                let diff = if g.content == GroupContent::Diff {
+                    let (w, h) = (g.editor.width, g.editor.height);
+                    let d = root.app.group_diff(g.id, w, h);
+                    g.diff = d.as_ref().map(|d| d.hit.clone());
+                    d
+                } else {
+                    None
+                };
                 let rows = if g.content == GroupContent::Text {
                     root.app
                         .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
@@ -298,6 +310,7 @@ impl Element for EditorElement {
                 groups.push(LaidGroup {
                     editor: cell_bounds(origin, &metrics, g.editor),
                     rows,
+                    diff,
                     bar,
                     splash,
                     shade: g.shade.map(|r| cell_bounds(origin, &metrics, r)),
@@ -380,10 +393,11 @@ impl Element for EditorElement {
         let m = &laid.frame.metrics;
         let editor_bg = laid.editor.bg.map_or_else(Hsla::default, hsla);
         for g in &laid.groups {
-            match &g.rows {
-                Some(rows) => paint_rows(rows, g.editor, m, laid, window, cx),
+            match (&g.rows, &g.diff) {
+                (Some(rows), _) => paint_rows(rows, g.editor, m, laid, window, cx),
+                (None, Some(diff)) => paint_diff(diff, g.editor, m, laid, window, cx),
                 // No text: the splash for an empty group; the other tab kinds are later subtasks.
-                None => {
+                (None, None) => {
                     window.paint_quad(fill(g.editor, editor_bg));
                     for (x, y, text, style) in &g.splash {
                         let at = (g.editor.origin.x, g.editor.origin.y + m.line_height * f32::from(*y));
@@ -661,6 +675,30 @@ fn paint_rows(rows: &EditorRows, area: Bounds<Pixels>, m: &Metrics, laid: &Laid,
                 }
             }
         }
+    }
+}
+
+/// Paints a diff tab: its base fill, then each row's runs (the header, line numbers, highlights,
+/// buttons are all runs of the model), then the caret.
+fn paint_diff(diff: &DiffRows, area: Bounds<Pixels>, m: &Metrics, laid: &Laid, window: &mut Window, cx: &mut App) {
+    let origin = area.origin;
+    window.paint_quad(fill(area, diff.base.bg.map_or_else(Hsla::default, hsla)));
+    for (i, row) in diff.rows.iter().enumerate() {
+        let y = origin.y + m.line_height * i as f32;
+        for run in row {
+            paint_text(&run.text, run.col, &run.style, &diff.base, (origin.x, y), m, window, cx);
+        }
+    }
+    if let Some((col, row)) = diff.cursor {
+        let at = point(
+            origin.x + m.advance * f32::from(col),
+            origin.y + m.line_height * f32::from(row),
+        );
+        let (offset, extent) = match laid.cursor_style {
+            CursorStyle::Underline => (point(px(0.), m.line_height - px(2.)), size(m.advance, px(2.))),
+            _ => (point(px(0.), px(0.)), size(px(2.), m.line_height)),
+        };
+        window.paint_quad(fill(gpui::Bounds::new(at + offset, extent), laid.cursor_color));
     }
 }
 

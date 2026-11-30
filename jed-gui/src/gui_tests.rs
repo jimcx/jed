@@ -2215,3 +2215,67 @@ fn gui_h_a_prompt_closed_by_a_key_during_a_field_press_does_not_eat_the_next_cli
         selection(&root, &cx)
     );
 }
+
+// gui-i1: diff tabs. The group shows a `GroupContent::Diff` laid out from jed's `diff_rows`
+// (runs of styled cells in the editor font); its buttons and rows take the pointer through the
+// `DiffHit` stored in the frame.
+
+/// A window over `open_repo` with the file's unstaged diff open and settled.
+fn open_diff(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let (root, mut cx, dir) = open_repo(cx);
+    run(&root, &mut cx, Command::FocusScm);
+    until(&root, &mut cx, |a| {
+        !a.git.running() && a.git.status.as_ref().is_some_and(|s| s.entries.len() == 2)
+    });
+    run(&root, &mut cx, Command::OpenChange);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.group().active_diff().is_some()),
+        "Open Changes opens the diff tab"
+    );
+    until(&root, &mut cx, |a| {
+        a.group().active_diff().is_some_and(|d| d.doc.is_some())
+    });
+    cx.run_until_parked();
+    (root, cx, dir)
+}
+
+fn diff_hit(root: &Entity<Root>, cx: &VisualTestContext) -> (jed::gui::Rect, jed::gui::DiffHit) {
+    let f = layout(root, cx);
+    let g = &f.groups[0];
+    assert_eq!(g.content, jed::gui::GroupContent::Diff);
+    (g.editor, g.diff.clone().expect("the frame holds the diff's hit data"))
+}
+
+/// A diff tab is painted (its hit data comes from the laid out rows) and a click in its rows puts
+/// the caret there.
+#[gpui::test]
+fn gui_i_a_diff_tab_is_laid_out_and_a_click_moves_the_caret(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_diff(cx);
+    let (editor, hit) = diff_hit(&root, &cx);
+    assert!(hit.rows.height > 0 && hit.open_file.is_some());
+    assert!(!hit.buttons.is_empty(), "a Stage button for the change");
+    // Right side, the second column of the changed row `two`.
+    let at = workspace_cell(&root, &cx, editor.x + hit.text_x[1] + 1, editor.y + hit.rows.y);
+    click_at(&mut cx, at);
+    let caret = root.read_with(&cx, |r, _| r.app.group().active_diff().unwrap().caret);
+    assert_eq!((caret.right, caret.head), (true, (0, 1)));
+}
+
+/// A press on the Stage button stages the change: the unstaged diff has none left.
+#[gpui::test]
+fn gui_i_the_stage_button_stages_the_change(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_diff(cx);
+    let (editor, hit) = diff_hit(&root, &cx);
+    let (rect, _) = hit.buttons[0];
+    let at = workspace_cell(&root, &cx, editor.x + rect.x + 1, editor.y + rect.y);
+    click_at(&mut cx, at);
+    until(&root, &mut cx, |a| {
+        a.group()
+            .active_diff()
+            .is_some_and(|d| d.doc.as_ref().is_some_and(|d| d.hunks.is_empty()))
+    });
+}

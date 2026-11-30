@@ -45,6 +45,7 @@ mod dialog_rows;
 mod diff_caret;
 #[cfg(test)]
 mod diff_edit_tests;
+mod diff_rows;
 mod diff_view;
 mod disk;
 #[cfg(test)]
@@ -93,6 +94,8 @@ mod gui_f_tests;
 mod gui_g_tests;
 #[cfg(test)]
 mod gui_h_tests;
+#[cfg(test)]
+mod gui_i_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
@@ -767,6 +770,7 @@ pub mod gui {
     pub use crate::command::{Command, Motion};
     pub use crate::context_menu::{MenuRowView, MenuView};
     pub use crate::dialog_rows::{DialogInput, DialogLine, DialogPiece, DialogView, Tone as DialogTone};
+    pub use crate::diff_rows::DiffRows;
     pub use crate::edit::{CursorStyle, Settings};
     pub use crate::editor_rows::*;
     pub use crate::explorer_rows::{ExplorerRow, FieldText};
@@ -774,7 +778,7 @@ pub mod gui {
     pub use crate::find_rows::{FindToggle, FindView};
     pub use crate::grouped::RowKey as SearchRowKey;
     pub use crate::history_rows::{CommitParts, CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
-    pub use crate::layout::{ACTIVITY_WIDTH, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, ScrollTarget, SidePanel};
+    pub use crate::layout::{ACTIVITY_WIDTH, DiffHit, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, ScrollTarget, SidePanel};
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
     pub use crate::overlay_rows::{

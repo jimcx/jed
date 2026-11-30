@@ -9,7 +9,7 @@ mod code_action;
 mod completion;
 mod context_menu;
 mod dialog;
-mod diff;
+pub(crate) mod diff;
 mod editor;
 mod find;
 mod hex;

@@ -31,7 +31,7 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `quick_diff.rs` — the gutter's peek (removed lines, Stage, `×` close), from `popup_rows::peek_view`
 - `hex.rs` — a hex tab: fitted (`HexTab::fit`), the visible rows as `hex::row` with the `hexEditor.*` keys, find matches, selection and cursor in both columns, placeholders for pages not loaded yet
 - `markdown.rs` — a Markdown preview tab: fitted to the width (re-rendered), visible rows of the `markdown::Doc` styled by `Theme::markdown_style`, code rows on `markdown.codeblock`, selection and caret
-- `diff.rs` — a diff tab: the caret's selection (`editor.selection`, over the diff backgrounds, under token colours) and terminal cursor, `DiffHit::text_x` / `divider` for the mouse, header, side by side or inline rows, Stage / Revert buttons, syntax colours
+- `diff.rs` — a diff tab (paints `diff_rows::diff_rows`' neutral rows, also jed-gui's; the layout is in `diff_rows.rs`): the caret's selection (`editor.selection`, over the diff backgrounds, under token colours) and terminal cursor, `DiffHit::text_x` / `divider` for the mouse, header, side by side or inline rows, Stage / Revert buttons, syntax colours
 - `borders.rs` — re-export of `jtui::borders`, the border layer: every `│` / `─` on screen is drawn here, never by a widget (widgets leave the border cells blank and `mod.rs` collects a `Segment` per border; a side section's divider row goes in `SideHits::rules`); junctions where lines meet
 - `panel.rs` — the bottom panel: border, tab strip with badges, Problems / Locations lists
 - `task.rs` — a task tab's frame (`Tasks::fit` to it) around the screen `jterm::draw` draws; `render_shell` (re-exported from `jterm::draw`) draws a shell tab's screen in the editor area
