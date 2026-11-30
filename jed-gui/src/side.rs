@@ -17,7 +17,7 @@ use jed::gui::{
     ScmRow, ScmRowKey, ScmRowKind, SearchPart, SearchPoint, SideExplorer, SideHistory, SideHit, SidePanel, SidePoint,
     SideScm, SideSearch, Theme,
 };
-use jed::gui::{ReviewPart, ScrollTarget};
+use jed::gui::{ReviewPart, ScrollTarget, SideBar};
 
 use crate::editor::hsla;
 use crate::field::{FieldColors, FieldElement};
@@ -542,6 +542,26 @@ impl SideState {
     }
 }
 
+/// A scroll bar's thumb, in the colour for its state.
+pub(crate) fn thumb_element(theme: &Theme, bar: &SideBar) -> gpui::Div {
+    let key = if bar.dragged {
+        "scrollbarSlider.activeBackground"
+    } else if bar.hot {
+        "scrollbarSlider.hoverBackground"
+    } else {
+        "scrollbarSlider.background"
+    };
+    let (fg, bg) = colors(theme, &[key]);
+    div()
+        .absolute()
+        .left(px(2.))
+        .right(px(2.))
+        .top(px(f32::from(bar.start)))
+        .h(px(f32::from(bar.len)))
+        .rounded(px(3.))
+        .bg(bg.unwrap_or(fg))
+}
+
 /// The scroll bars: a track over each scrolled list's right edge with its thumb, the thumb
 /// drawn only while there is something to scroll.
 fn bar_elements(root: &mut Root, state: &SideState, cx: &mut Context<Root>) -> Vec<AnyElement> {
@@ -550,23 +570,7 @@ fn bar_elements(root: &mut Root, state: &SideState, cx: &mut Context<Root>) -> V
         let Some(bar) = root.app.side_bar(geom.target, geom.len) else {
             continue;
         };
-        let theme = &root.app.theme;
-        let key = if bar.dragged {
-            "scrollbarSlider.activeBackground"
-        } else if bar.hot {
-            "scrollbarSlider.hoverBackground"
-        } else {
-            "scrollbarSlider.background"
-        };
-        let (fg, bg) = colors(theme, &[key]);
-        let thumb = div()
-            .absolute()
-            .left(px(2.))
-            .right(px(2.))
-            .top(px(f32::from(bar.start)))
-            .h(px(f32::from(bar.len)))
-            .rounded(px(3.))
-            .bg(bg.unwrap_or(fg));
+        let thumb = thumb_element(&root.app.theme, &bar);
         let top = geom.top;
         let (target, len) = (geom.target, geom.len);
         let down = cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {

@@ -13,7 +13,8 @@ use gpui::{
 use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
 use jed::gui::pos::ByteIdx;
 use jed::gui::{
-    App, EventSource, MouseAction, MouseTarget, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint,
+    App, EventSource, MouseAction, MouseTarget, Rect, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit,
+    SidePoint,
 };
 use tokio::sync::Notify;
 
@@ -21,6 +22,7 @@ use crate::dialog;
 use crate::editor::{EditorElement, Frame, Metrics};
 use crate::field::{FieldKey, Fields};
 use crate::menu;
+use crate::overlay;
 use crate::side::{self, SideState};
 use crate::{font, keys};
 
@@ -61,6 +63,9 @@ pub struct Root {
     pub(crate) field_drag: Option<SearchInput>,
     /// A press in the name prompt's field is held: the pointer extends its selection.
     pub(crate) dialog_drag: bool,
+    /// The scroll bar track of the open cheat sheet / Keyboard Shortcuts view (a drag of its
+    /// thumb is resolved against it).
+    pub(crate) overlay_bar: Option<side::BarGeom>,
     /// Where the open context menu was asked for, in window pixels (`None`: place it from its
     /// cell, as a key-opened one is).
     pub menu_at: Option<Point<Pixels>>,
@@ -70,7 +75,7 @@ pub struct Root {
     /// Wakes the loop task to rebuild its deadline: input changed the app's timers.
     poke: Arc<Notify>,
     /// Wheel movement not yet worth a whole notch.
-    wheel_residue: f32,
+    pub(crate) wheel_residue: f32,
     shut_down: bool,
     /// fontconfig's `monospace` family, found at start-up (`font::system_monospace`).
     pub system_mono: Option<String>,
@@ -99,6 +104,7 @@ impl Root {
             fields: Fields::default(),
             field_drag: None,
             dialog_drag: false,
+            overlay_bar: None,
             menu_at: None,
             #[cfg(test)]
             turns: 0,
@@ -200,6 +206,15 @@ impl Root {
             }
             return;
         }
+        if self.app.overlay_dragging() {
+            // Only moves with the button held and its release belong to the drag; anything else
+            // (or an overlay closed meanwhile) means the release went unseen.
+            if matches!(what, Pointer::Drag | Pointer::Up) && self.app.overlay_open() {
+                self.overlay_drag(what, position, cx);
+                return;
+            }
+            self.app.overlay_drag_cancel();
+        }
         if self.app.side_dragging() {
             self.side_pointer(what, position, modifiers, cx);
             if what == Pointer::Up {
@@ -240,7 +255,14 @@ impl Root {
         action.modifiers = keys::modifiers(&modifiers);
         self.app.workspace_mouse(&frame.layout, x, y, action);
         if what == Pointer::Right {
-            self.menu_at = self.app.context_menu.is_some().then_some(position);
+            // A tab's menu opens a row below the tab (as in the TUI): placed from its cell; the
+            // others at the pointer.
+            let on_tab = frame
+                .layout
+                .groups
+                .iter()
+                .any(|g| g.bar.contains(ratatui_position(x, y)));
+            self.menu_at = (self.app.context_menu.is_some() && !on_tab).then_some(position);
         }
         self.turn(cx);
     }
@@ -358,7 +380,7 @@ impl Root {
     }
 
     /// The byte offset in `input`'s text under `position` (0 when it painted no text).
-    fn field_offset(&self, input: impl Into<FieldKey>, position: Point<Pixels>) -> usize {
+    pub(crate) fn field_offset(&self, input: impl Into<FieldKey>, position: Point<Pixels>) -> usize {
         let input = input.into();
         self.fields
             .borrow()
@@ -488,6 +510,64 @@ impl Root {
     }
 }
 
+/// A cell as a ratatui position (negative to 0).
+fn ratatui_position(x: i32, y: i32) -> jed::gui::Position {
+    jed::gui::Position::new(
+        x.clamp(0, i32::from(u16::MAX)) as u16,
+        y.clamp(0, i32::from(u16::MAX)) as u16,
+    )
+}
+
+impl Root {
+    /// The window's cells, and the editor area's (right of the side panel: the cheat sheet and
+    /// the Keyboard Shortcuts view sit over it).
+    pub(crate) fn overlay_areas(&self, m: &Metrics, size: gpui::Size<Pixels>) -> (Rect, Rect) {
+        let cols = (f32::from(size.width) / f32::from(m.advance)) as u16;
+        let rows = (f32::from(size.height) / f32::from(m.line_height)) as u16;
+        let x = self
+            .frame
+            .as_ref()
+            .map_or(0.0, |f| f32::from(f.origin.x) / f32::from(m.advance));
+        let x = (x.round() as u16).min(cols);
+        (Rect::new(0, 0, cols, rows), Rect::new(x, 0, cols - x, rows))
+    }
+
+    /// The open overlays as children of `row`.
+    fn overlays(
+        &mut self,
+        mut row: gpui::Div,
+        m: &Metrics,
+        size: gpui::Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (window, editor) = self.overlay_areas(m, size);
+        let live = self.app.prompt.is_none();
+        self.overlay_bar = None;
+        if let Some(v) = self.app.palette_view(window) {
+            row = row.child(overlay::palette(&self.app.theme, &v, m, &self.fields, live, cx));
+        }
+        if let Some(v) = self.app.cheat_sheet_view(editor) {
+            let thumb = self.app.side_bar(
+                ScrollTarget::CheatSheet,
+                f32::from(m.line_height * f32::from(v.track.height)) as u16,
+            );
+            let (el, geom) = overlay::cheat_sheet(&self.app.theme, &v, thumb, m, live, cx);
+            self.overlay_bar = Some(geom);
+            row = row.child(el);
+        }
+        if let Some(v) = self.app.keys_pane(editor) {
+            let thumb = self.app.side_bar(
+                ScrollTarget::Keys,
+                f32::from(m.line_height * f32::from(v.track.height)) as u16,
+            );
+            let (el, geom) = overlay::keys_view(&self.app.theme, &v, thumb, m, live, cx);
+            self.overlay_bar = Some(geom);
+            row = row.child(el);
+        }
+        row
+    }
+}
+
 impl Focusable for Root {
     fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
         self.focus.clone()
@@ -526,6 +606,7 @@ impl Render for Root {
             (f32::from(size.width) / f32::from(metrics.advance)) as u16,
             (f32::from(size.height) / f32::from(metrics.line_height)) as u16,
         );
+        let row = self.overlays(row, &metrics, size, cx);
         let row = match self.app.dialog_view(cells.0, cells.1) {
             Some(view) => row.child(dialog::dialog(&self.app.theme, &view, &metrics, &self.fields, cx)),
             None => row,
@@ -534,10 +615,12 @@ impl Render for Root {
             Some(menu) => {
                 let at = self.menu_at.unwrap_or_else(|| {
                     let m = &metrics;
-                    point(
-                        m.advance * f32::from(menu.anchor.0),
-                        m.line_height * f32::from(menu.anchor.1),
-                    )
+                    let origin = self.frame.as_ref().map_or_else(Point::default, |f| f.origin);
+                    origin
+                        + point(
+                            m.advance * f32::from(menu.anchor.0),
+                            m.line_height * f32::from(menu.anchor.1),
+                        )
                 });
                 row.child(menu::menu_popup(&self.app.theme, menu, at, cx))
                     .into_any_element()

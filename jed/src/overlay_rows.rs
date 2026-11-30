@@ -1,0 +1,388 @@
+//! The palette, the cheat sheet and the Keyboard Shortcuts view as data, with no drawing: their
+//! boxes in cells, the visible rows with their runs and columns. `ui::palette`, `ui::cheatsheet`
+//! and `ui::keys` share the geometry and the highlight runs (their output is unchanged); jed-gui
+//! paints the views (`App::palette_view` and the others in `app/gui_overlays.rs`) in pixels.
+
+use ratatui::layout::Rect;
+use unicode_width::UnicodeWidthStr;
+
+use crate::cheatsheet::{COLUMN_GAP, Column, Line};
+use crate::explorer_rows::FieldText;
+use crate::keys::KeysView;
+use crate::palette::{Mode, Palette};
+use crate::search_rows::field_text;
+
+/// Palette list rows shown at once.
+pub const PALETTE_ROWS: u16 = 14;
+
+/// A run of a label: the chars at the palette's match hits are `hit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelRun {
+    pub text: String,
+    pub hit: bool,
+}
+
+/// `text` as runs, the chars at `hits` (sorted char indices) marked.
+pub fn runs(text: &str, hits: &[usize]) -> Vec<LabelRun> {
+    let mut out = Vec::new();
+    let mut run = String::new();
+    let mut run_hit = false;
+    let mut next = hits.iter().peekable();
+    for (i, c) in text.chars().enumerate() {
+        let is_hit = next.peek() == Some(&&i);
+        if is_hit {
+            next.next();
+        }
+        if is_hit != run_hit && !run.is_empty() {
+            out.push(LabelRun {
+                text: std::mem::take(&mut run),
+                hit: run_hit,
+            });
+        }
+        run_hit = is_hit;
+        run.push(c);
+    }
+    if !run.is_empty() {
+        out.push(LabelRun {
+            text: run,
+            hit: run_hit,
+        });
+    }
+    out
+}
+
+/// The input's placeholder while it is empty.
+pub fn palette_placeholder(p: &Palette) -> &'static str {
+    if !p.field.text.is_empty() {
+        return "";
+    }
+    match p.mode() {
+        Mode::Files => "Search files by name (> for commands, : for a line)",
+        Mode::LogLevel => "Log level or filter",
+        Mode::History => "Pick an entry (type to filter by time or size)",
+        Mode::Tasks => "Select the task to run",
+        Mode::Environment => "Select the environment for tasks",
+        Mode::Recent => "Select a workspace to open (type to filter)",
+        Mode::Logs => "Select a log to open",
+        _ => "",
+    }
+}
+
+/// The palette's box at the top centre of `area` (borders, the input, the hint row, then up to
+/// `PALETTE_ROWS` list rows) and the list rows it has room for.
+pub fn palette_rect(area: Rect, hint: bool, rows: usize) -> (Rect, u16) {
+    let width = (area.width * 3 / 5).clamp(60.min(area.width), area.width);
+    let hint_rows = u16::from(hint);
+    let room = area.height.saturating_sub(3 + hint_rows + 1);
+    let list_cap = room.min(PALETTE_ROWS);
+    let shown = (rows as u16).min(list_cap);
+    let rect = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + 1.min(area.height),
+        width,
+        height: (3 + hint_rows + shown).min(area.height),
+    };
+    (rect, list_cap)
+}
+
+/// One visible list row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteRowView {
+    /// Index into the palette's rows (what a press accepts).
+    pub index: usize,
+    pub label: Vec<LabelRun>,
+    pub detail: Vec<LabelRun>,
+    pub keys: Option<String>,
+    pub selected: bool,
+}
+
+/// The open palette: its box, input, hint and the visible rows. Inside the border the input is
+/// the first row, then the hint (if any), then the rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteView {
+    pub rect: Rect,
+    pub field: FieldText,
+    pub placeholder: &'static str,
+    pub hint: Option<String>,
+    pub rows: Vec<PaletteRowView>,
+}
+
+/// The palette laid out in `area`, its list fitted (the scroll clamped, the page size set).
+pub fn palette_view(p: &mut Palette, area: Rect) -> PaletteView {
+    let (rect, list_cap) = palette_rect(area, p.hint.is_some(), p.rows.len());
+    p.fit(list_cap);
+    let shown = usize::from(rect.height.saturating_sub(3 + u16::from(p.hint.is_some())));
+    let rows = p
+        .rows
+        .iter()
+        .enumerate()
+        .skip(p.scroll)
+        .take(shown)
+        .map(|(index, r)| PaletteRowView {
+            index,
+            label: runs(&r.label, &r.label_hits),
+            detail: runs(&r.detail, &r.detail_hits),
+            keys: r.keys.clone(),
+            selected: index == p.selected,
+        })
+        .collect();
+    PaletteView {
+        rect,
+        field: field_text(&p.field),
+        placeholder: palette_placeholder(p),
+        hint: p.hint.clone(),
+        rows,
+    }
+}
+
+/// The cheat sheet's box centred in `area` for `cols` (borders, a space either side and the
+/// scroll bar's column) and the tallest column's rows.
+pub fn cheat_rect(area: Rect, cols: &[Column]) -> (Rect, usize) {
+    let room = (area.width - 5) as usize;
+    let content_w = (cols.iter().map(|c| c.width).sum::<usize>() + cols.len().saturating_sub(1) * COLUMN_GAP).min(room);
+    let rows = cols.iter().map(|c| c.lines.len()).max().unwrap_or(0);
+    let width = content_w as u16 + 5;
+    let height = (rows as u16 + 2).min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    (rect, rows)
+}
+
+/// One visible cheat sheet line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheatLine {
+    Header(String),
+    Row {
+        key: String,
+        title: String,
+        key_width: usize,
+    },
+    Blank,
+}
+
+/// A column's cell offset from the box's inner left edge and its visible lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheatColumn {
+    pub x: usize,
+    pub lines: Vec<CheatLine>,
+}
+
+/// The open cheat sheet: the box, the columns' visible lines (from `top`, as many as the box's
+/// inner height) and the bar's track (the box's last inner column).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheatView {
+    pub rect: Rect,
+    pub columns: Vec<CheatColumn>,
+    pub track: Rect,
+}
+
+/// A bordered `rect`'s inner rect and its right column as a scroll bar's track.
+pub fn bordered_track(rect: Rect) -> (Rect, Rect) {
+    let inner = Rect {
+        x: rect.x + 1,
+        y: rect.y + 1,
+        width: rect.width.saturating_sub(2),
+        height: rect.height.saturating_sub(2),
+    };
+    let track = Rect {
+        x: inner.x + inner.width.saturating_sub(1),
+        width: inner.width.min(1),
+        ..inner
+    };
+    (inner, track)
+}
+
+/// The visible lines of `cols` for a view `height` rows tall from `top`.
+pub fn cheat_columns(cols: &[Column], top: usize, height: usize) -> Vec<CheatColumn> {
+    let mut x = 1;
+    let mut out = Vec::new();
+    for col in cols {
+        let lines = col
+            .lines
+            .iter()
+            .skip(top)
+            .take(height)
+            .map(|l| match l {
+                Line::Header(t) => CheatLine::Header((*t).to_string()),
+                Line::Row { row, key_width } => CheatLine::Row {
+                    key: row.key.clone(),
+                    title: row.title.clone(),
+                    key_width: *key_width,
+                },
+                Line::Blank => CheatLine::Blank,
+            })
+            .collect();
+        out.push(CheatColumn { x, lines });
+        x += col.width + COLUMN_GAP;
+    }
+    out
+}
+
+/// Where the Keyboard Shortcuts view's columns start, in cells from the rows' left edge, and
+/// how wide each is (0: dropped).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeysColumns {
+    pub key_w: usize,
+    pub title_x: u16,
+    pub title_w: usize,
+    pub context_x: u16,
+    pub context_w: usize,
+    pub source_x: u16,
+    pub source_w: usize,
+}
+
+/// Columns between a row's key and its title.
+const KEY_GAP: usize = 2;
+/// The title keeps at least this many columns.
+const TITLE_MIN: usize = 20;
+
+/// The columns for rows `width` cells wide: sized from every row, so they don't jump as the
+/// search narrows the list; the context, then the source, are dropped when the width can't hold
+/// them with the title. The key starts at cell 1.
+pub fn keys_columns(view: &KeysView, width: u16) -> KeysColumns {
+    let source_w = view.all.iter().map(|r| r.source.width()).max().unwrap_or(0);
+    let context_w = view.all.iter().map(|r| r.context.width()).max().unwrap_or(0);
+    let key_w = view
+        .all
+        .iter()
+        .map(|r| r.key.width())
+        .max()
+        .unwrap_or(0)
+        .min(width as usize / 3);
+    let budget = width.saturating_sub(2) as usize;
+    let after_key = key_w + KEY_GAP + TITLE_MIN;
+    let source_w = if budget >= after_key + 1 + source_w {
+        source_w
+    } else {
+        0
+    };
+    let source_room = source_w + usize::from(source_w > 0);
+    let context_w = if budget >= after_key + 1 + context_w + source_room {
+        context_w
+    } else {
+        0
+    };
+    let source_gap = if source_w > 0 { 1 + source_w as u16 } else { 0 };
+    let context_gap = if context_w > 0 { 1 + context_w as u16 } else { 0 };
+    let source_x = width.saturating_sub(source_gap);
+    let context_x = source_x.saturating_sub(context_gap);
+    let title_x = 1 + key_w as u16 + KEY_GAP as u16;
+    KeysColumns {
+        key_w,
+        title_x,
+        title_w: context_x.saturating_sub(title_x + 1) as usize,
+        context_x,
+        context_w,
+        source_x,
+        source_w,
+    }
+}
+
+/// One visible shortcut row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeysRowView {
+    /// Index into the view's rows (what a press selects).
+    pub index: usize,
+    pub key: String,
+    pub title: String,
+    pub context: String,
+    pub source: String,
+    pub selected: bool,
+}
+
+/// The open Keyboard Shortcuts view: the box (the whole `area`), the search line's text, the
+/// visible rows with their columns and the bar's track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeysPane {
+    pub rect: Rect,
+    pub query: String,
+    pub record: bool,
+    pub rows_rect: Rect,
+    pub columns: KeysColumns,
+    pub rows: Vec<KeysRowView>,
+    pub track: Rect,
+}
+
+/// The rows area (the list minus the bar's column) and the bar's track, for the box `rect`: the
+/// search row and a blank row come first.
+pub fn keys_areas(rect: Rect) -> (Rect, Rect) {
+    let (inner, _) = bordered_track(rect);
+    let list = Rect {
+        y: inner.y + 2,
+        height: inner.height.saturating_sub(2),
+        ..inner
+    };
+    let track = Rect {
+        x: list.x + list.width.saturating_sub(1),
+        width: list.width.min(1),
+        ..list
+    };
+    let rows = Rect {
+        width: list.width.saturating_sub(1),
+        ..list
+    };
+    (rows, track)
+}
+
+/// The view laid out in `area` and fitted.
+pub fn keys_pane(view: &mut KeysView, area: Rect) -> KeysPane {
+    let (rows_rect, track) = keys_areas(area);
+    view.fit(rows_rect.height as usize);
+    let columns = keys_columns(view, rows_rect.width);
+    let rows = view
+        .rows
+        .iter()
+        .enumerate()
+        .skip(view.top)
+        .take(rows_rect.height as usize)
+        .map(|(index, r)| KeysRowView {
+            index,
+            key: r.key.clone(),
+            title: r.command.title().to_string(),
+            context: r.context.clone(),
+            source: r.source.clone(),
+            selected: index == view.selected,
+        })
+        .collect();
+    KeysPane {
+        rect: area,
+        query: view.query.clone(),
+        record: view.record,
+        rows_rect,
+        columns,
+        rows,
+        track,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_split_at_the_hits() {
+        let r = runs("abcd", &[1, 2]);
+        let run = |t: &str, hit| LabelRun { text: t.into(), hit };
+        assert_eq!(r, vec![run("a", false), run("bc", true), run("d", false)]);
+        assert!(runs("", &[]).is_empty());
+    }
+
+    #[test]
+    fn the_palette_rect_sits_at_the_top_centre() {
+        let (r, cap) = palette_rect(Rect::new(0, 0, 100, 40), false, 5);
+        assert_eq!((r.x, r.y, r.width, r.height, cap), (20, 1, 60, 8, 14));
+        let (r, _) = palette_rect(Rect::new(0, 0, 100, 40), true, 50);
+        assert_eq!(r.height, 3 + 1 + 14);
+    }
+
+    #[test]
+    fn the_bordered_track_is_the_last_inner_column() {
+        let (inner, track) = bordered_track(Rect::new(2, 3, 10, 6));
+        assert_eq!(inner, Rect::new(3, 4, 8, 4));
+        assert_eq!(track, Rect::new(10, 4, 1, 4));
+    }
+}

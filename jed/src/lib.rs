@@ -168,6 +168,7 @@ mod mru;
 mod multicursor;
 mod navigation;
 mod occurrences;
+mod overlay_rows;
 mod pairs;
 mod palette;
 mod panic;
@@ -776,6 +777,9 @@ pub mod gui {
     pub use crate::layout::{ACTIVITY_WIDTH, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, ScrollTarget, SidePanel};
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
+    pub use crate::overlay_rows::{
+        CheatColumn, CheatLine, CheatView, KeysColumns, KeysPane, KeysRowView, LabelRun, PaletteRowView, PaletteView,
+    };
     pub use crate::popup_rows::{
         Chrome, HoverRow, HoverView, ListRow, ListView, PEEK_CLOSE, PEEK_STAGE, PeekRow, PeekView, PopupRun,
     };
@@ -798,7 +802,7 @@ pub mod gui {
     pub use crossterm;
     /// The neutral `Style` the row model uses.
     pub use jtui;
-    pub use ratatui::layout::Rect;
+    pub use ratatui::layout::{Position, Rect};
 }
 
 pub fn run_tui() -> ExitCode {

@@ -28,6 +28,7 @@ mod format;
 mod git;
 mod git_history;
 mod gui;
+mod gui_overlays;
 mod gui_popups;
 #[cfg(test)]
 pub use git_history::StreamProbe;

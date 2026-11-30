@@ -205,4 +205,63 @@ impl App {
         });
         self.needs_redraw = true;
     }
+
+    /// A spelling mark on the word under the active tab's cursor (so the lightbulb is drawn and
+    /// Cmd+. lists its fixes) and a hover over it with the "Quick Fix…" link row, for frontend
+    /// tests (jed-gui's): what a server's answer would give, without one.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn demo_quick_fixes(&mut self) {
+        use crate::spellcheck::Misspelling;
+        let Some(tab) = self.groups.get(self.groups.active).and_then(|g| g.active_tab()) else {
+            return;
+        };
+        let (buffer, head) = (tab.buffer, tab.view.selections.primary().head);
+        let Some(buf) = self.buffers.get(buffer) else {
+            return;
+        };
+        let Some((start, end)) = crate::buffer::pos::word_at(&buf.rope, head) else {
+            return;
+        };
+        let word = buf.rope.slice(start.0..end.0).to_string();
+        self.spell_apply(
+            buffer,
+            &[],
+            true,
+            vec![Misspelling {
+                range: start..end,
+                word,
+            }],
+        );
+        self.demo_hover(0);
+        if let Some(p) = &mut self.hover.popup {
+            p.lines
+                .push(crate::hover::Line::link(crate::code_action::QUICK_FIX_ROW));
+            let (group, buffer, revision, range) = (p.group, p.buffer, p.revision, p.range);
+            let action = |title: &str| crate::code_action::Action {
+                title: title.into(),
+                kind: None,
+                preferred: false,
+                disabled: None,
+                edit: None,
+                command: None,
+                literal: true,
+                raw: serde_json::Value::Null,
+                spell: None,
+            };
+            self.code_actions.hover = Some(crate::code_action::HoverFixes {
+                group,
+                buffer,
+                revision,
+                range,
+                source: crate::code_action::Source {
+                    server: crate::lsp::ServerId::SPELL,
+                    encoding: Default::default(),
+                    resolve: false,
+                },
+                actions: vec![action("Make it right")],
+            });
+        }
+        self.needs_redraw = true;
+    }
 }

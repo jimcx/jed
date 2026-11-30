@@ -9,12 +9,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::layout::PaletteHit;
-use crate::palette::Mode;
+use crate::overlay_rows;
 
 use super::find::draw_field;
-
-/// List rows shown at once.
-const MAX_ROWS: u16 = 14;
 
 /// Draws the palette if it's open; returns where, for the mouse.
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<PaletteHit> {
@@ -26,18 +23,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<PaletteHit> {
     let input = base.patch(theme.get("dialog.input"));
     let selected = input.patch(theme.get("editor.selection"));
 
-    let width = (area.width * 3 / 5).clamp(60.min(area.width), area.width);
-    let hint_rows = u16::from(p.hint.is_some());
-    // Borders, input, hint; whatever is left (up to MAX_ROWS) for the list.
-    let room = area.height.saturating_sub(3 + hint_rows + 1);
-    let list_cap = room.min(MAX_ROWS);
-    let shown = (p.rows.len() as u16).min(list_cap);
-    let rect = Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + 1.min(area.height),
-        width,
-        height: (3 + hint_rows + shown).min(area.height),
-    };
+    let (rect, list_cap) = overlay_rows::palette_rect(area, p.hint.is_some(), p.rows.len());
     f.render_widget(Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -53,31 +39,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<PaletteHit> {
     let w = inner.width as usize;
     // Input row, full width.
     out.set_style(Rect { height: 1, ..inner }, input);
-    let placeholder = match p.mode() {
-        Mode::Files if p.field.text.is_empty() => Some("Search files by name (> for commands, : for a line)"),
-        Mode::LogLevel if p.field.text.is_empty() => Some("Log level or filter"),
-        Mode::History if p.field.text.is_empty() => Some("Pick an entry (type to filter by time or size)"),
-        Mode::Tasks if p.field.text.is_empty() => Some("Select the task to run"),
-        Mode::Environment if p.field.text.is_empty() => Some("Select the environment for tasks"),
-        Mode::Recent if p.field.text.is_empty() => Some("Select a workspace to open (type to filter)"),
-        Mode::Logs if p.field.text.is_empty() => Some("Select a log to open"),
-        _ => None,
-    };
+    let placeholder = overlay_rows::palette_placeholder(p);
     let input_rect = Rect {
         x: inner.x + 1,
         y: inner.y,
         width: inner.width.saturating_sub(1),
         height: 1,
     };
-    let drawn = draw_field(
-        out,
-        input_rect,
-        &p.field,
-        placeholder.unwrap_or(""),
-        input,
-        selected,
-        dim,
-    );
+    let drawn = draw_field(out, input_rect, &p.field, placeholder, input, selected, dim);
     f.set_cursor_position(drawn.cursor);
 
     let out = f.buffer_mut();
@@ -138,28 +107,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<PaletteHit> {
     })
 }
 
-/// `text` as spans, with the chars at `hits` (sorted char indices) in `hit`.
+/// `text` as spans, the matched chars in `hit`.
 fn highlighted(text: &str, hits: &[usize], normal: Style, hit: Style) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    let mut run = String::new();
-    let mut run_hit = false;
-    let mut next = hits.iter().peekable();
-    for (i, c) in text.chars().enumerate() {
-        let is_hit = next.peek() == Some(&&i);
-        if is_hit {
-            next.next();
-        }
-        if is_hit != run_hit && !run.is_empty() {
-            spans.push(Span::styled(
-                std::mem::take(&mut run),
-                if run_hit { hit } else { normal },
-            ));
-        }
-        run_hit = is_hit;
-        run.push(c);
-    }
-    if !run.is_empty() {
-        spans.push(Span::styled(run, if run_hit { hit } else { normal }));
-    }
-    spans
+    overlay_rows::runs(text, hits)
+        .into_iter()
+        .map(|r| Span::styled(r.text, if r.hit { hit } else { normal }))
+        .collect()
 }

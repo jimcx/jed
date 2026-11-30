@@ -1901,3 +1901,262 @@ fn gui_h_dragging_in_the_name_prompt_field_selects(cx: &mut TestAppContext) {
     let f2 = dialog_view(&root, &mut cx).input.unwrap().field;
     assert_eq!(f2.selection, f.selection);
 }
+
+// ---- gui-h4: the palette, the cheat sheet and the Keyboard Shortcuts view ----
+
+/// The window's cells and the editor area's, as `Root::render` lays the overlays out.
+fn overlay_areas(root: &Entity<Root>, cx: &mut VisualTestContext) -> (jed::gui::Rect, jed::gui::Rect) {
+    let size = cx.update(|window, _| window.viewport_size());
+    root.read_with(cx, |r, _| r.overlay_areas(&r.frame.as_ref().unwrap().metrics, size))
+}
+
+fn palette_view(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::PaletteView {
+    let (window, _) = overlay_areas(root, cx);
+    root.update(cx, |r, _| r.app.palette_view(window).expect("the palette is open"))
+}
+
+fn keys_pane(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::KeysPane {
+    let (_, editor) = overlay_areas(root, cx);
+    root.update(cx, |r, _| r.app.keys_pane(editor).expect("the view is open"))
+}
+
+fn cheat_view(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::CheatView {
+    let (_, editor) = overlay_areas(root, cx);
+    root.update(cx, |r, _| r.app.cheat_sheet_view(editor).expect("the sheet is open"))
+}
+
+/// One wheel step at `at`: `down` scrolls the content up.
+fn wheel_at(cx: &mut VisualTestContext, at: Point<Pixels>, down: bool) {
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Lines(point(0., if down { -1. } else { 1. })),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+fn type_in(root: &Entity<Root>, cx: &mut VisualTestContext, text: &str) {
+    use gpui::EntityInputHandler;
+    root.update_in(cx, |r, window, cx| r.replace_text_in_range(None, text, window, cx));
+    cx.run_until_parked();
+}
+
+/// The palette is drawn over the window: typed text (through the input method) filters it, a
+/// click on a row runs that command, a click outside closes it, the wheel scrolls its list.
+#[gpui::test]
+fn gui_h_the_palette_takes_typing_row_clicks_and_the_wheel(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    run(&root, &mut cx, Command::ShowCommands);
+    let v = palette_view(&root, &mut cx);
+    assert_eq!(v.rows.len(), 14);
+    // The wheel over the box scrolls the list.
+    let over = window_cell(&root, &cx, v.rect.x + 5, v.rect.y + 5);
+    wheel_at(&mut cx, over, true);
+    assert!(root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().scroll) > 0);
+    // So does the wheel outside the box (the palette has every event).
+    let far = window_cell(&root, &cx, 1, 20);
+    wheel_at(&mut cx, far, false);
+    assert_eq!(root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().scroll), 0);
+
+    type_in(&root, &mut cx, "Keyboard Cheat");
+    let v = palette_view(&root, &mut cx);
+    let (i, row) = v
+        .rows
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.label.iter().any(|x| x.text.contains("Cheat")) || r.label.iter().any(|x| x.hit))
+        .expect("the command is listed");
+    assert!(row.label.iter().any(|r| r.hit));
+    let hint = u16::from(v.hint.is_some());
+    let at = window_cell(&root, &cx, v.rect.x + 4, v.rect.y + 2 + hint + i as u16);
+    click_at(&mut cx, at);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.palette.is_none()),
+        "the row was accepted"
+    );
+    assert!(
+        root.read_with(&cx, |r, _| r.app.cheat_sheet.is_some()),
+        "its command ran"
+    );
+
+    // A click outside closes a palette (and does nothing else).
+    root.update(&mut cx, |r, _| r.app.cheat_sheet = None);
+    run(&root, &mut cx, Command::ShowCommands);
+    let before = text(&root, &cx);
+    let spot = window_cell(&root, &cx, 2, 25);
+    click_at(&mut cx, spot);
+    assert!(root.read_with(&cx, |r, _| r.app.palette.is_none()));
+    assert_eq!(text(&root, &cx), before);
+}
+
+/// A press in the palette's input places the caret and a drag selects, also off the box.
+#[gpui::test]
+fn gui_h_the_palette_input_takes_a_press_and_a_drag(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    run(&root, &mut cx, Command::ShowCommands);
+    type_in(&root, &mut cx, "hello");
+    let v = palette_view(&root, &mut cx);
+    assert!(v.field.text.ends_with("hello") && v.placeholder.is_empty());
+    let left = window_cell(&root, &cx, v.rect.x + 1, v.rect.y + 1) - point(gpui::px(3.), gpui::px(0.));
+    press(&mut cx, left, 1);
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().field.cursor),
+        0
+    );
+    assert!(root.read_with(&cx, |r, _| r.app.overlay_dragging()));
+    let far = window_cell(&root, &cx, v.rect.x + v.rect.width - 2, v.rect.y + 9);
+    pointer(&root, &mut cx, Pointer::Drag, far);
+    let f = root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().field.selection());
+    assert_eq!(f.map(|s| s.start), Some(0), "the drag selected to the end");
+    release(&mut cx, far);
+    cx.run_until_parked();
+    assert!(root.read_with(&cx, |r, _| !r.app.overlay_dragging()));
+    // A release outside the window is never seen: the next plain move drops the drag.
+    press(&mut cx, left, 1);
+    assert!(root.read_with(&cx, |r, _| r.app.overlay_dragging()));
+    pointer(&root, &mut cx, Pointer::Moved, far);
+    assert!(root.read_with(&cx, |r, _| !r.app.overlay_dragging()));
+}
+
+/// The cheat sheet is drawn over the editor area: the wheel scrolls it, its scroll bar pages
+/// it, a click inside does nothing and a click outside closes it.
+#[gpui::test]
+fn gui_h_the_cheat_sheet_scrolls_and_closes(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(260.)));
+    cx.run_until_parked();
+    run(&root, &mut cx, Command::CheatSheet);
+    let v = cheat_view(&root, &mut cx);
+    assert!(root.read_with(&cx, |r, _| r.app.cheat_sheet.is_some()));
+    let inside = window_cell(&root, &cx, v.rect.x + 4, v.rect.y + 3);
+    wheel_at(&mut cx, inside, true);
+    let top = root.read_with(&cx, |r, _| r.app.cheat_sheet.as_ref().unwrap().top);
+    assert!(top > 0, "the wheel scrolled the sheet");
+    // A press on the bar's track below its thumb pages down.
+    let below = window_cell(&root, &cx, v.track.x, v.track.y + v.track.height - 1);
+    click_at(&mut cx, below);
+    let paged = root.read_with(&cx, |r, _| r.app.cheat_sheet.as_ref().unwrap().top);
+    assert!(paged > top, "{paged} > {top}");
+    // A click inside the box keeps it.
+    click_at(&mut cx, inside);
+    assert!(root.read_with(&cx, |r, _| r.app.cheat_sheet.is_some()));
+    // Outside it (the activity bar, left of the editor area) closes it.
+    let spot = window_cell(&root, &cx, 0, 0);
+    click_at(&mut cx, spot);
+    assert!(root.read_with(&cx, |r, _| r.app.cheat_sheet.is_none()));
+}
+
+/// The Keyboard Shortcuts view: shown with its columns, a row click selects it, the wheel and
+/// the bar scroll it, the record hint replaces the search text, a click outside closes it.
+#[gpui::test]
+fn gui_h_the_keyboard_shortcuts_view_selects_scrolls_and_closes(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    run(&root, &mut cx, Command::KeyboardShortcuts);
+    let v = keys_pane(&root, &mut cx);
+    assert!(v.rows.len() > 5 && v.columns.title_w > 0);
+    let row = &v.rows[2];
+    let at = window_cell(&root, &cx, v.rows_rect.x + 3, v.rows_rect.y + 2);
+    click_at(&mut cx, at);
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().selected),
+        row.index
+    );
+    wheel_at(&mut cx, at, true);
+    let top = root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().top);
+    assert!(top > 0, "the wheel scrolled the list");
+    let below = window_cell(&root, &cx, v.track.x, v.track.y + v.track.height - 1);
+    click_at(&mut cx, below);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().top) > top,
+        "the bar paged"
+    );
+    root.update(&mut cx, |r, _| r.app.keys.as_mut().unwrap().record = true);
+    assert!(keys_pane(&root, &mut cx).record);
+    // The side panel's activity bar is under the overlay's backdrop: a click there closes the
+    // view and does not switch the side view.
+    let panel = root.read_with(&cx, |r, _| r.app.ui.side_panel);
+    let spot = window_cell(&root, &cx, 0, 0);
+    click_at(&mut cx, spot);
+    assert!(root.read_with(&cx, |r, _| r.app.keys.is_none()));
+    assert_eq!(root.read_with(&cx, |r, _| r.app.ui.side_panel), panel);
+}
+
+/// A tab's menu opens a row below the tab, as in the TUI, not at the pointer.
+#[gpui::test]
+fn gui_h_a_tab_menu_opens_below_the_tab(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    let tabs = layout(&root, &cx).groups[0].tab_bar.hit.tabs.clone();
+    let at = workspace_cell(&root, &cx, tabs[0].x0 + 1, 0);
+    pointer(&root, &mut cx, Pointer::Right, at);
+    cx.run_until_parked();
+    let (menu, menu_at) = root.read_with(&cx, |r, _| (r.app.context_menu_view(), r.menu_at));
+    let menu = menu.expect("the tab menu opened");
+    assert!(menu_at.is_none(), "placed from its cell, not the press pixel");
+    assert_eq!(menu.anchor.1, 1, "one row below the tab bar's row");
+}
+
+/// The hover's "Quick Fix…" link opens the code action list when pressed.
+#[gpui::test]
+fn gui_h_the_hovers_quick_fix_link_opens_the_code_action_list(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "\n\n\nwrongword\n");
+    for _ in 0..3 {
+        run(
+            &root,
+            &mut cx,
+            Command::Move {
+                motion: Motion::Down,
+                select: false,
+            },
+        );
+    }
+    root.update(&mut cx, |r, cx| {
+        r.app.demo_quick_fixes();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let v = layout(&root, &cx).popups.hover.clone().expect("the hover is drawn");
+    let link = v.link.expect("it has the Quick Fix row");
+    let at = workspace_cell(&root, &cx, v.inner.x + 2, v.inner.y + link as u16);
+    click_at(&mut cx, at);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.hover.popup.is_none()),
+        "the hover closed"
+    );
+    let list = layout(&root, &cx).popups.code_actions.clone().expect("the list opened");
+    assert!(list.rows.iter().any(|r| format!("{r:?}").contains("Make it right")));
+}
+
+/// The lightbulb is drawn in the gutter beside a line with fixes and a press on it opens the
+/// code action list.
+#[gpui::test]
+fn gui_h_the_lightbulb_click_opens_the_code_action_list(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "wrongword\n");
+    root.update(&mut cx, |r, cx| {
+        r.app.demo_quick_fixes();
+        r.app.hover.popup = None;
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let (group, rect) = layout(&root, &cx).popups.bulb.expect("the lightbulb is drawn");
+    assert_eq!(group, root.read_with(&cx, |r, _| r.app.groups.active));
+    let at = workspace_cell(&root, &cx, rect.x, rect.y);
+    click_at(&mut cx, at);
+    assert!(
+        layout(&root, &cx).popups.code_actions.is_some(),
+        "the click listed the fixes"
+    );
+}

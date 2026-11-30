@@ -26,6 +26,8 @@ pub enum FieldKey {
     Find(FindField),
     /// The name prompt's field.
     Dialog,
+    /// The palette's input.
+    Palette,
 }
 
 impl From<SearchInput> for FieldKey {

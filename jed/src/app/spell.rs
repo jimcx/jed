@@ -412,7 +412,13 @@ impl App {
 
     /// Puts `found` (the misspellings of `regions`) into the buffer's marks, holding back the
     /// word the caret is in after an edit-driven check.
-    fn spell_apply(&mut self, id: BufferId, regions: &[Range<ByteIdx>], full: bool, found: Vec<Misspelling>) {
+    pub(super) fn spell_apply(
+        &mut self,
+        id: BufferId,
+        regions: &[Range<ByteIdx>],
+        full: bool,
+        found: Vec<Misspelling>,
+    ) {
         let caret = self
             .group()
             .active_tab()

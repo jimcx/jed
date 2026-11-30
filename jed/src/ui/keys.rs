@@ -10,10 +10,8 @@ use unicode_width::UnicodeWidthStr;
 use super::scrollbar;
 use crate::app::App;
 use crate::layout::{KeysHit, ScrollTarget};
+use crate::overlay_rows;
 use crate::scrollbar::Scrollable;
-
-/// Columns between a row's key and its title.
-const KEY_GAP: usize = 2;
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<KeysHit> {
     let (query, record) = {
@@ -74,38 +72,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<KeysHit> {
     let track = scrollbar::take_column(&mut rows);
     let x = rows.x + 1;
     let right = rows.x + rows.width;
-    // Columns from every row, so they don't jump as the search narrows the list. The title
-    // keeps at least `TITLE_MIN` columns; the context, then the source, are dropped when the
-    // width can't hold them too.
-    let source_w = view.all.iter().map(|r| r.source.width()).max().unwrap_or(0);
-    let context_w = view.all.iter().map(|r| r.context.width()).max().unwrap_or(0);
-    let key_w = view
-        .all
-        .iter()
-        .map(|r| r.key.width())
-        .max()
-        .unwrap_or(0)
-        .min(rows.width as usize / 3);
-    const TITLE_MIN: usize = 20;
-    let budget = rows.width.saturating_sub(2) as usize;
-    let after_key = key_w + KEY_GAP + TITLE_MIN;
-    let source_w = if budget >= after_key + 1 + source_w {
-        source_w
-    } else {
-        0
-    };
-    let source_room = source_w + if source_w > 0 { 1 } else { 0 };
-    let context_w = if budget >= after_key + 1 + context_w + source_room {
-        context_w
-    } else {
-        0
-    };
-    let source_gap = if source_w > 0 { 1 + source_w as u16 } else { 0 };
-    let context_gap = if context_w > 0 { 1 + context_w as u16 } else { 0 };
-    let source_x = right - source_gap;
-    let context_x = source_x - context_gap;
-    let title_x = x + key_w as u16 + KEY_GAP as u16;
-    let title_w = context_x.saturating_sub(title_x + 1) as usize;
+    let cols = overlay_rows::keys_columns(view, rows.width);
+    let (key_w, title_w) = (cols.key_w, cols.title_w);
+    let (title_x, context_x, source_x) = (rows.x + cols.title_x, rows.x + cols.context_x, rows.x + cols.source_x);
+    let (context_w, source_w) = (cols.context_w, cols.source_w);
 
     for (dy, row) in view.rows.iter().skip(top).take(rows.height as usize).enumerate() {
         let y = rows.y + dy as u16;

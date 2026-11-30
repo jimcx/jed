@@ -311,7 +311,12 @@ impl Element for EditorElement {
             root.app.fill_popups(&mut layout);
             let popups = crate::popups::popup_ops(&root.app.theme, &layout.popups, origin, &metrics);
             let (area, grid, cursor) = focused.unwrap_or((
-                Rect::new(0, 0, cols as u16, height as u16),
+                Rect::new(
+                    0,
+                    0,
+                    cols.min(usize::from(u16::MAX)) as u16,
+                    height.min(usize::from(u16::MAX)) as u16,
+                ),
                 EditorGrid {
                     gutter_cols: 0,
                     text_cols: cols,

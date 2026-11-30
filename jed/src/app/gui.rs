@@ -623,8 +623,9 @@ impl App {
     /// shows no text (the splash, another kind of tab) focuses the group.
     pub fn workspace_mouse(&mut self, frame: &WorkspaceFrame, x: i32, y: i32, action: MouseAction) {
         use crossterm::event::MouseEventKind;
-        // A prompt swallows the mouse (its own buttons and field have `dialog_press`).
-        if self.prompt.is_some() {
+        // A prompt or an overlay swallows the mouse (the prompt's own buttons and field have
+        // `dialog_press`, the overlays' elements `overlay_pointer`).
+        if self.mouse_taken() {
             return;
         }
         if action.kind != MouseEventKind::Moved {
@@ -1147,7 +1148,7 @@ impl App {
     /// everything else goes to `mouse_on`.
     pub fn side_mouse(&mut self, target: MouseTarget, at: SidePoint, action: MouseAction) {
         use crossterm::event::{MouseButton, MouseEventKind};
-        if self.prompt.is_some() {
+        if self.mouse_taken() {
             return;
         }
         if action.kind != MouseEventKind::Moved {

@@ -9,6 +9,7 @@ use super::scrollbar;
 use crate::app::App;
 use crate::cheatsheet::{self, COLUMN_GAP, KEY_GAP, Line};
 use crate::layout::{CheatSheetHit, ScrollTarget};
+use crate::overlay_rows;
 use crate::scrollbar::Scrollable;
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<CheatSheetHit> {
@@ -26,16 +27,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<CheatSheetHit>
     // Borders, a space either side and the scroll bar's column.
     let room = (area.width - 5) as usize;
     let cols = cheatsheet::layout(&sections, room);
-    let content_w = (cols.iter().map(|c| c.width).sum::<usize>() + cols.len().saturating_sub(1) * COLUMN_GAP).min(room);
-    let rows = cols.iter().map(|c| c.lines.len()).max().unwrap_or(0);
-    let width = content_w as u16 + 5;
-    let height = (rows as u16 + 2).min(area.height);
-    let rect = Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
-        width,
-        height,
-    };
+    let (rect, rows) = overlay_rows::cheat_rect(area, &cols);
     f.render_widget(Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)

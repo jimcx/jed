@@ -689,3 +689,265 @@ mod dialog {
         assert_eq!(app.group().active_tab().unwrap().view.selections.primary(), &before);
     }
 }
+
+// ---- gui-h4: the palette, the cheat sheet and the Keyboard Shortcuts view ----
+
+mod overlays {
+    use super::*;
+    use crate::app::SidePoint;
+    use crate::layout::ScrollTarget;
+    use crate::mouse_target::{OverlayPart, PalettePart};
+    use crate::overlay_rows::CheatLine;
+
+    fn point(app: &mut App, target: MouseTarget, kind: MouseEventKind, at: (u16, u16)) {
+        app.overlay_pointer(target, SidePoint::default(), MouseAction::new(kind, at));
+    }
+
+    fn down(app: &mut App, target: MouseTarget) {
+        point(app, target, MouseEventKind::Down(MouseButton::Left), (0, 0));
+    }
+
+    /// The palette's view: where it sits, its rows' match runs and bindings; the wheel scrolls
+    /// it, a row press runs it, a press outside closes it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_palette_view_and_targets() {
+        let (_d, mut app) = file_app("one\n");
+        app.test_execute(Command::ShowCommands);
+        let area = Rect::new(0, 0, 100, 30);
+        let v = app.palette_view(area).expect("open");
+        assert_eq!((v.rect.x, v.rect.y, v.rect.width), (20, 1, 60));
+        assert_eq!(v.rows.len(), 14, "at most 14 rows");
+        assert!(v.rows.iter().any(|r| r.keys.is_some()), "bindings are shown");
+        assert_eq!(v.rows.iter().filter(|r| r.selected).count(), 1);
+
+        // The wheel scrolls the list (more than a page for an empty query).
+        let inside = MouseTarget::Palette(PalettePart::Inside);
+        point(&mut app, inside.clone(), MouseEventKind::ScrollDown, (0, 0));
+        assert!(app.palette.as_ref().unwrap().scroll > 0);
+        let v = app.palette_view(area).unwrap();
+        assert_eq!(v.rows[0].index, app.palette.as_ref().unwrap().scroll);
+        point(&mut app, inside, MouseEventKind::ScrollUp, (0, 0));
+        assert_eq!(app.palette.as_ref().unwrap().scroll, 0);
+
+        // Typing narrows it and marks the matched chars.
+        app.type_text("Keyboard Cheat");
+        let v = app.palette_view(area).unwrap();
+        assert_eq!(v.field.text, ">Keyboard Cheat");
+        let label =
+            |r: &crate::overlay_rows::PaletteRowView| r.label.iter().map(|x| x.text.as_str()).collect::<String>();
+        let row = v
+            .rows
+            .iter()
+            .find(|r| label(r).contains("Cheat"))
+            .expect("the command is listed");
+        assert!(row.label.iter().any(|r| r.hit), "matched chars are runs: {row:?}");
+
+        // A row press accepts it.
+        down(&mut app, MouseTarget::Palette(PalettePart::Row(row.index)));
+        assert!(app.palette.is_none());
+        assert!(app.cheat_sheet.is_some(), "the picked command ran");
+
+        // A press outside closes the palette.
+        app.cheat_sheet = None;
+        app.test_execute(Command::ShowCommands);
+        down(&mut app, MouseTarget::Palette(PalettePart::Outside));
+        assert!(app.palette.is_none());
+    }
+
+    /// The palette's input: a press puts the caret at the offset, a drag selects, the release
+    /// ends it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_palette_input_press_and_drag() {
+        let (_d, mut app) = file_app("one\n");
+        app.test_execute(Command::ShowCommands);
+        app.type_text("hello");
+        down(&mut app, MouseTarget::Palette(PalettePart::Input(2)));
+        assert_eq!(app.palette.as_ref().unwrap().field.cursor, 2);
+        assert!(app.overlay_dragging());
+        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0));
+        app.overlay_pointer(
+            MouseTarget::Palette(PalettePart::Inside),
+            SidePoint {
+                field: 5,
+                ..Default::default()
+            },
+            drag,
+        );
+        assert_eq!(app.palette.as_ref().unwrap().field.selection(), Some(2..5));
+        point(
+            &mut app,
+            MouseTarget::Palette(PalettePart::Inside),
+            MouseEventKind::Up(MouseButton::Left),
+            (0, 0),
+        );
+        assert!(!app.overlay_dragging());
+    }
+
+    /// An open overlay takes the mouse before the workspace and the side panel.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_overlays_swallow_the_workspace_mouse() {
+        let (_d, mut app) = file_app("one two\n");
+        app.test_execute(Command::CheatSheet);
+        let f = frame(&mut app);
+        let g = f.group(app.groups.active).unwrap();
+        let at = (g.editor.x + g.grid.gutter_cols as u16 + 4, g.editor.y);
+        click(&mut app, &f, at);
+        assert_eq!(
+            app.group().active_tab().unwrap().view.selections.primary().head,
+            crate::buffer::pos::ByteIdx(0)
+        );
+        assert!(app.cheat_sheet.is_some(), "only the overlay's own events close it");
+        let panel = app.ui.side_panel;
+        app.side_mouse(
+            MouseTarget::Icon(crate::layout::SidePanel::Search),
+            Default::default(),
+            MouseAction::new(MouseEventKind::Down(MouseButton::Left), (0, 0)),
+        );
+        assert_eq!(app.ui.side_panel, panel);
+    }
+
+    /// The cheat sheet: its box inside the area, its columns' visible lines from the scroll, the
+    /// wheel and the bar scroll it, a press outside closes it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_cheat_sheet_view_scroll_and_close() {
+        let (_d, mut app) = file_app("one\n");
+        app.test_execute(Command::CheatSheet);
+        let tall = Rect::new(0, 0, 120, 40);
+        let short = Rect::new(10, 0, 70, 12);
+        let v = app.cheat_sheet_view(tall).expect("open");
+        assert!(
+            v.columns
+                .iter()
+                .any(|c| c.lines.iter().any(|l| matches!(l, CheatLine::Header(_))))
+        );
+        assert!(v.rect.x >= tall.x && v.rect.right() <= tall.right());
+        let v = app.cheat_sheet_view(short).unwrap();
+        assert!(v.rect.x >= short.x && v.rect.right() <= short.right());
+        assert_eq!(v.track.height, v.rect.height - 2);
+        let inside = MouseTarget::CheatSheet(OverlayPart::Inside);
+        point(&mut app, inside, MouseEventKind::ScrollDown, (0, 0));
+        let top = app.cheat_sheet.as_ref().unwrap().top;
+        assert!(top > 0, "the wheel scrolled the short sheet");
+        let moved = app.cheat_sheet_view(short).unwrap();
+        assert_ne!(moved.columns, v.columns, "the visible lines follow the scroll");
+        // The bar: a thumb exists and a press below it pages down (pixel units).
+        let len = v.track.height * 16;
+        let bar = app.side_bar(ScrollTarget::CheatSheet, len).expect("a thumb");
+        let at = app.side_bar_point(ScrollTarget::CheatSheet, len - 1, len).unwrap();
+        assert!(bar.len > 0 && at.thumb == Some(false));
+        down(&mut app, MouseTarget::CheatSheet(OverlayPart::Bar(at)));
+        assert!(
+            app.cheat_sheet.as_ref().unwrap().top > top,
+            "a press below the thumb pages"
+        );
+        // Too small: nothing to draw.
+        assert!(app.cheat_sheet_view(Rect::new(0, 0, 8, 3)).is_none());
+        down(&mut app, MouseTarget::CheatSheet(OverlayPart::Outside));
+        assert!(app.cheat_sheet.is_none());
+    }
+
+    /// The Keyboard Shortcuts view: its rows and columns, the record hint's state, a row press
+    /// selects, the wheel scrolls, a press outside closes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_keyboard_shortcuts_view_rows_and_targets() {
+        let (_d, mut app) = file_app("one\n");
+        app.test_execute(Command::KeyboardShortcuts);
+        let area = Rect::new(8, 0, 90, 20);
+        let v = app.keys_pane(area).expect("open");
+        assert_eq!(v.rect, area);
+        assert!(!v.record && v.query.is_empty());
+        assert_eq!(v.rows.len(), usize::from(v.rows_rect.height));
+        assert!(v.columns.title_w > 0 && v.columns.key_w > 0);
+        assert_eq!(v.rows.iter().filter(|r| r.selected).count(), 1);
+        assert_eq!(
+            v.track.x,
+            v.rows_rect.x + v.rows_rect.width,
+            "the bar is the list's last column"
+        );
+
+        let row = v.rows[3].index;
+        point(
+            &mut app,
+            MouseTarget::Keys(OverlayPart::Row(row)),
+            MouseEventKind::Down(MouseButton::Left),
+            (5, 5),
+        );
+        assert_eq!(app.keys.as_ref().unwrap().selected, row);
+        point(
+            &mut app,
+            MouseTarget::Keys(OverlayPart::Inside),
+            MouseEventKind::ScrollDown,
+            (0, 0),
+        );
+        assert!(app.keys.as_ref().unwrap().top > 0);
+        let v2 = app.keys_pane(area).unwrap();
+        assert_eq!(v2.rows[0].index, app.keys.as_ref().unwrap().top);
+
+        app.keys.as_mut().unwrap().record = true;
+        assert!(app.keys_pane(area).unwrap().record);
+        app.keys.as_mut().unwrap().record = false;
+
+        down(&mut app, MouseTarget::Keys(OverlayPart::Outside));
+        assert!(app.keys.is_none());
+    }
+    /// A prompt over an open palette takes the mouse first: a row press does nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_a_prompt_over_the_palette_takes_the_mouse() {
+        let (_d, mut app) = file_app("one\n");
+        app.test_execute(Command::ShowCommands);
+        app.prompt = Some(crate::app::Prompt::ConfirmDelete {
+            path: app.workspace.root.join("a.txt"),
+            is_dir: false,
+        });
+        let before = app.palette.as_ref().unwrap().selected;
+        down(&mut app, MouseTarget::Palette(PalettePart::Row(before + 2)));
+        assert!(app.palette.is_some(), "the press didn't run a row");
+        assert_eq!(app.palette.as_ref().unwrap().selected, before);
+        down(&mut app, MouseTarget::Palette(PalettePart::Outside));
+        assert!(app.palette.is_some(), "nor close it");
+    }
+
+    /// The key column is capped at a third of the width; the title follows it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_keys_columns_cap_the_key_column() {
+        let (_d, mut app) = file_app("one\n");
+        app.test_execute(Command::KeyboardShortcuts);
+        app.keys.as_mut().unwrap().all[0].key = "K".repeat(80);
+        let v = app.keys_pane(Rect::new(0, 0, 90, 20)).unwrap();
+        let cols = crate::overlay_rows::keys_columns(app.keys.as_ref().unwrap(), v.rows_rect.width);
+        assert_eq!(cols.key_w, usize::from(v.rows_rect.width) / 3);
+        assert_eq!(usize::from(cols.title_x), 1 + cols.key_w + 2);
+        assert_eq!(v.columns, cols);
+    }
+
+    /// A drag of the Keyboard Shortcuts view's scroll thumb scrolls the list.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_the_keys_thumb_drag_scrolls() {
+        let (_d, mut app) = file_app("one\n");
+        app.test_execute(Command::KeyboardShortcuts);
+        let v = app.keys_pane(Rect::new(0, 0, 90, 20)).unwrap();
+        let len = v.track.height * 16;
+        let bar = app.side_bar(ScrollTarget::Keys, len).expect("a thumb");
+        let at = app.side_bar_point(ScrollTarget::Keys, bar.start + 1, len).unwrap();
+        assert_eq!(at.thumb, Some(true));
+        down(&mut app, MouseTarget::Keys(OverlayPart::Bar(at)));
+        assert!(app.overlay_dragging());
+        let to = SidePoint {
+            bar_along: i32::from(len - 1),
+            bar_len: len,
+            ..SidePoint::default()
+        };
+        app.overlay_pointer(
+            MouseTarget::Keys(OverlayPart::Inside),
+            to,
+            MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0)),
+        );
+        assert!(app.keys.as_ref().unwrap().top > 0, "the drag moved the list");
+        app.overlay_pointer(
+            MouseTarget::Keys(OverlayPart::Inside),
+            to,
+            MouseAction::new(MouseEventKind::Up(MouseButton::Left), (0, 0)),
+        );
+        assert!(!app.overlay_dragging());
+    }
+}
