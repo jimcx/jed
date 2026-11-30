@@ -17,6 +17,7 @@ use jed::gui::{
 };
 use tokio::sync::Notify;
 
+use crate::dialog;
 use crate::editor::{EditorElement, Frame, Metrics};
 use crate::field::{FieldKey, Fields};
 use crate::menu;
@@ -58,6 +59,8 @@ pub struct Root {
     pub fields: Fields,
     /// The Search input a press began a drag in: its moves map to offsets in that field.
     pub(crate) field_drag: Option<SearchInput>,
+    /// A press in the name prompt's field is held: the pointer extends its selection.
+    pub(crate) dialog_drag: bool,
     /// Where the open context menu was asked for, in window pixels (`None`: place it from its
     /// cell, as a key-opened one is).
     pub menu_at: Option<Point<Pixels>>,
@@ -95,6 +98,7 @@ impl Root {
             side: None,
             fields: Fields::default(),
             field_drag: None,
+            dialog_drag: false,
             menu_at: None,
             #[cfg(test)]
             turns: 0,
@@ -181,6 +185,21 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dialog_drag {
+            match what {
+                Pointer::Drag if self.app.prompt.is_some() => {
+                    let at = self.field_offset(FieldKey::Dialog, position);
+                    self.app.dialog_field_press(at, 1, true);
+                    self.turn(cx);
+                }
+                Pointer::Drag | Pointer::Moved => {}
+                _ => self.dialog_drag = false,
+            }
+            if self.app.prompt.is_none() {
+                self.dialog_drag = false;
+            }
+            return;
+        }
         if self.app.side_dragging() {
             self.side_pointer(what, position, modifiers, cx);
             if what == Pointer::Up {
@@ -291,6 +310,20 @@ impl Root {
         if let Some(bar) = self.app.side_bar_point(target, along, len) {
             self.side_move(MouseTarget::ScrollBar(bar), cx);
         }
+    }
+
+    /// A press on a prompt's button standing for `key`.
+    pub fn dialog_press(&mut self, key: jed::gui::crossterm::event::KeyCode, cx: &mut Context<Self>) {
+        self.app.dialog_press(key);
+        self.turn(cx);
+    }
+
+    /// A press in the name prompt's field at `position`: the caret goes where the text was hit.
+    pub fn dialog_field_down(&mut self, position: Point<Pixels>, clicks: usize, shift: bool, cx: &mut Context<Self>) {
+        let at = self.field_offset(FieldKey::Dialog, position);
+        self.app.dialog_field_press(at, clicks.clamp(1, 3) as u8, shift);
+        self.dialog_drag = true;
+        self.turn(cx);
     }
 
     /// The pointer on the open context menu's item `item` (`None`: its padding): a press runs the
@@ -488,6 +521,15 @@ impl Render for Root {
                 .h_full()
                 .child(EditorElement::new(cx.entity())),
         );
+        let size = window.viewport_size();
+        let cells = (
+            (f32::from(size.width) / f32::from(metrics.advance)) as u16,
+            (f32::from(size.height) / f32::from(metrics.line_height)) as u16,
+        );
+        let row = match self.app.dialog_view(cells.0, cells.1) {
+            Some(view) => row.child(dialog::dialog(&self.app.theme, &view, &metrics, &self.fields, cx)),
+            None => row,
+        };
         match self.app.context_menu_view() {
             Some(menu) => {
                 let at = self.menu_at.unwrap_or_else(|| {

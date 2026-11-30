@@ -36,6 +36,6 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `task.rs` — a task tab's frame (`Tasks::fit` to it) around the screen `jterm::draw` draws; `render_shell` (re-exported from `jterm::draw`) draws a shell tab's screen in the editor area
 - `status.rs` — the status bar: Restricted badge, branch, file, merge conflict count, problem counts, progress, selection occurrences (find closed), position / language
 - `banner.rs` — the changed-on-disk banner and its buttons
-- `dialog.rs` — the prompts
+- `dialog.rs` — paints `dialog_rows::dialog_view` (also jed-gui's): the prompts
 - `splash.rs` — paints `crate::splash::items`: a group with no tabs
 - `scrollbar.rs` — `take_column`, `look`, `render`, `render_marks` (+ `take_row`, `render_row`: the editors' horizontal bar): every scrolled area's one-column bar; an editor group's marks column (left of the bar, always reserved) draws the changed lines' marks

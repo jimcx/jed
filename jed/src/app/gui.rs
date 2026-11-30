@@ -623,6 +623,10 @@ impl App {
     /// shows no text (the splash, another kind of tab) focuses the group.
     pub fn workspace_mouse(&mut self, frame: &WorkspaceFrame, x: i32, y: i32, action: MouseAction) {
         use crossterm::event::MouseEventKind;
+        // A prompt swallows the mouse (its own buttons and field have `dialog_press`).
+        if self.prompt.is_some() {
+            return;
+        }
         if action.kind != MouseEventKind::Moved {
             self.needs_redraw = true;
         }
@@ -1070,6 +1074,33 @@ impl App {
             .map(|m| crate::context_menu::menu_view(m, &self.keymap))
     }
 
+    /// The open prompt laid out over a window of `cols` x `rows` cells.
+    pub fn dialog_view(&self, cols: u16, rows: u16) -> Option<crate::dialog_rows::DialogView> {
+        let prompt = self.prompt.as_ref()?;
+        Some(crate::dialog_rows::dialog_view(
+            self,
+            prompt,
+            Rect::new(0, 0, cols, rows),
+        ))
+    }
+
+    /// A press on a prompt's button: its key goes through the same path as typing it.
+    pub fn dialog_press(&mut self, key: crossterm::event::KeyCode) {
+        use crossterm::event::{Event, KeyEvent, KeyModifiers};
+        if self.prompt.is_some() {
+            self.handle_event(Event::Key(KeyEvent::new(key, KeyModifiers::NONE)));
+        }
+    }
+
+    /// A press in a name prompt's field at byte offset `at` (`count` presses in a row, as
+    /// `TextField::click`).
+    pub fn dialog_field_press(&mut self, at: usize, count: u8, shift: bool) {
+        if let Some(super::Prompt::Input(input)) = &mut self.prompt {
+            input.field.click(at, count, shift);
+            self.needs_redraw = true;
+        }
+    }
+
     /// The side panel has the keyboard (its selection shows in the active colour).
     fn side_panel_focused(&self) -> bool {
         self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none()
@@ -1116,6 +1147,9 @@ impl App {
     /// everything else goes to `mouse_on`.
     pub fn side_mouse(&mut self, target: MouseTarget, at: SidePoint, action: MouseAction) {
         use crossterm::event::{MouseButton, MouseEventKind};
+        if self.prompt.is_some() {
+            return;
+        }
         if action.kind != MouseEventKind::Moved {
             self.needs_redraw = true;
         }

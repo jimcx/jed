@@ -532,3 +532,160 @@ async fn gui_h_a_popup_over_the_find_widget_takes_its_presses() {
     mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), (t.x, t.y));
     assert!(!app.find_options.case_sensitive, "the toggle was not pressed");
 }
+
+/// gui-h3: the prompt as `dialog_rows::dialog_view` (lines, buttons with their keys, the field)
+/// and the mouse swallowed while it is open.
+mod dialog {
+    use super::*;
+    use crate::app::Prompt;
+    use crate::dialog_rows::Tone;
+
+    const AREA: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 30,
+    };
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_a_confirm_dialog_has_buttons_that_stand_for_keys() {
+        let (_d, mut app) = file_app("a\n");
+        app.prompt = Some(Prompt::ConfirmDelete {
+            path: app.workspace.root.join("a.txt"),
+            is_dir: false,
+        });
+        let v = app.dialog_view(100, 30).unwrap();
+        assert!(v.input.is_none());
+        assert_eq!(v.rect.x, (100 - v.rect.width) / 2, "centred in the window");
+        let last = v.lines.last().unwrap();
+        assert!(last.centered);
+        let keys: Vec<_> = last
+            .buttons()
+            .filter(|p| p.tone == Tone::Key)
+            .map(|p| p.press)
+            .collect();
+        assert_eq!(keys, [Some(KeyCode::Char('T')), Some(KeyCode::Char('C'))]);
+        // The label after a key hint is part of the button.
+        let labels: Vec<_> = last
+            .pieces
+            .iter()
+            .filter(|p| p.tone == Tone::Plain && p.press.is_some())
+            .map(|p| (p.text.as_str(), p.press))
+            .collect();
+        assert_eq!(
+            labels,
+            [("rash", Some(KeyCode::Char('T'))), ("ancel", Some(KeyCode::Char('C')))]
+        );
+        assert!(v.lines.iter().any(|l| l.text().contains("to the Trash?")));
+
+        // Pressing a button is the key: Cancel closes the prompt.
+        app.dialog_press(KeyCode::Char('C'));
+        assert!(app.prompt.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_the_trust_dialog_cuts_its_command_list() {
+        let (_d, mut app) = file_app("a\n");
+        let commands = (0..15).map(|i| format!("cmd {i}")).collect();
+        app.prompt = Some(Prompt::Trust { commands });
+        let v = crate::dialog_rows::dialog_view(&app, app.prompt.as_ref().unwrap(), AREA);
+        let shown = v.lines.iter().filter(|l| l.text().starts_with("   cmd ")).count();
+        assert_eq!(shown, 12);
+        assert!(v.lines.iter().any(|l| l.text() == "   …and 3 more"));
+        assert_eq!(v.rect.height as usize, v.lines.len() + 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_an_input_dialog_shows_its_field_and_error() {
+        let (_d, mut app) = file_app("a\n");
+        app.test_execute(Command::SaveAs);
+        let Some(Prompt::Input(input)) = &mut app.prompt else {
+            panic!("Save As asks for a name")
+        };
+        input.field = crate::field::TextField::new("new.txt".into());
+        input.error = Some("A file with that name exists");
+        let v = app.dialog_view(100, 30).unwrap();
+        let field = v.input.as_ref().expect("the field");
+        assert_eq!(field.field.text, "new.txt");
+        assert_eq!(field.rect.y, v.rect.y + 1 + field.row as u16);
+        assert_eq!(field.rect.width, v.rect.width - 2);
+        assert_eq!(field.cursor_col, 1 + "new.txt".len());
+        let err = &v.lines[field.row + 1];
+        assert_eq!(err.pieces[0].tone, Tone::Error);
+        assert!(err.text().contains("exists"));
+        let enter = v.lines.last().unwrap().buttons().next().unwrap();
+        assert_eq!(enter.press, Some(KeyCode::Enter));
+
+        // The Esc button closes the prompt without saving anything.
+        let esc = v
+            .lines
+            .last()
+            .unwrap()
+            .buttons()
+            .find(|p| p.text == "[Esc]")
+            .unwrap()
+            .press;
+        assert_eq!(esc, Some(KeyCode::Esc));
+        app.dialog_press(KeyCode::Esc);
+        assert!(app.prompt.is_none(), "Esc closed the name prompt");
+        assert!(!_d.path().join("new.txt").exists());
+        app.test_execute(Command::SaveAs);
+        let Some(Prompt::Input(input)) = &mut app.prompt else {
+            panic!()
+        };
+        input.field = crate::field::TextField::new("new.txt".into());
+
+        // A press in the field places the caret, and typing goes through the key path.
+        app.dialog_field_press(3, 1, false);
+        app.ime_type("X");
+        let Some(Prompt::Input(i)) = &app.prompt else { panic!() };
+        assert_eq!(i.field.text, "newX.txt");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_h_the_mouse_does_nothing_while_a_prompt_is_open() {
+        let (_d, mut app) = file_app(&"alpha beta\n".repeat(200));
+        let f = frame(&mut app);
+        let g = f.group(app.groups.active).unwrap();
+        let at = (g.editor.x + g.grid.gutter_cols as u16 + 3, g.editor.y);
+        // A selection drag begun before the prompt opened does not go on under it.
+        mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
+        app.prompt = Some(Prompt::RestoreBackups);
+        let before = *app.group().active_tab().unwrap().view.selections.primary();
+        mouse(
+            &mut app,
+            &f,
+            MouseEventKind::Drag(MouseButton::Left),
+            (at.0 + 5, at.1 + 3),
+        );
+        mouse(
+            &mut app,
+            &f,
+            MouseEventKind::Up(MouseButton::Left),
+            (at.0 + 5, at.1 + 3),
+        );
+        assert_eq!(app.group().active_tab().unwrap().view.selections.primary(), &before);
+        click(&mut app, &f, at);
+        mouse(&mut app, &f, MouseEventKind::ScrollDown, at);
+        assert_eq!(
+            app.group().active_tab().unwrap().view.top_line(),
+            0,
+            "the wheel did not scroll"
+        );
+        // An activity bar icon would switch the side view.
+        let (visible, panel) = (app.ui.side_visible, app.ui.side_panel);
+        let other = if panel == crate::layout::SidePanel::Search {
+            crate::layout::SidePanel::Tools
+        } else {
+            crate::layout::SidePanel::Search
+        };
+        app.side_mouse(
+            MouseTarget::Icon(other),
+            Default::default(),
+            MouseAction::new(MouseEventKind::Down(MouseButton::Left), (0, 0)),
+        );
+        assert_eq!((app.ui.side_visible, app.ui.side_panel), (visible, panel));
+        assert!(app.prompt.is_some());
+        assert_eq!(app.group().active_tab().unwrap().view.selections.primary(), &before);
+    }
+}

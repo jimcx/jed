@@ -24,6 +24,8 @@ const PAD: f32 = 3.;
 pub enum FieldKey {
     Search(SearchInput),
     Find(FindField),
+    /// The name prompt's field.
+    Dialog,
 }
 
 impl From<SearchInput> for FieldKey {

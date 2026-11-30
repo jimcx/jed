@@ -6,6 +6,7 @@
 //! entered for the app's whole life (background work spawns on it), then gpui's event loop with
 //! one window whose `Root` view owns the `App`.
 
+mod dialog;
 mod editor;
 mod field;
 mod find;

@@ -41,6 +41,7 @@ mod conflict;
 mod conflicts_tests;
 mod context_menu;
 mod diagnostics;
+mod dialog_rows;
 mod diff_caret;
 #[cfg(test)]
 mod diff_edit_tests;
@@ -764,6 +765,7 @@ pub mod gui {
     pub use crate::command::SearchCommand;
     pub use crate::command::{Command, Motion};
     pub use crate::context_menu::{MenuRowView, MenuView};
+    pub use crate::dialog_rows::{DialogInput, DialogLine, DialogPiece, DialogView, Tone as DialogTone};
     pub use crate::edit::{CursorStyle, Settings};
     pub use crate::editor_rows::*;
     pub use crate::explorer_rows::{ExplorerRow, FieldText};

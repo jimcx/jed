@@ -1785,3 +1785,119 @@ fn gui_h_ranged_ime_text_reaches_the_find_field(cx: &mut TestAppContext) {
     let q = root.read_with(&cx, |r, _| r.app.find.query.text.clone());
     assert_eq!(q, "alp", "both commits reached the field");
 }
+
+/// The window pixel at the middle of window cell (`x`, `y`) (the dialog is laid over the whole
+/// window, whose cells start at its origin).
+fn window_cell(root: &Entity<Root>, cx: &VisualTestContext, x: u16, y: u16) -> Point<Pixels> {
+    root.read_with(cx, |r, _| {
+        let m = &r.frame.as_ref().expect("the workspace has painted").metrics;
+        point(m.advance * (f32::from(x) + 0.5), m.line_height * (f32::from(y) + 0.5))
+    })
+}
+
+/// The prompt as laid out for this window.
+fn dialog_view(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::DialogView {
+    let size = cx.update(|window, _| window.viewport_size());
+    root.read_with(cx, |r, _| {
+        let m = &r.frame.as_ref().unwrap().metrics;
+        r.app
+            .dialog_view(
+                (f32::from(size.width) / f32::from(m.advance)) as u16,
+                (f32::from(size.height) / f32::from(m.line_height)) as u16,
+            )
+            .expect("a prompt is open")
+    })
+}
+
+/// A prompt is drawn over the window: a button press answers it through the key path and a
+/// click on the editor under it does nothing.
+#[gpui::test]
+fn gui_h_a_dialog_takes_button_presses_and_swallows_the_mouse(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    root.update_in(&mut cx, |r, window, cx| r.replace_text_in_range(None, "X", window, cx));
+    run(&root, &mut cx, Command::CloseTab);
+    let v = dialog_view(&root, &mut cx);
+    assert!(v.lines.iter().any(|l| l.text().contains("Save changes to")));
+
+    // A click on the editor under the dialog (outside its box) does nothing.
+    let before = text(&root, &cx);
+    let outside = window_cell(&root, &cx, v.rect.x + v.rect.width + 2, v.rect.y + 1);
+    click_at(&mut cx, outside);
+    assert!(root.read_with(&cx, |r, _| r.app.prompt.is_some()));
+    assert_eq!(text(&root, &cx), before);
+
+    // The Cancel button: its cell is the row's centring plus the pieces before it.
+    let row = v.lines.iter().position(|l| l.buttons().next().is_some()).unwrap();
+    let line = &v.lines[row];
+    let cancel = jed::gui::crossterm::event::KeyCode::Char('C');
+    let before_it: usize = line
+        .pieces
+        .iter()
+        .take_while(|p| p.press != Some(cancel))
+        .map(|p| p.text.chars().count())
+        .sum();
+    let pad = (usize::from(v.rect.width) - 2 - line.width()) / 2;
+    let x = v.rect.x + 1 + (pad + before_it) as u16;
+    let at = window_cell(&root, &cx, x, v.rect.y + 1 + row as u16);
+    click_at(&mut cx, at);
+    assert!(root.read_with(&cx, |r, _| r.app.prompt.is_none()));
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.group().tabs.len()),
+        1,
+        "Cancel keeps the tab"
+    );
+}
+
+/// A name prompt: typed text (through the input method) reaches its field, and a press in it
+/// places the caret.
+#[gpui::test]
+fn gui_h_the_name_prompt_field_takes_typing_and_a_press(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    run(&root, &mut cx, Command::SaveAs);
+    root.update_in(&mut cx, |r, window, cx| r.replace_text_in_range(None, "zz", window, cx));
+    cx.run_until_parked();
+    let v = dialog_view(&root, &mut cx);
+    let input = v.input.clone().expect("the field is laid out");
+    assert!(input.field.text.contains("zz"), "{:?}", input.field.text);
+    // A press at the field's left edge puts the caret at 0.
+    let left = window_cell(&root, &cx, input.rect.x, input.rect.y) - point(gpui::px(2.), gpui::px(0.));
+    click_at(&mut cx, left);
+    let v = dialog_view(&root, &mut cx);
+    assert_eq!(v.input.unwrap().field.cursor, 0);
+}
+
+/// A press in the name prompt's field and a drag select the text between them, also when the
+/// pointer leaves the field; the release ends it.
+#[gpui::test]
+fn gui_h_dragging_in_the_name_prompt_field_selects(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    run(&root, &mut cx, Command::SaveAs);
+    root.update_in(&mut cx, |r, window, cx| r.replace_text_in_range(None, "zz", window, cx));
+    cx.run_until_parked();
+    let v = dialog_view(&root, &mut cx);
+    let input = v.input.clone().expect("the field is laid out");
+    let left = window_cell(&root, &cx, input.rect.x, input.rect.y) - point(gpui::px(2.), gpui::px(0.));
+    press(&mut cx, left, 1);
+    assert!(root.read_with(&cx, |r, _| r.dialog_drag));
+    // Far right and below the field: the end of the text.
+    let far = window_cell(&root, &cx, input.rect.x + input.rect.width - 1, input.rect.y + 3);
+    pointer(&root, &mut cx, Pointer::Drag, far);
+    let f = dialog_view(&root, &mut cx).input.unwrap().field;
+    assert_eq!(f.selection, Some(0..f.text.len()), "{f:?}");
+    release(&mut cx, far);
+    cx.run_until_parked();
+    assert!(root.read_with(&cx, |r, _| !r.dialog_drag), "the release ended the drag");
+    // A further move changes nothing.
+    pointer(&root, &mut cx, Pointer::Drag, left);
+    let f2 = dialog_view(&root, &mut cx).input.unwrap().field;
+    assert_eq!(f2.selection, f.selection);
+}
