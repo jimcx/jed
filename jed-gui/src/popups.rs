@@ -6,7 +6,7 @@
 
 use gpui::{Bounds, Hsla, Pixels, Point, Window, fill, point, px, size};
 use jed::gui::jtui::style::Style;
-use jed::gui::{Chrome, EditorPopups, HoverRow, ListView, PopupRun, Rect, Theme};
+use jed::gui::{Chrome, EditorPopups, HoverRow, ListView, PEEK_CLOSE, PEEK_STAGE, PeekView, PopupRun, Rect, Theme};
 use unicode_width::UnicodeWidthStr;
 
 use crate::editor::{Metrics, cell_bounds, hsla, paint_text};
@@ -131,6 +131,43 @@ fn list(ops: &mut Vec<Op>, theme: &Theme, view: &ListView, o: Point<Pixels>, m: 
     }
 }
 
+/// The gutter's peek: the title row with its two buttons, the removed and added lines on their
+/// diff backgrounds.
+fn peek(ops: &mut Vec<Op>, theme: &Theme, v: &PeekView, o: Point<Pixels>, m: &Metrics) {
+    let look = look(theme, &v.chrome);
+    frame(ops, (v.rect, false, v.more), &look, o, m);
+    let inner = v.inner;
+    let text = |ops: &mut Vec<Op>, s: &str, col: u16, row: u16, style: Style, base: Style| {
+        ops.push(Op::Text {
+            text: s.to_string(),
+            col: usize::from(col),
+            y: o.y + m.line_height * f32::from(row),
+            style,
+            base,
+        });
+    };
+    let room = v.stage.x.saturating_sub(inner.x);
+    let title = look.base.patch(theme.neutral("quickDiff.title"));
+    let cut: String = v.title.chars().take(usize::from(room)).collect();
+    text(ops, &cut, inner.x, inner.y, title, look.base);
+    let action = theme.neutral("quickDiff.action");
+    text(ops, PEEK_STAGE, v.stage.x, v.stage.y, action, look.base);
+    text(ops, PEEK_CLOSE, v.close.x, v.close.y, look.base, look.base);
+    for (i, row) in v.rows.iter().enumerate() {
+        let y = inner.y + 1 + i as u16;
+        let key = if row.added {
+            "diffEditor.insertedLineBackground"
+        } else {
+            "diffEditor.removedLineBackground"
+        };
+        let style = look.base.patch(theme.neutral(key));
+        let line = Rect::new(inner.x, y, inner.width, 1);
+        ops.push(Op::Quad(cell_bounds(o, m, line), hsla_bg(&style)));
+        let s = format!("{} {}", if row.added { '+' } else { '-' }, row.text);
+        text(ops, &s, inner.x + 1, y, style, style);
+    }
+}
+
 /// Every popup of `popups` as paint operations, the hover first and the code actions on top, then
 /// the lightbulb. `origin` is the workspace's top left.
 pub fn popup_ops(theme: &Theme, popups: &EditorPopups, origin: Point<Pixels>, m: &Metrics) -> Vec<Op> {
@@ -160,6 +197,26 @@ pub fn popup_ops(theme: &Theme, popups: &EditorPopups, origin: Point<Pixels>, m:
     }
     for v in [&popups.completion, &popups.code_actions].into_iter().flatten() {
         list(&mut ops, theme, v, o, m);
+    }
+    if let Some(v) = &popups.peek {
+        peek(&mut ops, theme, v, o, m);
+    }
+    if let Some((rect, text)) = &popups.tab_tip {
+        let chrome = &Chrome {
+            background: "editorHoverWidget.background",
+            foreground: "editorHoverWidget.foreground",
+            border: "editorHoverWidget.border",
+            selected: None,
+        };
+        let look = look(theme, chrome);
+        ops.push(Op::Quad(cell_bounds(o, m, *rect), hsla_bg(&look.base)));
+        ops.push(Op::Text {
+            text: format!(" {text}"),
+            col: usize::from(rect.x),
+            y: o.y + m.line_height * f32::from(rect.y),
+            style: look.base,
+            base: look.base,
+        });
     }
     if let Some((_, at)) = popups.bulb {
         let editor = theme.neutral("editor");
@@ -212,6 +269,62 @@ mod tests {
             text: text.into(),
             key: None,
         }
+    }
+
+    /// The peek's ops put its title, buttons and `-` / `+` rows at their cells' pixels, the rows
+    /// over a full-width quad, and the tab tooltip its text one blank in.
+    #[test]
+    fn the_peek_and_the_tab_tip_are_painted_at_their_cells_pixels() {
+        use jed::gui::{PeekRow, PeekView};
+        let chrome = Chrome {
+            background: "editorHoverWidget.background",
+            foreground: "editorHoverWidget.foreground",
+            border: "editorHoverWidget.border",
+            selected: None,
+        };
+        let peek = PeekView {
+            rect: Rect::new(2, 3, 30, 5),
+            inner: Rect::new(3, 4, 28, 3),
+            chrome,
+            title: " 1 line deleted".into(),
+            stage: Rect::new(14, 4, 14, 1),
+            close: Rect::new(28, 4, 3, 1),
+            rows: vec![
+                PeekRow {
+                    added: false,
+                    text: "old".into(),
+                },
+                PeekRow {
+                    added: true,
+                    text: "new".into(),
+                },
+            ],
+            more: false,
+        };
+        let popups = EditorPopups {
+            peek: Some(peek),
+            tab_tip: Some((Rect::new(5, 1, 9, 1), "a.txt".into())),
+            ..Default::default()
+        };
+        let ops = popup_ops(&Theme::dark_plus(true), &popups, point(px(0.), px(0.)), &metrics());
+        let texts: Vec<(&str, usize, Pixels)> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Text { text, col, y, .. } => Some((text.as_str(), *col, *y)),
+                Op::Quad(..) => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                (" 1 line del", 3, px(80.)), // cut at the Stage button
+                (PEEK_STAGE, 14, px(80.)),
+                (PEEK_CLOSE, 28, px(80.)),
+                ("- old", 4, px(100.)),
+                ("+ new", 4, px(120.)),
+                (" a.txt", 5, px(20.)),
+            ]
+        );
     }
 
     /// A list's paint ops put its box, mark, label, right-aligned detail and cut mark at the

@@ -22,10 +22,12 @@ use crate::buffer::undo::EditKind;
 use crate::edit::WordWrap;
 use crate::editor_rows::{EditorRows, Overlay, editor_rows};
 use crate::explorer_rows::{ExplorerRow, explorer_rows};
+use crate::find::Field as FindField;
+use crate::find_rows::{self, FindView, find_view};
 use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
 use crate::layout::{GroupId, ScrollTarget, SidePanel, bar_and_rest};
-use crate::mouse_target::{DragPoint, EditorHit, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
+use crate::mouse_target::{DragPoint, EditorHit, FindPart, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
 use crate::review_rows::{ReviewEnv, SideReview, side_review};
 use crate::scm_rows::{self, ScmRow, scm_rows};
 use crate::search_rows::{self, SideSearch, field_text, result_rows};
@@ -417,6 +419,14 @@ pub struct WorkspaceFrame {
     pub dividers: Vec<Divider>,
     /// The editor popups over the groups (`App::fill_popups`, once the grids are known).
     pub popups: super::gui_popups::EditorPopups,
+    /// The find widget over the active group's editor (whose `editor` rect starts under it while
+    /// the view is at its top).
+    pub find: Option<FindView>,
+    /// The workspace's size in cells.
+    pub size: (u16, u16),
+    /// The byte offset under the pointer in the find input it is over (or a drag of one
+    /// extends to), which the frontend measures from the input's text and sets before an event.
+    pub field_at: usize,
 }
 
 impl WorkspaceFrame {
@@ -435,9 +445,17 @@ impl App {
         let metrics = self.tab_metrics();
         let ids = (self.groups.len() >= 2).then(|| self.groups.ids());
         let mut groups = Vec::new();
+        let mut find = None;
         for (id, rect) in cells {
-            let (bar, editor) = bar_and_rest(rect, metrics, self.settings.tabs_at_bottom);
+            let (bar, mut editor) = bar_and_rest(rect, metrics, self.settings.tabs_at_bottom);
             let active = id == self.groups.active;
+            if active && self.groups.get(id).is_some_and(|g| g.active_tab().is_some()) {
+                // The widget over the editor's top rows: the text starts under it.
+                find = find_view(self, editor);
+                let pad = find_rows::pad(self, editor).min(editor.height.saturating_sub(1));
+                editor.y += pad;
+                editor.height -= pad;
+            }
             let (drop, lifted) = (self.tab_drop_in(id), self.tab_lifted_in(id));
             let number = ids
                 .as_ref()
@@ -473,6 +491,9 @@ impl App {
             groups,
             dividers,
             popups: Default::default(),
+            find,
+            size: (cols, rows),
+            field_at: 0,
         }
     }
 
@@ -480,6 +501,44 @@ impl App {
     /// its `×`, scroll arrow, `+` or bar, or its editor's text. Nothing left of or above the
     /// window (a release there is forwarded while dragging).
     pub fn workspace_target(&mut self, frame: &WorkspaceFrame, x: i32, y: i32) -> MouseTarget {
+        let under = self.workspace_target_under(frame, x, y);
+        // The find widget takes presses on it (below the popups); other events go on to what is
+        // under it.
+        let Some(find) = frame.find.as_ref().filter(|_| self.find.visible && x >= 0 && y >= 0) else {
+            return under;
+        };
+        let (px, py) = cell_u16(x, y);
+        let at = Position { x: px, y: py };
+        if !find.rect.contains(at) || under.is_popup() {
+            return under;
+        }
+        let part = if let Some(i) = find.toggles.iter().position(|t| t.rect.contains(at)) {
+            FindPart::Toggle(i)
+        } else if find.query.contains(at) {
+            FindPart::Input(FindField::Find, frame.field_at)
+        } else if find.replace.is_some_and(|r| r.contains(at)) {
+            FindPart::Input(FindField::Replace, frame.field_at)
+        } else {
+            FindPart::Row(match find.replace {
+                Some(r) if py == r.y => FindField::Replace,
+                _ => FindField::Find,
+            })
+        };
+        MouseTarget::Find {
+            part,
+            under: Box::new(under),
+        }
+    }
+
+    /// The input of the find widget a drag in progress extends the selection of.
+    pub fn find_dragging(&self) -> Option<FindField> {
+        match self.drag {
+            Some(Drag::Field(super::mouse::FieldTarget::Find(f))) => Some(f),
+            _ => None,
+        }
+    }
+
+    fn workspace_target_under(&mut self, frame: &WorkspaceFrame, x: i32, y: i32) -> MouseTarget {
         if self.prompt.is_some() || x < 0 || y < 0 {
             return MouseTarget::Nothing;
         }
@@ -546,6 +605,7 @@ impl App {
                 });
                 DragPoint::Tab(drop_in_areas(areas, d.from, shell, px, py))
             }
+            Some(Drag::Field(super::mouse::FieldTarget::Find(_))) => DragPoint::Field(frame.field_at),
             Some(Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column) => {
                 let Some(g) = frame.group(self.groups.active) else {
                     return DragPoint::None;

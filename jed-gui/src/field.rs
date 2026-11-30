@@ -12,17 +12,36 @@ use gpui::{
     App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point,
     SharedString, TextAlign, TextRun, Window, fill, point, px, relative, size,
 };
-use jed::gui::{FieldText, SearchInput};
+use jed::gui::{FieldText, FindField, SearchInput};
 
 /// The field's height.
 pub const FIELD_H: f32 = 18.;
 /// The space left and right of the text.
 const PAD: f32 = 3.;
 
+/// Which field a registered geometry is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldKey {
+    Search(SearchInput),
+    Find(FindField),
+}
+
+impl From<SearchInput> for FieldKey {
+    fn from(input: SearchInput) -> Self {
+        FieldKey::Search(input)
+    }
+}
+
+impl From<FindField> for FieldKey {
+    fn from(field: FindField) -> Self {
+        FieldKey::Find(field)
+    }
+}
+
 /// Where the last paint put a field's text, for mapping a pointer to a byte offset.
 #[derive(Clone)]
 pub struct FieldGeom {
-    pub input: SearchInput,
+    pub input: FieldKey,
     /// The window x the text starts at (before scrolling).
     pub left: Pixels,
     /// How far the text is scrolled left.
@@ -66,7 +85,7 @@ pub struct FieldElement {
     placeholder: &'static str,
     colors: FieldColors,
     focused: bool,
-    register: Option<(Fields, SearchInput)>,
+    register: Option<(Fields, FieldKey)>,
 }
 
 impl FieldElement {
@@ -82,8 +101,8 @@ impl FieldElement {
     }
 
     /// Registers where the text lands in `fields` under `input` when painted.
-    pub fn register(mut self, fields: Fields, input: SearchInput) -> Self {
-        self.register = Some((fields, input));
+    pub fn register(mut self, fields: Fields, input: impl Into<FieldKey>) -> Self {
+        self.register = Some((fields, input.into()));
         self
     }
 }

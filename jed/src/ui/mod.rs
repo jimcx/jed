@@ -211,7 +211,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 }
             });
         let find_pad = if is_active && !terminal {
-            find::rows(app, editor_area).min(editor_area.height.saturating_sub(1))
+            crate::find_rows::pad(app, editor_area).min(editor_area.height.saturating_sub(1))
         } else {
             0
         };

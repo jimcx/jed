@@ -74,6 +74,133 @@ pub struct HoverView {
     pub more_below: bool,
 }
 
+/// One line of the gutter peek: a removed (`-`) or an added (`+`) line of text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeekRow {
+    pub added: bool,
+    /// The line, tabs as spaces, control characters blanked (a preview, not the editor's text).
+    pub text: String,
+}
+
+/// The gutter's quick diff peek: its box, title row with the two buttons, and the rows shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeekView {
+    pub rect: Rect,
+    pub inner: Rect,
+    pub chrome: Chrome,
+    /// What changed ("2 lines changed to 3").
+    pub title: String,
+    /// The ` Stage Change ` and ` × ` buttons (cells in the title row).
+    pub stage: Rect,
+    pub close: Rect,
+    /// The rows below the title, as many as fit.
+    pub rows: Vec<PeekRow>,
+    /// Rows were cut ("…" in the bottom border).
+    pub more: bool,
+}
+
+pub const PEEK_STAGE: &str = " Stage Change ";
+pub const PEEK_CLOSE: &str = " × ";
+const PEEK_MAX_WIDTH: u16 = 100;
+const PEEK_MAX_ROWS: usize = 12;
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// Tabs as four spaces, other control characters as spaces.
+fn printable(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| match c {
+            '\t' => "    ".chars().collect::<Vec<_>>(),
+            c if c.is_control() => vec![' '],
+            c => vec![c],
+        })
+        .collect()
+}
+
+/// The peek of `peek` for the view of its buffer: below the change's last line, above its first
+/// when there is no room below, in `area` (its group's editor) as wide as `text` (up to 100
+/// cells); `None` when the change isn't on screen.
+pub fn peek_view(
+    peek: &crate::app::Peek,
+    rope: &Rope,
+    view: &mut crate::view::View,
+    (text, area): (Rect, Rect),
+    tab_width: usize,
+) -> Option<PeekView> {
+    use crate::buffer::pos;
+    let last = peek.lines.end.saturating_sub(1).min(pos::line_count(rope) - 1);
+    let (_, y) = crate::popup_place::cell_of(rope, view, text, pos::line_start(rope, last), tab_width)?;
+
+    // `-` lines from the index, `+` lines from the buffer (not for a deletion).
+    let mark = &peek.mark;
+    let mut rows: Vec<PeekRow> = mark
+        .removed
+        .iter()
+        .map(|l| PeekRow {
+            added: false,
+            text: printable(l),
+        })
+        .collect();
+    if mark.removed_count > mark.removed.len() {
+        rows.push(PeekRow {
+            added: false,
+            text: format!("… {} more", mark.removed_count - mark.removed.len()),
+        });
+    }
+    let deleted = mark.kind == crate::git::HunkKind::Deleted;
+    if !deleted {
+        for line in peek.lines.clone() {
+            if line >= pos::line_count(rope) || rows.len() > PEEK_MAX_ROWS {
+                break;
+            }
+            rows.push(PeekRow {
+                added: true,
+                text: printable(&pos::line_text(rope, line).to_string()),
+            });
+        }
+    }
+    let added = if deleted { 0 } else { peek.lines.len() };
+    let title = match (mark.removed_count, added) {
+        (0, n) => format!(" {n} line{} added", plural(n)),
+        (n, 0) => format!(" {n} line{} deleted", plural(n)),
+        (r, a) => format!(" {r} line{} changed to {a}", plural(r)),
+    };
+
+    let width = text.width.min(PEEK_MAX_WIDTH);
+    let height = (rows.len().min(PEEK_MAX_ROWS) + 3) as u16;
+    // Below the change's last line if it fits, else above its first (on screen or not).
+    let below = (area.y + area.height).saturating_sub(y + 1);
+    let rect = if below >= height {
+        place(area, (text.x, y), width, height, Side::Below)?
+    } else {
+        let top = view.top_line();
+        let first = peek.lines.start.max(top) - top;
+        let y_first = text.y + (first as u16).min(y - text.y);
+        place(area, (text.x, y_first), width, height, Side::Above)?
+    };
+    let inner = Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2);
+    let close_w = (PEEK_CLOSE.width() as u16).min(inner.width);
+    let close = Rect::new(inner.x + inner.width - close_w, inner.y, close_w, 1);
+    let stage_x = close.x.saturating_sub(PEEK_STAGE.width() as u16 + 1).max(inner.x);
+    let stage_w = (PEEK_STAGE.width() as u16).min(close.x.saturating_sub(inner.x));
+    let stage = Rect::new(stage_x, inner.y, stage_w, 1);
+    let shown = usize::from(inner.height).saturating_sub(1);
+    let more = rows.len() > shown;
+    rows.truncate(shown);
+    Some(PeekView {
+        rect,
+        inner,
+        chrome: HOVER,
+        title,
+        stage,
+        close,
+        rows,
+        more,
+    })
+}
+
 /// One row of a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListRow {

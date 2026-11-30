@@ -1,13 +1,13 @@
 //! The tab tooltip (`app.tab_tip.shown`): one line, the file's path, under its tab (the hover
 //! popup's colours, `editorHoverWidget.*`), moved left to stay inside the screen and cut at its
-//! edge.
+//! edge (`popup_place::tip_rect`, also jed-gui's).
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::layout::GroupHit;
+use crate::popup_place::tip_rect;
 
 pub fn render(f: &mut Frame, app: &App, groups: &[GroupHit]) {
     let Some(shown) = &app.tab_tip.shown else { return };
@@ -17,21 +17,10 @@ pub fn render(f: &mut Frame, app: &App, groups: &[GroupHit]) {
     let Some(tab) = g.tabs.iter().find(|t| t.index == shown.index) else {
         return;
     };
-    let screen = f.area();
-    // Under the bar (above it in the touch layout's bottom bars, which would otherwise cover the
-    // status bar's neighbour).
-    let y = if app.touch() && app.settings.tabs_at_bottom {
-        let Some(y) = g.tab_bar.y.checked_sub(1) else { return };
-        y
-    } else {
-        g.tab_bar.y + g.tab_bar.height.max(1)
-    };
-    if y >= screen.bottom() || screen.width < 3 {
+    let touch_bottom = app.touch() && app.settings.tabs_at_bottom;
+    let Some(rect) = tip_rect(f.area(), g.tab_bar, tab.x0, shown.text.width(), touch_bottom) else {
         return;
-    }
-    let width = (shown.text.width() as u16 + 2).min(screen.width);
-    let x = tab.x0.min(screen.right().saturating_sub(width)).max(screen.x);
-    let rect = Rect { x, y, width, height: 1 };
+    };
     let theme = &app.theme;
     let style = theme
         .get("editorHoverWidget.background")
@@ -41,9 +30,9 @@ pub fn render(f: &mut Frame, app: &App, groups: &[GroupHit]) {
     let line = format!(" {} ", shown.text);
     out.set_stringn(
         rect.x,
-        y,
-        format!("{line:<w$}", w = width as usize),
-        width as usize,
+        rect.y,
+        format!("{line:<w$}", w = rect.width as usize),
+        rect.width as usize,
         style,
     );
 }

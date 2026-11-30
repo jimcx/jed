@@ -123,10 +123,14 @@ impl EditorElement {
     fn listen(&self, frame: &Frame, whole: Bounds<Pixels>, window: &mut Window) {
         let root = self.root.clone();
         window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left && whole.contains(&ev.position) {
-                root.update(cx, |r, cx| {
-                    r.pointer(Pointer::Down, ev.position, ev.modifiers, window, cx)
-                });
+            let what = match ev.button {
+                MouseButton::Left => Pointer::Down,
+                MouseButton::Right => Pointer::Right,
+                MouseButton::Middle => Pointer::Middle,
+                _ => return,
+            };
+            if phase == DispatchPhase::Bubble && whole.contains(&ev.position) {
+                root.update(cx, |r, cx| r.pointer(what, ev.position, ev.modifiers, window, cx));
             }
         });
         let root = self.root.clone();
@@ -187,6 +191,8 @@ pub struct Laid {
     cursor_style: CursorStyle,
     /// The editor popups, resolved to paint operations.
     popups: Vec<crate::popups::Op>,
+    /// The find widget, built and laid out over the workspace.
+    find: Option<gpui::AnyElement>,
 }
 
 impl Element for EditorElement {
@@ -321,7 +327,18 @@ impl Element for EditorElement {
                 origin,
                 layout,
             };
+            let has_keys = root.app.ui.focus == jed::gui::Focus::Find;
+            let find = frame.layout.find.as_ref().map(|v| {
+                gpui::IntoElement::into_any_element(crate::find::find_widget(
+                    &root.app.theme,
+                    v,
+                    has_keys,
+                    &frame.metrics,
+                    &root.fields,
+                ))
+            });
             Laid {
+                find,
                 frame,
                 groups,
                 dividers,
@@ -393,6 +410,19 @@ impl Element for EditorElement {
             }
         }
         crate::popups::paint(&laid.popups, laid.frame.origin, m, window, cx);
+        if let Some(find) = laid.find.take() {
+            use gpui::{ParentElement as _, Styled as _};
+            let mut whole = gpui::IntoElement::into_any_element(
+                gpui::div()
+                    .relative()
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .child(find),
+            );
+            let space = bounds.size.map(gpui::AvailableSpace::Definite);
+            whole.prepaint_as_root(bounds.origin, space, window, cx);
+            whole.paint(window, cx);
+        }
         self.root.update(cx, |root, _| root.app.after_frame());
     }
 }

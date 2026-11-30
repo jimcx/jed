@@ -1,8 +1,7 @@
-//! The find / replace widget, at the top right of the active editor as in VS Code:
-//! the find input, the option toggles (case, whole word, regex) and "3 of 41"; the replace input
-//! below it when shown; an invalid regex's message on a last row. Over a hex tab: a fourth toggle,
-//! `0x` (hex pairs or ASCII text), whole word and regex drawn disabled, no replace row, the byte
-//! search's count ("…" while it runs) and an invalid hex query's message as the error.
+//! The find / replace widget, at the top right of the active editor as in VS Code, painted from
+//! `find_rows::find_view` (also jed-gui's): the find input, the option toggles (case, whole word,
+//! regex; a hex tab adds `0x`) and "3 of 41"; the replace input below it when shown; an invalid
+//! regex's message on a last row.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -10,148 +9,52 @@ use ratatui::widgets::Clear;
 
 use crate::app::{App, Focus};
 use crate::find::Field;
+use crate::find_rows::find_view;
 use crate::layout::FindHit;
-
-/// Widest the widget gets.
-const MAX_WIDTH: u16 = 64;
-/// Room for the count ("12345 of 12345").
-const COUNT_WIDTH: u16 = 14;
-/// On a hex tab ("99999 of 100000+").
-const HEX_COUNT_WIDTH: u16 = 17;
-const TOGGLES: [&str; 4] = ["Aa", "ab", ".*", "0x"];
-
-/// Rows the widget takes over `area` while the editor is scrolled all the way to the top (else 0): the
-/// editor pads its top by this much so line 1 stays visible; scrolled down, the widget floats over text.
-pub fn rows(app: &App, area: Rect) -> u16 {
-    let hex = app.active_hex();
-    let has_tab = app.group().active_tab().is_some();
-    if (hex.is_none() && !has_tab) || !app.find.visible || area.width < 24 || area.height < 3 {
-        return 0;
-    }
-    let at_top = match hex {
-        Some(h) => h.top == 0,
-        None => app
-            .group()
-            .active_tab()
-            .is_some_and(|t| t.view.top_line() == 0 && t.view.top_row() == 0),
-    };
-    if !at_top {
-        return 0;
-    }
-    let error = match hex {
-        Some(_) => app.find.hex.error().is_some(),
-        None => app.find.error().is_some(),
-    };
-    1 + u16::from(app.find.replace_visible && hex.is_none()) + u16::from(error)
-}
 
 /// Draws the widget over `area` (the active group's editor) if it's open; returns where it is.
 pub fn render(f: &mut Frame, area: Rect, app: &App) -> Option<FindHit> {
+    let v = find_view(app, area)?;
     let find = &app.find;
-    let hex = app.active_hex();
-    let sel = app.group().active_tab().map(|t| *t.view.selections.primary());
-    let diff_tab = app.group().active_diff();
-    let diff = diff_tab.is_some();
-    if (hex.is_none() && sel.is_none() && !diff) || !find.visible || area.width < 24 || area.height < 3 {
-        return None;
-    }
     let theme = &app.theme;
     let base = theme.get("dialog");
     let input = base.patch(theme.get("dialog.input"));
     let dim = base.patch(theme.get("palette.detail"));
     let selected = input.patch(theme.get("editor.selection"));
-    let error = match hex {
-        Some(_) => find.hex.error().map(|e| e.to_string()),
-        None if diff => find.diff.error().map(|e| e.to_string()),
-        None => find.error().map(|e| e.to_string()),
-    };
-    // A hex tab has no replace.
-    let replace_visible = find.replace_visible && hex.is_none() && !diff;
 
-    let rows = 1 + u16::from(replace_visible) + u16::from(error.is_some());
-    let width = area.width.min(MAX_WIDTH);
-    let rect = Rect {
-        x: area.x + area.width - width,
-        y: area.y,
-        width,
-        height: rows,
-    };
-    f.render_widget(Clear, rect);
-    f.buffer_mut().set_style(rect, base);
-
-    // " [field] Aa ab .* count ", with 0x after .* on a hex tab.
-    let shown = if hex.is_some() { 4 } else { 3 };
-    let count_width = if hex.is_some() { HEX_COUNT_WIDTH } else { COUNT_WIDTH };
-    let toggles_w = 3 * shown as u16;
-    let field_w = width.saturating_sub(1 + toggles_w + 1 + count_width + 1).max(4);
-    let field_x = rect.x + 1;
-    let find_rect = Rect {
-        x: field_x,
-        y: rect.y,
-        width: field_w,
-        height: 1,
-    };
+    f.render_widget(Clear, v.rect);
+    f.buffer_mut().set_style(v.rect, base);
     let out = f.buffer_mut();
-    let query = draw_field(out, find_rect, &find.query, "Find", input, selected, dim);
+    let query = draw_field(out, v.query, &find.query, "Find", input, selected, dim);
     let mut cursor = query.cursor;
 
-    let options = app.find_options;
-    let on = [options.case_sensitive, options.whole_word, options.regex, options.hex];
     let mut toggles = [Rect::default(); 4];
-    for (i, label) in TOGGLES.iter().enumerate().take(shown) {
-        let x = field_x + field_w + 1 + 3 * i as u16;
-        // Whole word and regex don't apply to bytes.
-        let style = if hex.is_some() && (i == 1 || i == 2) {
-            base.patch(theme.get("find.option.disabled"))
-        } else if on[i] {
-            base.patch(theme.get("find.option.active"))
-        } else {
-            base.patch(theme.get("find.option"))
-        };
-        out.set_stringn(x, rect.y, label, 2, style);
-        toggles[i] = Rect {
-            x,
-            y: rect.y,
-            width: 2,
-            height: 1,
-        };
+    for (i, t) in v.toggles.iter().enumerate() {
+        out.set_stringn(t.rect.x, t.rect.y, t.label, 2, base.patch(theme.get(t.key)));
+        toggles[i] = t.rect;
     }
-    let count = match (hex, sel) {
-        (Some(h), _) => find.hex.count_label(h.selection()),
-        (None, _) if let Some(d) = diff_tab => diff_count(find, d),
-        (None, Some(sel)) => find.count_label((sel.start(), sel.end())),
-        (None, None) => String::new(),
-    };
-    let count_x = field_x + field_w + toggles_w + 1;
-    out.set_stringn(count_x, rect.y, &count, count_width as usize, dim);
+    out.set_stringn(v.count_at.0, v.count_at.1, &v.count, v.count_width as usize, dim);
 
-    let mut replace = None;
     let mut replace_scroll = 0;
-    if replace_visible {
-        let r = Rect {
-            y: rect.y + 1,
-            ..find_rect
-        };
+    if let Some(r) = v.replace {
         let drawn = draw_field(out, r, &find.replace, "Replace", input, selected, dim);
         if find.field == Field::Replace {
             cursor = drawn.cursor;
         }
-        replace = Some(r);
         replace_scroll = drawn.scroll;
     }
-    if let Some(e) = &error {
-        let y = rect.y + rows - 1;
+    if let Some((e, y)) = &v.error {
         let style = base.patch(theme.get("dialog.error"));
-        out.set_stringn(field_x, y, e, (width - 2) as usize, style);
+        out.set_stringn(v.query.x, *y, e, (v.rect.width - 2) as usize, style);
     }
 
     if app.ui.focus == Focus::Find && app.prompt.is_none() && app.palette.is_none() && app.cheat_sheet.is_none() {
         f.set_cursor_position(cursor);
     }
     Some(FindHit {
-        area: rect,
-        query: find_rect,
-        replace,
+        area: v.rect,
+        query: v.query,
+        replace: v.replace,
         query_scroll: query.scroll,
         replace_scroll,
         toggles,
@@ -159,17 +62,3 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> Option<FindHit> {
 }
 
 pub(super) use jtui::field_draw::draw_field;
-
-/// A diff tab's "3 of 41": the caret's selection on its line, as a match would be.
-fn diff_count(find: &crate::find::FindWidget, d: &crate::diff_view::DiffTab) -> String {
-    let Some(doc) = d.doc.as_ref().filter(|_| find.diff.is_current(d.id, d.doc_key())) else {
-        return String::new();
-    };
-    let (lo, hi) = d.caret.ordered();
-    let selected = crate::find::DiffMatch {
-        right: d.caret.right,
-        line: lo.0,
-        range: lo.1..if hi.0 == lo.0 { hi.1 } else { usize::MAX },
-    };
-    find.diff.count_label(doc, d.inline, d.cursor, &selected)
-}

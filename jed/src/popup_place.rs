@@ -113,9 +113,40 @@ pub fn bulb_rect(view: &mut View, rope: &Rope, revision: u64, tab_width: usize, 
     (row < text.height as usize).then(|| Rect::new(editor.x, text.y + row as u16, 2, 1))
 }
 
+/// Where the tab tooltip of `width_text` cells (plus a blank either side) goes: one row under a
+/// tab bar `bar` (above it for a bar at the bottom of the screen in the touch layout, which would
+/// otherwise cover the status bar's neighbour), starting at the tab's `x0`, moved left to stay in
+/// `screen` and cut at its edge. `None` when there is no room.
+pub fn tip_rect(screen: Rect, bar: Rect, x0: u16, width_text: usize, touch_bottom: bool) -> Option<Rect> {
+    let y = if touch_bottom {
+        bar.y.checked_sub(1)?
+    } else {
+        bar.y + bar.height.max(1)
+    };
+    if y >= screen.bottom() || screen.width < 3 {
+        return None;
+    }
+    let width = (width_text as u16 + 2).min(screen.width);
+    let x = x0.min(screen.right().saturating_sub(width)).max(screen.x);
+    Some(Rect { x, y, width, height: 1 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tip_goes_under_its_tab_and_stays_in_the_screen() {
+        let screen = Rect::new(0, 0, 40, 10);
+        let bar = Rect::new(0, 2, 40, 1);
+        assert_eq!(tip_rect(screen, bar, 5, 10, false), Some(Rect::new(5, 3, 12, 1)));
+        // Too far right: moved left; too long: cut.
+        assert_eq!(tip_rect(screen, bar, 35, 10, false), Some(Rect::new(28, 3, 12, 1)));
+        assert_eq!(tip_rect(screen, bar, 5, 100, false), Some(Rect::new(0, 3, 40, 1)));
+        // A bottom bar in the touch layout: above it; none under the screen's last row.
+        assert_eq!(tip_rect(screen, bar, 5, 10, true), Some(Rect::new(5, 1, 12, 1)));
+        assert_eq!(tip_rect(screen, Rect::new(0, 9, 40, 1), 5, 10, false), None);
+    }
 
     #[test]
     fn placement_prefers_its_side_then_the_other_then_the_roomier() {

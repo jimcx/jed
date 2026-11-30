@@ -632,7 +632,7 @@ pub(crate) fn repo_with(root: &Path, files: &[(&str, &str)], changes: &[(&str, &
     }
 }
 
-fn numbered(n: usize) -> String {
+pub(crate) fn numbered(n: usize) -> String {
     (0..n).map(|i| format!("line {i}\n")).collect()
 }
 

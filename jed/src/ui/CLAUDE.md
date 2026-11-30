@@ -15,7 +15,7 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `activity.rs` — the activity bar's icons (greyed, `activityBar.disabled`, when `Mode::allows_view` says no: single file mode)
 - `tabs.rs` — paints `tab_bar::tab_bar`'s ops (shared with jed-gui): tab bars: overflow scrolling with `‹` / `›`, revealing the active tab, title styles and a shell title's state glyph, a dragged tab's drop marker, the group's number with two or more groups; the bar's rows / padding come from `TabMetrics` (touch layout: 3 rows, `+`, 3-cell targets, `layout::bar_and_rest` is the one place that splits a group's area)
 - `editor.rs` — paints `crate::editor_rows::editor_rows`' neutral rows (takes an `Overlay { focused, find, whitespace, blame, wrapping }`) into ratatui: converts each run's style, rulers, the terminal cursor. The layered per-grapheme walk (one index per layer over sorted on-screen data: syntax spans, brackets, squiggles, whitespace, occurrences, find matches, selections, blame, gutter markers, merge conflicts; `wrapping` uses `wrap::Wrap`'s rows) is in `editor_rows.rs`, shared with jed-gui: change it there, with the rules below
-- `find.rs` — the find / replace widget (top right of the active editor), `draw_field` (re-exported from `jtui::field_draw`)
+- `find.rs` — paints `find_rows::find_view` (also jed-gui's) at the top right of the active editor; `draw_field` (re-exported from `jtui::field_draw`)
 - `side.rs` — the side panel: explorer rows with git colours, the Explorer's split with the "Git History" section (divider, header, commit rows)
 - `search.rs` — the Search view: inputs, toggles, details, results list
 - `scm.rs` — the Source Control view: branch line, sections, rows, `+` / `−` buttons on the hovered row (the title row's `↻` refresh is drawn by `side.rs`)
@@ -27,7 +27,7 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `popup.rs` — popups at a buffer position: `cell_of` / `place` live in `popup_place.rs` (re-exported), `frame`, `draw_runs`; hover, completion and code actions paint the `popup_rows` views (also jed-gui's)
 - `context_menu.rs` — the context menu: borderless popup, hints from the keymap, `hits.context_menu`
 - `hover.rs`, `completion.rs`, `code_action.rs` — the hover popup, the completion list, the code action list (the lightbulb is drawn in `mod.rs`)
-- `quick_diff.rs` — the gutter's peek (removed lines, Stage, `×` close)
+- `quick_diff.rs` — the gutter's peek (removed lines, Stage, `×` close), from `popup_rows::peek_view`
 - `hex.rs` — a hex tab: fitted (`HexTab::fit`), the visible rows as `hex::row` with the `hexEditor.*` keys, find matches, selection and cursor in both columns, placeholders for pages not loaded yet
 - `markdown.rs` — a Markdown preview tab: fitted to the width (re-rendered), visible rows of the `markdown::Doc` styled by `Theme::markdown_style`, code rows on `markdown.codeblock`, selection and caret
 - `diff.rs` — a diff tab: the caret's selection (`editor.selection`, over the diff backgrounds, under token colours) and terminal cursor, `DiffHit::text_x` / `divider` for the mouse, header, side by side or inline rows, Stage / Revert buttons, syntax colours

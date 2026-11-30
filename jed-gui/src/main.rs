@@ -8,6 +8,7 @@
 
 mod editor;
 mod field;
+mod find;
 mod font;
 #[cfg(test)]
 mod gui_tests;

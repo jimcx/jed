@@ -55,6 +55,7 @@ mod explorer_rows;
 mod field;
 mod file_history_view;
 mod find;
+mod find_rows;
 #[cfg(test)]
 mod fixes_tests;
 #[cfg(test)]
@@ -766,12 +767,16 @@ pub mod gui {
     pub use crate::edit::{CursorStyle, Settings};
     pub use crate::editor_rows::*;
     pub use crate::explorer_rows::{ExplorerRow, FieldText};
+    pub use crate::find::Field as FindField;
+    pub use crate::find_rows::{FindToggle, FindView};
     pub use crate::grouped::RowKey as SearchRowKey;
     pub use crate::history_rows::{CommitParts, CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
     pub use crate::layout::{ACTIVITY_WIDTH, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, ScrollTarget, SidePanel};
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
-    pub use crate::popup_rows::{Chrome, HoverRow, HoverView, ListRow, ListView, PopupRun};
+    pub use crate::popup_rows::{
+        Chrome, HoverRow, HoverView, ListRow, ListView, PEEK_CLOSE, PEEK_STAGE, PeekRow, PeekView, PopupRun,
+    };
     pub use crate::review::Pane as ReviewPane;
     pub use crate::review_rows::*;
     pub use crate::scm::RowKey as ScmRowKey;

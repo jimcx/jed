@@ -293,3 +293,242 @@ async fn gui_h_code_actions_list_and_lightbulb() {
             .await
     );
 }
+
+// ---- gui-h2: the quick diff peek, the tab tooltip, the find widget, the editor menu ----
+
+use crate::buffer::Buffer;
+use crate::mouse_target::{FindPart, PeekPart};
+use ratatui::layout::Rect;
+
+/// A one-file app over `text` in a temp dir (`a.txt`), started.
+fn file_app(text: &str) -> (tempfile::TempDir, App) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, text).unwrap();
+    let mut app = crate::milestone_tests::test_app(dir.path(), Buffer::open(&path).unwrap());
+    app.test_start();
+    (dir, app)
+}
+
+/// The gutter's peek: its view (title, `-` / `+` rows, the two buttons) beside the change, the
+/// targets on its buttons and body, Stage staging and `x` closing it; a marker click opens it.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_h_quick_diff_peek_view_and_buttons() {
+    use crate::milestone10_tests::{dirs, numbered, open_file_app, repo_with, settle_markers};
+    let (_d, root, state) = dirs();
+    let original = numbered(40);
+    let changed = original.replace("line 2\n", "two\nmore\n");
+    repo_with(&root, &[("f.txt", &original)], &[("f.txt", &changed)]);
+    let mut app = open_file_app(&root, &state, "f.txt");
+    assert!(settle_markers(&mut app).await);
+
+    let f = frame(&mut app);
+    assert!(f.popups.peek.is_none());
+    let g = f.group(app.groups.active).unwrap();
+    // "line 2" is index 2, the change's first row; its marker is the last gutter cell.
+    let marker = (g.editor.x + g.grid.gutter_cols as u16 - 1, g.editor.y + 2);
+    let editor_y = g.editor.y;
+    click(&mut app, &f, marker);
+    assert_eq!(app.quick_diff.peek.as_ref().map(|p| p.lines.clone()), Some(2..4));
+
+    let f = frame(&mut app);
+    let v = f.popups.peek.clone().expect("the peek");
+    assert_eq!(v.title, " 1 line changed to 2");
+    let rows: Vec<(bool, &str)> = v.rows.iter().map(|r| (r.added, r.text.as_str())).collect();
+    assert_eq!(rows, [(false, "line 2"), (true, "two"), (true, "more")]);
+    assert!(!v.more);
+    assert_eq!(v.rect.y, editor_y + 4, "just below the change's last line");
+    assert_eq!(v.stage.y, v.inner.y);
+    assert_eq!(v.close.x + v.close.width, v.inner.x + v.inner.width);
+    let target = |app: &mut App, r: Rect| app.workspace_target(&f, (r.x + 1).into(), r.y.into());
+    assert_eq!(target(&mut app, v.stage), MouseTarget::QuickDiff(PeekPart::Stage));
+    assert_eq!(target(&mut app, v.close), MouseTarget::QuickDiff(PeekPart::Close));
+    let body = Rect::new(v.inner.x + 5, v.inner.y + 1, 1, 1);
+    assert_eq!(target(&mut app, body), MouseTarget::QuickDiff(PeekPart::Body));
+    click(&mut app, &f, (body.x, body.y));
+    assert!(app.quick_diff.peek.is_some(), "the body takes the click");
+
+    click(&mut app, &f, (v.close.x + 1, v.close.y));
+    assert!(app.quick_diff.peek.is_none());
+    assert!(frame(&mut app).popups.peek.is_none());
+
+    // Stage Change stages the hunk.
+    click(&mut app, &f, marker);
+    let f = frame(&mut app);
+    let v = f.popups.peek.clone().expect("opened again");
+    click(&mut app, &f, (v.stage.x + 1, v.stage.y));
+    assert!(
+        app.settle(|a| a.quick_diff.peek.is_none() && a.quick_diff.staging == 0)
+            .await
+    );
+    let staged = crate::git::test_repo::git(&root, &["diff", "--cached", "--no-color"]);
+    assert!(staged.contains("+two"), "{staged}");
+}
+
+/// The tab tooltip: after the pointer rests on a tab, one row under the bar with the file's
+/// path, at the tab's left edge; moving off clears it.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_h_tab_tooltip_view_under_the_tab() {
+    let (_d, mut app) = file_app("x\n");
+    let f = frame(&mut app);
+    let g = f.group(app.groups.active).unwrap();
+    let tab = g.tab_bar.hit.tabs[0];
+    let (bar_y, editor_y) = (g.bar.y, g.editor.y);
+    mouse(&mut app, &f, MouseEventKind::Moved, (tab.x0 + 1, bar_y));
+    assert!(app.tab_tip.deadline().is_some());
+    assert!(frame(&mut app).popups.tab_tip.is_none(), "not before the rest");
+    app.test_tab_tip_tick(std::time::Instant::now() + std::time::Duration::from_secs(2));
+    let f = frame(&mut app);
+    let (rect, text) = f.popups.tab_tip.clone().expect("the tooltip");
+    assert_eq!(text, "a.txt");
+    assert_eq!((rect.x, rect.y, rect.height), (tab.x0, bar_y + 1, 1));
+    assert_eq!(rect.width as usize, text.len() + 2);
+    mouse(&mut app, &f, MouseEventKind::Moved, (tab.x0 + 1, editor_y + 2));
+    assert!(frame(&mut app).popups.tab_tip.is_none());
+}
+
+/// The find widget: its view at the active editor's top right (inputs, toggles with their
+/// state, the count, the error row), the editor's rect starting under it, presses on its
+/// toggles and inputs, and floating over the text once the view scrolls.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_h_find_widget_view_pad_and_presses() {
+    use crate::find::Field;
+    let (_d, mut app) = file_app("alpha beta alpha\nsecond\n");
+    let before = frame(&mut app);
+    assert!(before.find.is_none());
+    let area = before.group(app.groups.active).unwrap().editor;
+
+    app.test_execute(Command::OpenFind);
+    app.type_text("alpha");
+    let f = frame(&mut app);
+    let v = f.find.clone().expect("the widget");
+    let g = f.group(app.groups.active).unwrap();
+    assert_eq!(v.rect.y, area.y);
+    assert_eq!(v.rect.x + v.rect.width, area.x + area.width, "at the top right");
+    assert_eq!(
+        (g.editor.y, g.editor.height),
+        (area.y + 1, area.height - 1),
+        "pad by its row"
+    );
+    assert_eq!(v.query_text.text, "alpha");
+    assert!(v.count.contains("of 2"), "{:?}", v.count);
+    assert_eq!(
+        v.toggles.iter().map(|t| t.label).collect::<Vec<_>>(),
+        ["Aa", "ab", ".*"]
+    );
+    assert!(v.toggles.iter().all(|t| t.key == "find.option"));
+    assert!(v.replace.is_none() && v.error.is_none());
+
+    // The toggles sit one cell after the query, three cells apart, two wide.
+    for (i, t) in v.toggles.iter().enumerate() {
+        let r = t.rect;
+        assert_eq!(
+            (r.x, r.y, r.width, r.height),
+            (v.query.x + v.query.width + 1 + 3 * i as u16, v.rect.y, 2, 1),
+            "toggle {i}"
+        );
+    }
+    // A press on each toggle's cells flips its own option (and only it).
+    let opts = |a: &App| {
+        let o = a.find_options;
+        [o.case_sensitive, o.whole_word, o.regex]
+    };
+    for (i, want) in [[true, false, false], [true, true, false], [true, true, true]]
+        .iter()
+        .enumerate()
+    {
+        let t = v.toggles[i].rect;
+        click(&mut app, &f, (t.x + 1, t.y));
+        assert_eq!(opts(&app), *want, "a press on toggle {i}'s last cell");
+    }
+    for i in [2, 1] {
+        let t = v.toggles[i].rect;
+        click(&mut app, &f, (t.x, t.y));
+    }
+    assert_eq!(opts(&app), [true, false, false], "the first cells turn them off again");
+    // The gaps between toggles are the row, not a toggle.
+    let gap = v.toggles[0].rect.x + 2;
+    click(&mut app, &f, (gap, v.rect.y));
+    assert_eq!(opts(&app), [true, false, false]);
+    let f = frame(&mut app);
+    assert_eq!(f.find.as_ref().unwrap().toggles[0].key, "find.option.active");
+
+    // A press in the query puts the caret at the offset the frontend measured, a drag extends.
+    let mut f = frame(&mut app);
+    let q = f.find.as_ref().unwrap().query;
+    f.field_at = 2;
+    let MouseTarget::Find { part, .. } = app.workspace_target(&f, (q.x + 1).into(), q.y.into()) else {
+        panic!("a find target")
+    };
+    assert_eq!(part, FindPart::Input(Field::Find, 2));
+    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), (q.x + 1, q.y));
+    assert_eq!(app.find.query.cursor, 2);
+    f.field_at = 4;
+    mouse(&mut app, &f, MouseEventKind::Drag(MouseButton::Left), (q.x + 3, q.y));
+    mouse(&mut app, &f, MouseEventKind::Up(MouseButton::Left), (q.x + 3, q.y));
+    assert_eq!(app.find.query.selection(), Some(2..4), "a drag extends the selection");
+
+    // The replace row adds a row of padding; an invalid regex a row with its message.
+    app.test_execute(Command::OpenReplace);
+    app.test_execute(Command::Find(crate::command::FindCommand::ToggleRegex));
+    app.press(KeyCode::Home, KeyModifiers::NONE);
+    app.test_execute(Command::OpenFind);
+    app.type_text("(");
+    let f = frame(&mut app);
+    let v = f.find.clone().unwrap();
+    assert!(v.error.is_some(), "{v:?}");
+    let g = f.group(app.groups.active).unwrap();
+    assert_eq!(g.editor.y, area.y + 1 + u16::from(v.replace.is_some()) + 1);
+    assert_eq!(v.error.as_ref().unwrap().1, v.rect.y + v.rect.height - 1);
+}
+
+/// A right press in the editor's text opens its context menu (the app anchors it at the cell;
+/// jed-gui places it at the pixel); on a tab, the tab's menu.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_h_right_click_opens_the_editor_menu() {
+    let (_d, mut app) = file_app("alpha beta\n");
+    let f = frame(&mut app);
+    let g = f.group(app.groups.active).unwrap();
+    let at = (g.editor.x + g.grid.gutter_cols as u16 + 2, g.editor.y);
+    let bar = (g.tab_bar.hit.tabs[0].x0 + 1, g.bar.y);
+    assert!(app.context_menu_view().is_none());
+    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Right), at);
+    let menu = app.context_menu_view().expect("the menu");
+    assert_eq!(menu.anchor, at);
+    assert!(!menu.rows.is_empty());
+    app.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.context_menu_view().is_none());
+    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Right), bar);
+    assert!(app.context_menu_view().is_some_and(|m| m.anchor == (bar.0, bar.1 + 1)));
+}
+
+/// A popup over the find widget's cells takes the press, not the widget.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_h_a_popup_over_the_find_widget_takes_its_presses() {
+    let (_d, mut app) = file_app("alpha beta alpha\n");
+    app.test_execute(Command::OpenFind);
+    app.demo_hover(2);
+    let mut f = frame(&mut app);
+    let v = f.find.clone().expect("the widget");
+    let t = v.toggles[0].rect;
+    assert!(
+        matches!(
+            app.workspace_target(&f, t.x.into(), t.y.into()),
+            MouseTarget::Find { .. }
+        ),
+        "without a popup the widget is hit"
+    );
+    let mut hover = f.popups.hover.clone().expect("the hover");
+    hover.rect = v.rect;
+    hover.inner = v.rect;
+    f.popups.hover = Some(hover);
+    assert!(
+        matches!(
+            app.workspace_target(&f, t.x.into(), t.y.into()),
+            MouseTarget::Hover { .. }
+        ),
+        "the popup over the widget wins"
+    );
+    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), (t.x, t.y));
+    assert!(!app.find_options.case_sensitive, "the toggle was not pressed");
+}

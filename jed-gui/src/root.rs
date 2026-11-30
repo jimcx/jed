@@ -18,7 +18,7 @@ use jed::gui::{
 use tokio::sync::Notify;
 
 use crate::editor::{EditorElement, Frame, Metrics};
-use crate::field::Fields;
+use crate::field::{FieldKey, Fields};
 use crate::menu;
 use crate::side::{self, SideState};
 use crate::{font, keys};
@@ -33,6 +33,10 @@ pub enum Pointer {
     /// Moved with no button.
     Moved,
     Up,
+    /// The right button pressed: the context menu, at the pixel.
+    Right,
+    /// The middle button pressed (closes a tab).
+    Middle,
 }
 
 /// Text an input method has marked (composing): its range in the active buffer and the buffer
@@ -189,10 +193,10 @@ impl Root {
         if what != Pointer::Drag {
             self.field_drag = None;
         }
-        let Some(frame) = self.frame.clone() else {
+        let Some(mut frame) = self.frame.clone() else {
             return;
         };
-        if what == Pointer::Down {
+        if matches!(what, Pointer::Down | Pointer::Right | Pointer::Middle) {
             window.focus(&self.focus, cx);
         }
         let (x, y) = frame.window_cell_at(position);
@@ -201,10 +205,24 @@ impl Root {
             Pointer::Drag => MouseEventKind::Drag(MouseButton::Left),
             Pointer::Moved => MouseEventKind::Moved,
             Pointer::Up => MouseEventKind::Up(MouseButton::Left),
+            Pointer::Right => MouseEventKind::Down(MouseButton::Right),
+            Pointer::Middle => MouseEventKind::Down(MouseButton::Middle),
         };
+        // Over (or dragging in) a find input: where in its text the pointer is.
+        let field = self.app.find_dragging().or_else(|| {
+            let find = frame.layout.find.as_ref()?;
+            find.field_at(
+                x.clamp(0, i32::from(u16::MAX)) as u16,
+                y.clamp(0, i32::from(u16::MAX)) as u16,
+            )
+        });
+        frame.layout.field_at = field.map_or(0, |f| self.field_offset(f, position));
         let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
         action.modifiers = keys::modifiers(&modifiers);
         self.app.workspace_mouse(&frame.layout, x, y, action);
+        if what == Pointer::Right {
+            self.menu_at = self.app.context_menu.is_some().then_some(position);
+        }
         self.turn(cx);
     }
 
@@ -307,7 +325,8 @@ impl Root {
     }
 
     /// The byte offset in `input`'s text under `position` (0 when it painted no text).
-    fn field_offset(&self, input: SearchInput, position: Point<Pixels>) -> usize {
+    fn field_offset(&self, input: impl Into<FieldKey>, position: Point<Pixels>) -> usize {
+        let input = input.into();
         self.fields
             .borrow()
             .iter()
@@ -335,7 +354,7 @@ impl Root {
             return;
         };
         let kind = match what {
-            Pointer::Down => return,
+            Pointer::Down | Pointer::Right | Pointer::Middle => return,
             Pointer::Drag => MouseEventKind::Drag(MouseButton::Left),
             Pointer::Moved => MouseEventKind::Moved,
             Pointer::Up => MouseEventKind::Up(MouseButton::Left),

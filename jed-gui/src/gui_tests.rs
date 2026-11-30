@@ -1675,3 +1675,113 @@ fn gui_h_hover_is_laid_out_above_its_anchor_and_scrolls_with_the_wheel(cx: &mut 
     };
     assert_ne!(runs[0].text, "hover row 0");
 }
+
+// gui-h2: the editor's context menu at the press pixel, the quick diff peek, the tab tooltip and
+// the find widget.
+
+#[gpui::test]
+fn gui_h_a_right_press_in_the_editor_opens_the_menu_at_the_pixel(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "alpha beta\n");
+    let at = cell_point(&root, &cx, 3, 0);
+    right_click_at(&mut cx, at);
+    let (view, menu_at) = root.read_with(&cx, |r, _| (r.app.context_menu_view(), r.menu_at));
+    assert!(view.is_some_and(|m| !m.rows.is_empty()), "the editor's menu opened");
+    assert_eq!(menu_at, Some(at), "at the pixel the press was at");
+    // A press elsewhere closes it and forgets the place.
+    let away = cell_point(&root, &cx, 8, 0);
+    click_at(&mut cx, away);
+    assert!(root.read_with(&cx, |r, _| r.app.context_menu.is_none() && r.menu_at.is_none()));
+}
+
+#[gpui::test]
+fn gui_h_the_find_widget_pads_the_editor_and_takes_toggle_and_input_presses(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "alpha beta alpha\n");
+    let before = layout(&root, &cx).groups[0].editor;
+    run(&root, &mut cx, Command::OpenFind);
+    cx.simulate_keystrokes("a l p h a");
+    cx.run_until_parked();
+    let f = layout(&root, &cx);
+    let v = f.find.clone().expect("the widget is laid out");
+    assert_eq!(f.groups[0].editor.y, before.y + 1, "the text starts under the widget");
+
+    // The case toggle takes a press at its cell's pixel.
+    let t = v.toggles[0].rect;
+    let at = workspace_cell(&root, &cx, t.x, t.y);
+    click_at(&mut cx, at);
+    assert!(root.read_with(&cx, |r, _| r.app.find_options.case_sensitive));
+
+    // A press at the query's left edge puts the caret at 0, past its text at the end; the
+    // fields registered where the text painted, so the offsets come from the shaped line.
+    let q = v.query;
+    let left = workspace_cell(&root, &cx, q.x, q.y) - point(gpui::px(2.), gpui::px(0.));
+    let right = workspace_cell(&root, &cx, q.x + q.width - 1, q.y);
+    let caret = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.find.query.cursor);
+    click_at(&mut cx, left);
+    assert_eq!(caret(&root, &cx), 0);
+    click_at(&mut cx, right);
+    assert_eq!(caret(&root, &cx), 5);
+    // A drag from the left edge to a point past the text selects it all.
+    press(&mut cx, left, 1);
+    cx.simulate_mouse_move(right, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, right);
+    cx.run_until_parked();
+    let selection = root.read_with(&cx, |r, _| r.app.find.query.selection());
+    assert_eq!(selection, Some(0..5));
+}
+
+#[gpui::test]
+fn gui_h_the_peek_closes_with_its_x_and_the_tab_tooltip_shows_after_the_rest(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_repo(cx);
+    until(&root, &mut cx, |a| {
+        a.active_buffer()
+            .is_some_and(|b| b.quick_diff.at_line(&b.rope, 0).is_some())
+    });
+    cx.run_until_parked();
+    let f = layout(&root, &cx);
+    let g = f.groups.iter().find(|g| g.active).unwrap();
+    let marker = workspace_cell(&root, &cx, g.editor.x + g.grid.gutter_cols as u16 - 1, g.editor.y);
+    click_at(&mut cx, marker);
+    let v = layout(&root, &cx)
+        .popups
+        .peek
+        .expect("the peek opened below the change");
+    assert_eq!(v.rows.len(), 2, "one removed line, one added");
+    let close = workspace_cell(&root, &cx, v.close.x + 1, v.close.y);
+    click_at(&mut cx, close);
+    assert!(root.read_with(&cx, |r, _| r.app.quick_diff.peek.is_none()));
+    assert!(layout(&root, &cx).popups.peek.is_none());
+
+    // The tab tooltip: a move over the tab arms it, the rest shows it under the bar.
+    let (bar, x0) = (g.bar, g.tab_bar.hit.tabs[0].x0);
+    let over = workspace_cell(&root, &cx, x0 + 1, bar.y);
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    cx.run_until_parked();
+    until(&root, &mut cx, |a| a.tab_tip.shown.is_some());
+    cx.run_until_parked();
+    let (rect, text) = layout(&root, &cx).popups.tab_tip.expect("the tooltip");
+    assert_eq!((text.as_str(), rect.x, rect.y), ("a.txt", x0, bar.y + 1));
+}
+
+/// Typed text reaches the find widget through the input handler (what a real window sends for
+/// printable characters), with and without a range, like the palette.
+#[gpui::test]
+fn gui_h_ranged_ime_text_reaches_the_find_field(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "ab alpha\n");
+    run(&root, &mut cx, Command::OpenFind);
+    root.update_in(&mut cx, |r, window, cx| {
+        r.replace_text_in_range(None, "al", window, cx);
+        r.replace_text_in_range(Some(0..1), "p", window, cx);
+    });
+    assert_eq!(text(&root, &cx), "ab alpha\n", "the buffer is untouched");
+    let q = root.read_with(&cx, |r, _| r.app.find.query.text.clone());
+    assert_eq!(q, "alp", "both commits reached the field");
+}

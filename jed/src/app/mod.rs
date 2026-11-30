@@ -50,7 +50,7 @@ mod problems;
 mod prompt;
 mod quick_diff;
 use crate::history::HistoryAction;
-pub use quick_diff::What;
+pub use quick_diff::{Peek, What};
 mod recent;
 mod rename;
 mod reopen;
