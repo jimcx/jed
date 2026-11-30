@@ -6,7 +6,7 @@ use gpui::{AnyElement, Context, InteractiveElement, IntoElement, MouseButton, Pa
 use jed::gui::{MouseTarget, SideHit, SideTools, Theme, ToolsRowKey};
 
 use crate::root::Root;
-use crate::side::{ROW_H, colors};
+use crate::side::{ROW_H, ROW_PR, colors};
 
 /// The Tools view's body: a row per tool.
 pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> AnyElement {
@@ -29,7 +29,8 @@ pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> An
             .flex_none()
             .w_full()
             .h(px(ROW_H))
-            .px(px(8.))
+            .pl(px(8.))
+            .pr(px(ROW_PR))
             .gap(px(6.))
             .text_size(px(13.))
             .text_color(fg)

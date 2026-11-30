@@ -305,7 +305,7 @@ fn at(to_bottom: u16, body: u16) -> SidePoint {
         width: 0,
         to_bottom,
         body,
-        field: 0,
+        ..SidePoint::default()
     }
 }
 
@@ -787,5 +787,272 @@ mod search_and_tools {
             0,
         );
         assert_eq!(app.side_tools(10).scroll, 0);
+    }
+}
+
+/// gui-g4, jed's half: the Code Review row model, the side lists' scroll bar API and the context
+/// menu's rows, and the pointer on them through `side_mouse`.
+mod review_menus_and_bars {
+    use super::*;
+    use crate::layout::ScrollTarget;
+    use crate::mouse_target::ReviewPart;
+    use crate::review_rows::{Sel, TopKind, demo_review};
+
+    async fn review_app(files: usize, threads: usize, drafts: usize) -> (tempfile::TempDir, App) {
+        let (dir, mut app) = explorer_app().await;
+        app.test_execute(Command::ShowReview);
+        demo_review(&mut app.review, files, threads, drafts);
+        (dir, app)
+    }
+
+    fn part(p: ReviewPart) -> MouseTarget {
+        MouseTarget::SidePanel(SideHit::Review(Some(p)))
+    }
+
+    /// The model: the summary lines, then FILES with its rows, CONVERSATIONS (threads, then the
+    /// merge request's comment) and PENDING, each section's height as `side_sections::split` gives.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_review_rows_are_a_neutral_model() {
+        let (_dir, mut app) = review_app(3, 2, 1).await;
+        let m = app.side_review(30, 40);
+        let titles: Vec<_> = m.top.iter().map(|l| (l.kind, l.text.as_str())).collect();
+        assert_eq!(titles[0], (TopKind::Title, "!7 Add a thing"), "{titles:?}");
+        assert_eq!(titles[1], (TopKind::Dim, "feature → main"));
+        assert_eq!(titles[2], (TopKind::Dim, "3 files · 2 unresolved · open"));
+        let files = m.files.as_ref().unwrap();
+        assert_eq!(files.header, " ▾ FILES");
+        assert_eq!(
+            files.rows.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            ["dir/f0.rs", "dir/f1.rs", "dir/f2.rs"]
+        );
+        assert_eq!((files.rows[2].additions, files.rows[2].deletions), (3, 2));
+        assert_eq!(files.rows[0].status_key, "review.modified");
+        let conv = m.conv.as_ref().unwrap();
+        assert_eq!(conv.header, " ▾ CONVERSATIONS (3)");
+        assert_eq!(conv.rows.len(), 3);
+        assert_eq!(conv.rows[0].label, "dir/f0.rs:1  bob");
+        assert_eq!(conv.rows[0].tag, "outdated");
+        assert!(conv.rows[0].faded);
+        assert_eq!(conv.rows[2].label, "carol  (merge request)");
+        assert_eq!(conv.rows[2].glyph, "○");
+        let pending = m.pending.as_ref().unwrap();
+        assert!(pending.header.starts_with(" ▾ PENDING (1"));
+        assert_eq!(pending.rows[0].place, "dir/f0.rs:1");
+        assert!(
+            pending.rows[0].status.ends_with("Draft 0"),
+            "{}",
+            pending.rows[0].status
+        );
+        assert_eq!(
+            pending.buttons.iter().flatten().count(),
+            3,
+            "all three submit buttons fit"
+        );
+        // The sections add up to the body.
+        assert_eq!(m.top.len() + m.files_h + conv.height + pending.height, 30);
+        assert_eq!(m.conv_first(), m.top.len() + m.files_h);
+        assert_eq!(m.pending_first(), m.conv_first() + conv.height);
+    }
+
+    /// A short body squeezes the lists, not the summary; a body shorter than the summary cuts it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_review_rows_fit_a_short_body() {
+        let (_dir, mut app) = review_app(20, 0, 0).await;
+        let m = app.side_review(8, 40);
+        let files = m.files.as_ref().unwrap();
+        assert_eq!(files.count, 20);
+        assert!(files.rows.len() <= files.list_rows && files.list_rows < 8);
+        let tiny = app.side_review(2, 40);
+        assert_eq!(tiny.top.len(), 2);
+        assert!(tiny.files.is_none(), "no room for FILES");
+    }
+
+    /// The empty state is the reason (wrapped to the width), an error line comes first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_review_empty_state_and_errors() {
+        let (_dir, mut app) = explorer_app().await;
+        app.test_execute(Command::ShowReview);
+        app.review.content = crate::review::Content::Empty(crate::review::Empty::NoMr("topic".into()));
+        app.review.error = Some("The forge refused the token".into());
+        let m = app.side_review(10, 14);
+        assert_eq!(m.top[0].kind, TopKind::Error);
+        let message: Vec<_> = m.top.iter().filter(|l| l.kind == TopKind::Message).collect();
+        assert!(message.len() >= 2, "wrapped: {:?}", m.top);
+        assert_eq!(
+            message.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "),
+            "No open merge request for topic."
+        );
+        assert!(m.files.is_none());
+    }
+
+    /// Presses on the model's parts: a file selects, the FILES header collapses, a divider arms a
+    /// drag the panel's rows resize, and the focus moves to the panel.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_review_parts_take_clicks_and_divider_drags() {
+        let (_dir, mut app) = review_app(3, 2, 1).await;
+        app.side_review(30, 40);
+        click(&mut app, part(ReviewPart::File("dir/f2.rs".into())));
+        assert_eq!(app.ui.focus, Focus::SidePanel);
+        let m = app.side_review(30, 40);
+        assert!(m.files.unwrap().rows[2].selected);
+        click(&mut app, part(ReviewPart::FilesHeader));
+        assert!(app.review.view.files_collapsed);
+        click(&mut app, part(ReviewPart::FilesHeader));
+        click(&mut app, part(ReviewPart::ConvHeader));
+        assert!(app.review.view.conv.collapsed);
+        click(&mut app, part(ReviewPart::ConvHeader));
+        let before = app.review.view.conv.section_height;
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            part(ReviewPart::Divider(crate::review::Pane::Conversations)),
+            0,
+        );
+        assert!(app.side_dragging(), "a review divider drag is a side drag");
+        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0));
+        let m = app.side_review(30, 40);
+        let (body, below) = (30 - m.top.len() as u16, m.pending.as_ref().unwrap().height as u16);
+        app.side_mouse(
+            MouseTarget::Nothing,
+            SidePoint {
+                to_bottom: below + before + 2,
+                body,
+                ..SidePoint::default()
+            },
+            drag,
+        );
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), MouseTarget::Nothing, 0);
+        assert_eq!(app.review.view.conv.section_height, before + 2);
+        assert!(!app.side_dragging());
+        assert_eq!(Sel::Active, Sel::Active);
+    }
+
+    /// The wheel over CONVERSATIONS scrolls that list, over anything else the files.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_review_wheel_scrolls_the_list_it_is_over() {
+        let (_dir, mut app) = review_app(60, 40, 0).await;
+        app.side_review(24, 40);
+        let wheel = MouseAction::new(MouseEventKind::ScrollDown, (0, 0));
+        app.side_mouse(part(ReviewPart::ConvList(Some((0, 41)))), SidePoint::default(), wheel);
+        let m = app.side_review(24, 40);
+        assert!(m.conv.as_ref().unwrap().top > 0, "the conversations scrolled");
+        assert_eq!(m.files.as_ref().unwrap().scroll, 0);
+        app.side_mouse(part(ReviewPart::Elsewhere), SidePoint::default(), wheel);
+        assert!(app.side_review(24, 40).files.unwrap().scroll > 0, "the files scrolled");
+    }
+
+    /// The scroll bar API: a thumb in the caller's units (none while the list fits), the pointer
+    /// on the track as a `BarPoint`, a track press and a thumb drag through `side_mouse`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_side_scroll_bars_click_and_drag_in_the_frontends_units() {
+        let (_dir, mut app) = explorer_app().await;
+        let target = ScrollTarget::Side(SidePanel::Explorer);
+        app.side_explorer(10);
+        assert!(app.side_bar(target, 300).is_none(), "three rows fit: no thumb");
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..60 {
+            std::fs::write(dir.path().join(format!("f{i:02}.txt")), "x").unwrap();
+        }
+        let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app(false);
+        app.begin();
+        assert!(app.settle(|a| a.explorer.row_count() == 60).await);
+        app.side_explorer(10);
+        let bar = app.side_bar(target, 220).expect("a thumb");
+        assert!(bar.start == 0 && bar.len > 0 && bar.len < 220, "{bar:?}");
+        // The pointer past the thumb is off it; on it is on it.
+        let off = app.side_bar_point(target, 200, 220).unwrap();
+        assert_eq!(off.thumb, Some(false));
+        let on = app.side_bar_point(target, 1, 220).unwrap();
+        assert_eq!(on.thumb, Some(true));
+        // A press on the track below the thumb scrolls there and starts a drag; the drag goes on.
+        let press = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (0, 0));
+        app.side_mouse(MouseTarget::ScrollBar(off), SidePoint::default(), press);
+        let first = app.explorer.scroll;
+        assert!(first > 0 && app.side_dragging());
+        let grab = app.side_bar(target, 220).unwrap();
+        assert!(grab.dragged, "the thumb reads as dragged");
+        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0));
+        app.side_mouse(
+            MouseTarget::Nothing,
+            SidePoint {
+                bar_along: 215,
+                bar_len: 220,
+                ..SidePoint::default()
+            },
+            drag,
+        );
+        assert!(app.explorer.scroll > first, "the drag moved the list");
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), MouseTarget::Nothing, 0);
+        assert!(!app.side_dragging());
+    }
+
+    /// The open menu's rows carry each command's key from the keymap, and the selection.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_context_menu_view_has_hints_and_the_selection() {
+        let (_dir, mut app) = explorer_app().await;
+        assert!(app.context_menu_view().is_none());
+        app.side_explorer(10);
+        app.side_mouse(
+            MouseTarget::ExplorerRow(1),
+            SidePoint::default(),
+            MouseAction::new(MouseEventKind::Down(MouseButton::Right), (4, 3)),
+        );
+        let view = app.context_menu_view().expect("a right press on a row opens its menu");
+        assert_eq!(view.anchor, (4, 3), "where the pointer was");
+        let selected = view
+            .rows
+            .iter()
+            .filter(|r| matches!(r, crate::context_menu::MenuRowView::Item { selected: true, .. }))
+            .count();
+        assert_eq!(selected, 1);
+        assert!(
+            view.rows
+                .iter()
+                .any(|r| matches!(r, crate::context_menu::MenuRowView::Item { hint, .. } if !hint.is_empty())),
+            "some item shows its key"
+        );
+        assert!(view.rows.contains(&crate::context_menu::MenuRowView::Separator));
+        // A press outside any item closes it.
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            MouseTarget::Nothing,
+            0,
+        );
+        assert!(app.context_menu_view().is_none());
+    }
+
+    /// A pointer move over the row that is already hovered asks for no frame; a new row does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_g_hovering_the_same_row_asks_for_no_redraw() {
+        let (_dir, mut app) = repo_app().await;
+        app.test_execute(Command::FocusScm);
+        assert!(
+            app.settle(|a| a.git.status.as_ref().is_some_and(|s| s.entries.len() == 2))
+                .await
+        );
+        let key = |name: &str| {
+            let status = app.git.status.as_ref().unwrap();
+            app.scm
+                .rows(status)
+                .into_iter()
+                .map(|r| r.key())
+                .find(|k| matches!(k, RowKey::File(_, p) if p.ends_with(name)))
+                .unwrap()
+        };
+        let (a, b) = (key("a.txt"), key("new.txt"));
+        let over = |k: &RowKey| {
+            MouseTarget::SidePanel(SideHit::Scm(Some(ScmPoint {
+                part: ScmPart::Elsewhere,
+                row: Some(k.clone()),
+            })))
+        };
+        let moved = MouseAction::new(MouseEventKind::Moved, (0, 0));
+        app.side_mouse(over(&a), SidePoint::default(), moved);
+        assert!(app.take_redraw(), "the first hover wants a frame");
+        app.side_mouse(over(&a), SidePoint::default(), moved);
+        assert!(!app.redraw_pending(), "the same row again does not");
+        app.side_mouse(over(&b), SidePoint::default(), moved);
+        assert!(app.redraw_pending(), "another row does");
     }
 }

@@ -196,6 +196,7 @@ mod review_forge_fixes_tests;
 mod review_links_tests;
 #[cfg(test)]
 mod review_pending_replies_tests;
+mod review_rows;
 mod review_write;
 mod scm;
 mod scm_rows;
@@ -749,21 +750,24 @@ pub fn load() -> Result<Loaded, ExitCode> {
 /// `handle_wake`, `before_frame`, drawing from `workspace_frame` and `group_layout`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
 pub mod gui {
     pub use crate::app::{
-        ActivityItem, App, Deadline, Drag, EditorGrid, EventSource, Focus, GroupContent, GroupFrame, Mode,
+        ActivityItem, App, Deadline, Drag, EditorGrid, EventSource, Focus, GroupContent, GroupFrame, Mode, SideBar,
         SideExplorer, SidePoint, SideScm, SideTools, Wake, WorkspaceFrame,
     };
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
     pub use crate::command::SearchCommand;
     pub use crate::command::{Command, Motion};
+    pub use crate::context_menu::{MenuRowView, MenuView};
     pub use crate::edit::{CursorStyle, Settings};
     pub use crate::editor_rows::*;
     pub use crate::explorer_rows::{ExplorerRow, FieldText};
     pub use crate::grouped::RowKey as SearchRowKey;
     pub use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
-    pub use crate::layout::{ACTIVITY_WIDTH, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, SidePanel};
+    pub use crate::layout::{ACTIVITY_WIDTH, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, ScrollTarget, SidePanel};
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
+    pub use crate::review::Pane as ReviewPane;
+    pub use crate::review_rows::*;
     pub use crate::scm::RowKey as ScmRowKey;
     pub use crate::scm_rows::{ScmRow, ScmRowKind};
     pub use crate::search_rows::{

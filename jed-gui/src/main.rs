@@ -13,8 +13,10 @@ mod font;
 mod gui_tests;
 mod input;
 mod keys;
+mod menu;
 mod root;
 mod side;
+mod side_review;
 mod side_search;
 mod side_tools;
 

@@ -24,8 +24,9 @@ use crate::editor_rows::{EditorRows, Overlay, editor_rows};
 use crate::explorer_rows::{ExplorerRow, explorer_rows};
 use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
-use crate::layout::{GroupId, SidePanel, bar_and_rest};
+use crate::layout::{GroupId, ScrollTarget, SidePanel, bar_and_rest};
 use crate::mouse_target::{DragPoint, EditorHit, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
+use crate::review_rows::{ReviewEnv, SideReview, side_review};
 use crate::scm_rows::{self, ScmRow, scm_rows};
 use crate::search_rows::{self, SideSearch, field_text, result_rows};
 use crate::selection::{Selection, Selections};
@@ -139,6 +140,11 @@ impl App {
     pub fn run_command(&mut self, cmd: crate::command::Command) {
         self.needs_redraw = true;
         self.input_turn(|app| app.execute(cmd));
+    }
+
+    /// Whether something has asked for a redraw since the last turn (without clearing it).
+    pub fn redraw_pending(&self) -> bool {
+        self.needs_redraw
     }
 
     /// Whether something asked for a redraw since the last call (clears it, as a frame would).
@@ -645,6 +651,17 @@ pub struct SideTools {
     pub focused: bool,
 }
 
+/// A side list's scroll bar thumb, in the frontend's units along the track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SideBar {
+    pub start: u16,
+    pub len: u16,
+    /// The thumb is being dragged.
+    pub dragged: bool,
+    /// The pointer is over it.
+    pub hot: bool,
+}
+
 /// Where a side panel pointer event lands beyond its target: the panel's width a border drag
 /// would set, and the numbers a history divider drag needs (rows of the body, as `split` counts).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -657,6 +674,10 @@ pub struct SidePoint {
     pub body: u16,
     /// A text field drag's offset in the field's text (byte).
     pub field: usize,
+    /// A scroll bar drag's pointer along the track and the track's length (the frontend's
+    /// units: [`App::side_bar`] and [`App::side_bar_point`] are asked in the same ones).
+    pub bar_along: i32,
+    pub bar_len: u16,
 }
 
 impl SidePoint {
@@ -950,6 +971,62 @@ impl App {
         }
     }
 
+    /// The thumb of `target`'s scroll bar on a track `track` units long (the frontend's own unit;
+    /// the thumb is in the same ones), `None` while there is nothing to scroll or it is hidden.
+    pub fn side_bar(&mut self, target: ScrollTarget, track: u16) -> Option<SideBar> {
+        let k = Self::resolution(target);
+        let scroll = self.target_scroll(target)?;
+        let thumb = scroll.thumb(track.checked_mul(k)?)?;
+        Some(SideBar {
+            start: thumb.start / k,
+            len: (thumb.len / k).max(1),
+            dragged: self.scrollbar_dragged() == Some(target),
+            hot: self.ui.scrollbar_hover == Some(target),
+        })
+    }
+
+    /// The pointer `along` a `len`-unit track of `target`'s bar, as `MouseTarget::ScrollBar`
+    /// takes it.
+    pub fn side_bar_point(
+        &mut self,
+        target: ScrollTarget,
+        along: u16,
+        len: u16,
+    ) -> Option<crate::mouse_target::BarPoint> {
+        let k = Self::resolution(target);
+        let scroll = self.target_scroll(target)?;
+        let thumb = scroll.thumb(len.checked_mul(k)?);
+        Some(crate::mouse_target::BarPoint {
+            target,
+            along,
+            len,
+            thumb: thumb.map(|t| t.contains(along.saturating_mul(k))),
+        })
+    }
+
+    /// The open context menu as rows with their key hints.
+    pub fn context_menu_view(&self) -> Option<crate::context_menu::MenuView> {
+        self.context_menu
+            .as_ref()
+            .map(|m| crate::context_menu::menu_view(m, &self.keymap))
+    }
+
+    /// The Code Review panel in a body of `rows` rows and `cols` cells: the GUI's `ui::review`.
+    pub fn side_review(&mut self, rows: usize, cols: u16) -> SideReview {
+        let focused = self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none();
+        let forge_name = self.review.review().map(|r| r.kind.display_name());
+        let pending_on = self.pending_review_id().and(forge_name);
+        let local_head = self.git.status.as_ref().and_then(|s| s.head_id.clone());
+        let env = ReviewEnv {
+            focused,
+            local_head: local_head.as_deref(),
+            pending_on,
+            forge_name,
+            drafts_on_forge: self.settings.review_drafts_on_forge,
+        };
+        side_review(&mut self.review, env, rows, usize::from(cols))
+    }
+
     /// Whether a drag that started in the side panel (its border, an Explorer row) is in
     /// progress: the frontend then sends the pointer's moves and release to `side_mouse`.
     pub fn side_dragging(&self) -> bool {
@@ -960,8 +1037,12 @@ impl App {
                     | Drag::Explorer(_)
                     | Drag::HistoryDivider
                     | Drag::FileHistoryDivider
+                    | Drag::ReviewDivider(_)
                     | Drag::Field(super::mouse::FieldTarget::Search(_))
-            )
+            ) | Some(Drag::ScrollBar {
+                target: ScrollTarget::Side(_) | ScrollTarget::History | ScrollTarget::FileHistory,
+                ..
+            })
         )
     }
 
@@ -981,6 +1062,14 @@ impl App {
                 Some(Drag::HistoryDivider | Drag::FileHistoryDivider) => DragPoint::SideSection {
                     to_bottom: at.to_bottom,
                     body: at.body,
+                },
+                Some(Drag::ReviewDivider(_)) => DragPoint::ReviewSection {
+                    to_bottom: at.to_bottom,
+                    body: at.body,
+                },
+                Some(Drag::ScrollBar { .. }) => DragPoint::ScrollBar {
+                    along: at.bar_along,
+                    len: at.bar_len,
                 },
                 Some(Drag::Explorer(_)) => DragPoint::Target(Box::new(target.clone())),
                 Some(Drag::Field(_)) => DragPoint::Field(at.field),

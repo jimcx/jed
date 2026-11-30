@@ -15,11 +15,12 @@ use unicode_width::UnicodeWidthStr;
 use super::scrollbar;
 use crate::app::{App, Focus};
 use crate::command::Command;
-use crate::forge::{ApprovalState, MrState};
 use crate::layout::{ReviewHit, ScrollBarHit, ScrollTarget, SidePanel};
 use crate::review::{Content, Pane};
-use crate::review_anchor::Placement;
-use crate::side_sections::{split, split_collapsed};
+use crate::review_rows::{
+    DraftState, conv_row, counts_line, draft_status, files_header_selected, review_drafts, review_split, title_line,
+    truncate, verdict_lines, wrap,
+};
 
 /// Draws the panel in `area` (the side panel below its title, without its border), the file
 /// list's scroll bar in its last column. Sets the list's height and keeps its selection on its file.
@@ -78,14 +79,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
     };
 
     // The summary.
-    let (n, of) = review.position();
-    let mark = if of > 1 {
-        format!("  ‹{n}/{of}›")
-    } else {
-        String::new()
-    };
-    let draft = if review.mr.draft { "Draft: " } else { "" };
-    let title = format!("!{} {draft}{}{mark}", review.mr.number, review.mr.title);
+    let (title, mark) = title_line(review);
     hit.summary = Rect { y, height: 1, ..area };
     let shown = truncate(&title, width - 2);
     if !mark.is_empty() && shown.ends_with(&mark) {
@@ -100,42 +94,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
     text(out, &mut y, end, &truncate(&branches, width - 2), dim);
     let viewed = state.viewed_count();
     let review = state.review().expect("loaded above");
-    let unresolved = review.unresolved();
-    let files = review.files.len();
-    let mr_state = match review.mr.state {
-        MrState::Open => "open",
-        MrState::Closed => "closed",
-        MrState::Merged => "merged",
-    };
-    let mut counts = format!("{files} file{}", if files == 1 { "" } else { "s" });
-    if viewed > 0 {
-        counts.push_str(&format!(" · {viewed} viewed"));
-    }
-    if unresolved > 0 {
-        counts.push_str(&format!(" · {unresolved} unresolved"));
-    }
-    counts.push_str(&format!(" · {mr_state}"));
+    let counts = counts_line(review, viewed);
     text(out, &mut y, end, &truncate(&counts, width - 2), dim);
-    for (state, mark, what, key) in [
-        (ApprovalState::Approved, '✓', "approved", "review.approved"),
-        (
-            ApprovalState::ChangesRequested,
-            '✗',
-            "changes requested",
-            "review.changesRequested",
-        ),
-    ] {
-        let names: Vec<&str> = review
-            .approvals
-            .iter()
-            .filter(|a| a.state == state)
-            .map(|a| a.author.as_str())
-            .collect();
-        if !names.is_empty() {
-            let line = format!("{mark} {what} by {}", names.join(", "));
-            let style = base.patch(theme.get(key));
-            text(out, &mut y, end, &truncate(&line, width - 2), style);
-        }
+    for (line, key) in verdict_lines(review) {
+        let style = base.patch(theme.get(key));
+        text(out, &mut y, end, &truncate(&line, width - 2), style);
     }
     // Submit Review needs local HEAD to be the merge request's head.
     if let Some(banner) = review.head_banner(app.git.status.as_ref().and_then(|s| s.head_id.as_deref())) {
@@ -145,44 +108,22 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
     if y >= end {
         return (Some(hit), None);
     }
-    let sections = state.sections();
-    let drafts = match &state.content {
-        Content::Loaded(r) => state.drafts.rows(r),
-        _ => Vec::new(),
-    };
-    state.view.conv.fit(0);
-    state.view.pending.fit(0);
     let region = Rect {
         y,
         height: end - y,
         ..area
     };
+    let (files_h, conv_h, pending_h) = review_split(state, usize::from(region.height));
+    let drafts = review_drafts(&state.content, &state.drafts);
+    let (files_h, conv_h, pending_h) = (files_h as u16, conv_h as u16, pending_h as u16);
+    let files_collapsed = state.view.files_collapsed;
     hit.body = region;
     let Content::Loaded(review) = &state.content else {
         unreachable!()
     };
-    let wishes = sections.iter().map(|s| s.1).collect::<Vec<_>>();
-    let files_collapsed = state.view.files_collapsed;
-    let (files_h, heights) = if files_collapsed {
-        split_collapsed(region.height, &wishes)
-    } else {
-        split(region.height, &wishes)
-    };
-    let height_of = |pane: Pane| {
-        sections
-            .iter()
-            .zip(&heights)
-            .find(|(s, _)| s.0 == pane)
-            .map_or(0, |(_, h)| *h)
-    };
-    let conv_h = height_of(Pane::Conversations);
-    let pending_h = height_of(Pane::Pending);
     let files_end = y + files_h;
     hit.files_header = Rect { y, height: 1, ..area };
-    let header_selected = (files_collapsed || state.view.files_header)
-        && !state.view.summary
-        && !state.view.conv.focused
-        && !state.view.pending.focused;
+    let header_selected = files_header_selected(state);
     let files_label = format!(" {} FILES", if files_collapsed { '▸' } else { '▾' });
     let files_head = if header_selected {
         base.patch(selected_style)
@@ -241,12 +182,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
             if is_viewed {
                 out.set_stringn(list.x + 1, row_y, "✓", 1, style.patch(theme.get("review.viewed")));
             }
-            let key = match file.status {
-                'A' => "review.added",
-                'D' => "review.deleted",
-                'R' | 'C' => "review.renamed",
-                _ => "review.modified",
-            };
+            let key = crate::review_rows::status_key(file.status);
             out.set_stringn(
                 list.x + 3,
                 row_y,
@@ -330,47 +266,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
                     row_style,
                 );
             }
-            let (glyph, glyph_key, label, tag, first, faded) = match review.threads.get(i) {
-                Some(t) => {
-                    let c = t.thread.comments.first();
-                    let (glyph, key) = if t.thread.resolved {
-                        ("✓", "review.resolved")
-                    } else {
-                        ("●", "review.unresolved")
-                    };
-                    let a = &t.thread.anchor;
-                    // A placed thread says "newer commit" before the forge's own outdated flag.
-                    let (tag, faded): (String, bool) = match t.place {
-                        Placement::Placed { .. } if t.behind => ("newer commit".into(), true),
-                        Placement::Placed { .. } => (
-                            t.outdated_on(review.kind)
-                                .map_or_else(String::new, |f| format!("outdated on {f}")),
-                            false,
-                        ),
-                        Placement::Outdated => ("outdated".into(), true),
-                        Placement::Missing => ("no commit".into(), true),
-                    };
-                    (
-                        glyph,
-                        key,
-                        format!("{}:{}  {}", a.path, a.start_line, c.map_or("", |c| c.author.as_str())),
-                        tag,
-                        c.map_or("", |c| c.body.as_str()),
-                        faded,
-                    )
-                }
-                None => {
-                    let c = &review.conversation[i - review.threads.len()];
-                    (
-                        "○",
-                        "review.resolved",
-                        format!("{}  (merge request)", c.author),
-                        String::new(),
-                        c.body.as_str(),
-                        false,
-                    )
-                }
-            };
+            let row = conv_row(review, i);
+            let (glyph, glyph_key, label, tag, faded) = (row.glyph, row.glyph_key, row.label, row.tag, row.faded);
             let fade = if faded { dim_fg } else { Style::new() };
             out.set_stringn(area.x + 1, y1, glyph, 1, row_style.patch(theme.get(glyph_key)));
             let tag_w = if tag.is_empty() { 0 } else { tag.width() + 1 };
@@ -381,11 +278,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
                 out.set_stringn(x, y1, &tag, tag.width(), row_style.patch(dim_fg));
             }
             let text_room = width.saturating_sub(4);
-            let line = first.lines().next().unwrap_or("").trim();
             out.set_stringn(
                 area.x + 3,
                 y1 + 1,
-                truncate(line, text_room),
+                truncate(&row.first, text_room),
                 text_room,
                 row_style.patch(dim_fg),
             );
@@ -478,29 +374,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
             let used = place.width() + 2;
             if used < room {
                 let failed = state.drafts.errors.get(&row.draft.id);
-                let (text, style) = match row.held {
-                    _ if failed.is_some() => (
-                        format!("failed: {}", failed.map_or("", |e| e.as_str())),
-                        row_style.patch(error_fg),
-                    ),
-                    Some(why) => (
-                        format!("held back: {why}"),
-                        row_style.patch(theme.get("review.pending.held")),
-                    ),
-                    None => (
-                        format!(
-                            "{}{}{}",
-                            row.draft.tags(),
-                            where_tag(
-                                row.draft,
-                                forge_name,
-                                drafts_on_forge,
-                                state.drafts.local_why.get(&row.draft.id)
-                            ),
-                            row.draft.body.lines().next().unwrap_or("").trim()
-                        ),
-                        row_style.patch(dim_fg),
-                    ),
+                let local_why = state.drafts.local_why.get(&row.draft.id);
+                let (text, kind) = draft_status(row, failed, forge_name, drafts_on_forge, local_why);
+                let style = match kind {
+                    DraftState::Failed => row_style.patch(error_fg),
+                    DraftState::Held => row_style.patch(theme.get("review.pending.held")),
+                    DraftState::Normal => row_style.patch(dim_fg),
                 };
                 out.set_stringn(
                     area.x + 3 + used as u16,
@@ -513,111 +392,4 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> (Option<ReviewHit>, O
         }
     }
     (Some(hit), bar)
-}
-
-/// Where a draft is kept, before its text: `on GitHub · ` once the forge has it, `local only: why · `
-/// when it was refused (`local only · ` for any other draft that isn't on it), nothing with
-/// the setting off (Claude's drafts carry their `[claude]` tag before it).
-fn where_tag(d: &crate::review_drafts::Draft, forge: Option<&str>, on: bool, why: Option<&String>) -> String {
-    if let (Some(_), Some(name)) = (&d.forge, forge) {
-        format!("on {name} · ")
-    } else if let Some(why) = why {
-        format!("local only: {why} · ")
-    } else if on {
-        "local only · ".into()
-    } else {
-        String::new()
-    }
-}
-
-/// `s` cut to `width` columns, ending in `…` when it was.
-fn truncate(s: &str, width: usize) -> String {
-    if s.width() <= width {
-        return s.to_string();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in s.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-        if used + w + 1 > width {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    out.push('…');
-    out
-}
-
-/// `s` broken into lines of at most `width` columns at spaces (a longer word is cut).
-fn wrap(s: &str, width: usize) -> Vec<String> {
-    let width = width.max(4);
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in s.split_whitespace() {
-        if !line.is_empty() && line.width() + 1 + word.width() > width {
-            lines.push(std::mem::take(&mut line));
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-        while line.width() > width {
-            let mut used = 0;
-            let cut = line
-                .chars()
-                .take_while(|c| {
-                    used += unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0);
-                    used <= width
-                })
-                .collect::<String>();
-            line = line[cut.len()..].to_string();
-            lines.push(cut);
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wrap_breaks_at_spaces_and_cuts_long_words() {
-        assert_eq!(wrap("one two three", 7), vec!["one two", "three"]);
-        assert_eq!(wrap("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
-        assert!(wrap("", 10).is_empty());
-    }
-
-    #[test]
-    fn truncate_ends_in_an_ellipsis() {
-        assert_eq!(truncate("abcdef", 4), "abc…");
-        assert_eq!(truncate("abc", 4), "abc");
-    }
-}
-
-#[cfg(test)]
-mod where_tests {
-    use super::where_tag;
-    use crate::review_drafts::{Draft, ForgeDraft};
-
-    #[test]
-    fn a_draft_says_where_it_is_kept() {
-        let mut d = Draft::new("p".into(), true, 1, 1, "c".into(), vec![], "b".into());
-        assert_eq!(where_tag(&d, Some("GitHub"), false, None), "");
-        assert_eq!(where_tag(&d, Some("GitHub"), true, None), "local only · ");
-        let why = "no".to_string();
-        assert_eq!(where_tag(&d, Some("GitHub"), true, Some(&why)), "local only: no · ");
-        d.forge = Some(ForgeDraft {
-            review_id: "1".into(),
-            comment_id: "2".into(),
-        });
-        assert_eq!(where_tag(&d, Some("GitHub"), true, None), "on GitHub · ");
-        d.forge = None;
-        d.by_claude = true;
-        assert_eq!(where_tag(&d, Some("GitHub"), true, None), "local only · ");
-    }
 }

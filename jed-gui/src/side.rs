@@ -17,10 +17,12 @@ use jed::gui::{
     ScmPoint, ScmRow, ScmRowKey, ScmRowKind, SearchPart, SearchPoint, SideExplorer, SideHistory, SideHit, SidePanel,
     SidePoint, SideScm, SideSearch, Theme,
 };
+use jed::gui::{ReviewPart, ScrollTarget};
 
 use crate::editor::hsla;
 use crate::field::{FieldColors, FieldElement};
 use crate::root::Root;
+use crate::side_review::review_view;
 use crate::side_search::search_view;
 use crate::side_tools::tools_view;
 
@@ -61,9 +63,9 @@ impl SideLayout {
         let room = ((viewport.width - left) / advance).floor().max(0.) as i32;
         let max = (room - i32::from(MIN_EDITOR_WIDTH)).max(i32::from(MIN_SIDE_WIDTH));
         let cols = i32::from(app.ui.side_width).clamp(i32::from(MIN_SIDE_WIDTH), max) as u16;
-        // Search and Tools have no section header row: their body starts under the title.
+        // Search, Tools and Code Review have no section header row: their body starts under the title.
         let header = match app.ui.side_panel {
-            SidePanel::Search | SidePanel::Tools => 0.,
+            SidePanel::Search | SidePanel::Tools | SidePanel::Review => 0.,
             _ => HEADER_H,
         };
         let body_top = px(TITLE_H + header);
@@ -91,14 +93,20 @@ impl SideLayout {
 
     /// Where a pointer at `p` is, for `App::side_mouse`: the panel's width a border drag there
     /// sets, and the body rows a history divider drag there needs.
-    pub fn point_at(&self, p: Point<Pixels>) -> SidePoint {
-        let body = self.rows.min(usize::from(u16::MAX)) as u16;
-        let row = self.body_row(p.y).unwrap_or(0).min(usize::from(body)) as u16;
+    pub fn point_at(&self, p: Point<Pixels>, state: &SideState) -> SidePoint {
+        let (first, rows) = state
+            .regions
+            .iter()
+            .flatten()
+            .find(|r| r.kind == RegionKind::ReviewBody)
+            .map_or((0, self.rows), |r| (r.first, r.rows));
+        let body = rows.min(usize::from(u16::MAX));
+        let row = self.body_row(p.y).unwrap_or(0).saturating_sub(first).min(body) as u16;
         SidePoint {
             width: self.width_at(p.x),
-            to_bottom: body - row,
-            body,
-            field: 0,
+            to_bottom: body as u16 - row,
+            body: body as u16,
+            ..SidePoint::default()
         }
     }
 
@@ -119,6 +127,7 @@ impl SideLayout {
             SidePanel::SourceControl => MouseTarget::SidePanel(SideHit::Scm(None)),
             SidePanel::Search => search(None),
             SidePanel::Tools => MouseTarget::SidePanel(SideHit::Tools(None)),
+            SidePanel::Review => MouseTarget::SidePanel(SideHit::Review(None)),
             _ => MouseTarget::SidePanel(SideHit::Plain),
         };
         let Some(n) = self.body_row(p.y) else {
@@ -132,7 +141,12 @@ impl SideLayout {
             return match region.kind {
                 RegionKind::Tree { scroll, count } if scroll + k < count => MouseTarget::ExplorerRow(scroll + k),
                 RegionKind::Tree { .. } => blank(),
-                RegionKind::Scm => blank(),
+                RegionKind::Scm | RegionKind::Tools | RegionKind::ReviewBody => blank(),
+                RegionKind::ReviewFiles => MouseTarget::SidePanel(SideHit::Review(Some(ReviewPart::Elsewhere))),
+                RegionKind::ReviewConv { top, len } if top + k / 2 < len => {
+                    MouseTarget::SidePanel(SideHit::Review(Some(ReviewPart::ConvList(Some((top + k / 2, len))))))
+                }
+                RegionKind::ReviewConv { .. } => blank(),
                 RegionKind::SearchList => search(Some(k)),
                 RegionKind::FileHistory { .. } | RegionKind::GitHistory { .. } if k == 0 => {
                     if matches!(region.kind, RegionKind::FileHistory { .. }) {
@@ -173,6 +187,17 @@ pub enum RegionKind {
     Scm,
     /// The Search view's results list (under its header rows).
     SearchList,
+    /// The Tools view's rows.
+    Tools,
+    /// The Code Review panel under its summary lines: where its dividers' drags are measured.
+    ReviewBody,
+    /// FILES' list.
+    ReviewFiles,
+    /// CONVERSATIONS' list (two rows an item): its first visible item and its length.
+    ReviewConv {
+        top: usize,
+        len: usize,
+    },
 }
 
 /// `rows` body rows from body row `first`.
@@ -188,7 +213,7 @@ pub struct Region {
 pub struct SideState {
     pub layout: SideLayout,
     pub panel: SidePanel,
-    pub regions: [Option<Region>; 3],
+    pub regions: [Option<Region>; 6],
 }
 
 /// Neutral styles of theme `keys` patched over each other, as gpui colours: (text, background).
@@ -253,6 +278,7 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
     let scm = (panel == SidePanel::SourceControl).then(|| root.app.side_scm(layout.rows));
     let search = (panel == SidePanel::Search).then(|| root.app.side_search(layout.rows, layout.cols));
     let tools = (panel == SidePanel::Tools).then(|| root.app.side_tools(layout.rows));
+    let review = (panel == SidePanel::Review).then(|| root.app.side_review(layout.rows, layout.cols));
     root.fields.borrow_mut().clear();
     let fields = root.fields.clone();
     let theme = &root.app.theme;
@@ -260,7 +286,7 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
     let mut state = SideState {
         layout,
         panel,
-        regions: [None; 3],
+        regions: [None; 6],
     };
     let mut buttons = div().flex().items_center();
     if scm.is_some() {
@@ -345,14 +371,36 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
         });
         search_view(theme, search, &fields, cx)
     } else if let Some(tools) = tools {
+        state.regions[0] = Some(Region {
+            first: 0,
+            rows: layout.rows,
+            kind: RegionKind::Tools,
+        });
         tools_view(theme, tools, cx)
+    } else if let Some(review) = review {
+        let top = review.top.len();
+        let mut put = |first: usize, rows: usize, kind: RegionKind| {
+            if rows > 0
+                && let Some(slot) = state.regions.iter_mut().find(|r| r.is_none())
+            {
+                *slot = Some(Region { first, rows, kind });
+            }
+        };
+        if let Some(c) = &review.conv {
+            let first = review.conv_first() + 2 + usize::from(c.error.is_some());
+            put(
+                first,
+                c.height.saturating_sub(2 + usize::from(c.error.is_some())),
+                RegionKind::ReviewConv { top: c.top, len: c.len },
+            );
+        }
+        if let Some(f) = &review.files {
+            put(review.files_list_first(), f.list_rows, RegionKind::ReviewFiles);
+        }
+        put(top, layout.rows.saturating_sub(top), RegionKind::ReviewBody);
+        review_view(theme, review, cx)
     } else {
-        div()
-            .p(px(16.))
-            .text_size(px(12.))
-            .text_color(colors(theme, &["sideBar.dim"]).0)
-            .child("Not drawn in the GUI yet.")
-            .into_any_element()
+        div().into_any_element()
     };
     let border = colors(theme, &["sideBar.border"]).0;
     let sash = div()
@@ -371,6 +419,7 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
                 cx.stop_propagation();
             }),
         );
+    let bars = bar_elements(root, &state, cx);
     let el = painted(
         div()
             .id("side-panel")
@@ -385,12 +434,26 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
     )
     .child(title)
     .child(body)
+    .children(bars)
     .child(sash)
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(|root, ev: &gpui::MouseDownEvent, window, cx| {
+            let blank = match root.app.ui.side_panel {
+                SidePanel::SourceControl => SideHit::Scm(None),
+                SidePanel::Review => SideHit::Review(None),
+                _ => SideHit::Plain,
+            };
+            root.side_context(MouseTarget::SidePanel(blank), ev.position, window, cx);
+            cx.stop_propagation();
+        }),
+    )
     .on_mouse_down(
         MouseButton::Left,
         cx.listener(|root, ev: &gpui::MouseDownEvent, window, cx| {
             let blank = match root.app.ui.side_panel {
                 SidePanel::SourceControl => SideHit::Scm(None),
+                SidePanel::Review => SideHit::Review(None),
                 _ => SideHit::Plain,
             };
             root.side_down(MouseTarget::SidePanel(blank), ev.position, window, cx);
@@ -422,6 +485,107 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
         cx.stop_propagation();
     }));
     (el.into_any_element(), state)
+}
+
+/// The width of a side list's scroll bar track.
+pub const BAR_W: f32 = 10.;
+/// The right padding of a list row: its content ends left of the scroll bar's track.
+pub const ROW_PR: f32 = BAR_W + SASH_W;
+// The track spans BAR_W from SASH_W off the panel's right edge: rows must end left of it.
+const _: () = assert!(ROW_PR >= SASH_W + BAR_W);
+
+/// A side list's scroll bar track in window pixels: where its target's rows are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarGeom {
+    pub target: ScrollTarget,
+    pub top: Pixels,
+    /// The track's length in pixels.
+    pub len: u16,
+}
+
+impl Region {
+    /// The scroll bar this region's list has: what it scrolls, its first body row and row count.
+    fn bar(&self, panel: SidePanel) -> Option<(ScrollTarget, usize, usize)> {
+        let (target, skip) = match self.kind {
+            RegionKind::Tree { .. } => (ScrollTarget::Side(panel), 0),
+            RegionKind::FileHistory { .. } => (ScrollTarget::FileHistory, 2),
+            RegionKind::GitHistory { .. } => (ScrollTarget::History, 2),
+            RegionKind::Scm => (ScrollTarget::Side(SidePanel::SourceControl), 0),
+            RegionKind::SearchList => (ScrollTarget::Side(SidePanel::Search), 0),
+            RegionKind::Tools => (ScrollTarget::Side(SidePanel::Tools), 0),
+            RegionKind::ReviewFiles => (ScrollTarget::Side(SidePanel::Review), 0),
+            RegionKind::ReviewConv { .. } | RegionKind::ReviewBody => return None,
+        };
+        (self.rows > skip).then_some((target, self.first + skip, self.rows - skip))
+    }
+}
+
+impl SideState {
+    /// The panel's scroll bar tracks, one per scrolled list.
+    pub fn bars(&self) -> Vec<BarGeom> {
+        self.regions
+            .iter()
+            .flatten()
+            .filter_map(|r| r.bar(self.panel))
+            .map(|(target, first, rows)| BarGeom {
+                target,
+                top: self.layout.body_top + px(ROW_H * first as f32),
+                len: (ROW_H * rows as f32) as u16,
+            })
+            .collect()
+    }
+}
+
+/// The scroll bars: a track over each scrolled list's right edge with its thumb, the thumb
+/// drawn only while there is something to scroll.
+fn bar_elements(root: &mut Root, state: &SideState, cx: &mut Context<Root>) -> Vec<AnyElement> {
+    let mut out = Vec::new();
+    for geom in state.bars() {
+        let Some(bar) = root.app.side_bar(geom.target, geom.len) else {
+            continue;
+        };
+        let theme = &root.app.theme;
+        let key = if bar.dragged {
+            "scrollbarSlider.activeBackground"
+        } else if bar.hot {
+            "scrollbarSlider.hoverBackground"
+        } else {
+            "scrollbarSlider.background"
+        };
+        let (fg, bg) = colors(theme, &[key]);
+        let thumb = div()
+            .absolute()
+            .left(px(2.))
+            .right(px(2.))
+            .top(px(f32::from(bar.start)))
+            .h(px(f32::from(bar.len)))
+            .rounded(px(3.))
+            .bg(bg.unwrap_or(fg));
+        let top = geom.top;
+        let (target, len) = (geom.target, geom.len);
+        let down = cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
+            root.side_bar_down(target, top, len, ev.position, window, cx);
+            cx.stop_propagation();
+        });
+        let moved = cx.listener(move |root, ev: &gpui::MouseMoveEvent, _window, cx| {
+            root.side_bar_move(target, top, len, ev.position, cx);
+            cx.stop_propagation();
+        });
+        out.push(
+            div()
+                .id(("side-bar", out.len()))
+                .absolute()
+                .right(px(SASH_W))
+                .top(top)
+                .w(px(BAR_W))
+                .h(px(f32::from(len)))
+                .child(thumb)
+                .on_mouse_down(MouseButton::Left, down)
+                .on_mouse_move(moved)
+                .into_any_element(),
+        );
+    }
+    out
 }
 
 /// The Explorer: the section header, the visible rows and the history sections under them.
@@ -610,7 +774,8 @@ fn history_row(
         .flex_none()
         .w_full()
         .h(px(ROW_H))
-        .px(px(8.))
+        .pl(px(8.))
+        .pr(px(ROW_PR))
         .gap(px(6.))
         .text_size(px(12.))
         .text_color(fg);
@@ -741,7 +906,8 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
         .flex_none()
         .w_full()
         .h(px(ROW_H))
-        .px(px(8.))
+        .pl(px(8.))
+        .pr(px(ROW_PR))
         .gap(px(6.))
         .text_size(px(13.))
         .text_color(fg);
@@ -885,7 +1051,15 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
     };
     let down = scm_target(ScmPart::Row(key.clone()), Some(key.clone()));
     let over = scm_target(ScmPart::Elsewhere, Some(key));
+    let menu = down.clone();
     el.on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
+            root.side_context(menu.clone(), ev.position, window, cx);
+            cx.stop_propagation();
+        }),
+    )
+    .on_mouse_down(
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
             root.side_down(down.clone(), ev.position, window, cx);
@@ -934,7 +1108,7 @@ fn explorer_row(theme: &Theme, row: &ExplorerRow, focused: bool, cx: &mut Contex
         .w_full()
         .h(px(ROW_H))
         .pl(px(8. + INDENT * row.depth as f32))
-        .pr(px(8.))
+        .pr(px(ROW_PR))
         .gap(px(4.))
         .text_size(px(13.))
         .text_color(fg)
@@ -950,6 +1124,13 @@ fn explorer_row(theme: &Theme, row: &ExplorerRow, focused: bool, cx: &mut Contex
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
             root.side_down(MouseTarget::ExplorerRow(index), ev.position, window, cx);
+            cx.stop_propagation();
+        }),
+    )
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
+            root.side_context(MouseTarget::ExplorerRow(index), ev.position, window, cx);
             cx.stop_propagation();
         }),
     )
@@ -1024,6 +1205,9 @@ mod tests {
                     rows: 6,
                     kind: RegionKind::GitHistory { top: 3, len: 9 },
                 }),
+                None,
+                None,
+                None,
             ],
         };
         let at = |n: f32| layout.target_at(gpui::point(px(100.), px(59. + ROW_H * n + 1.)), &state);
@@ -1057,6 +1241,9 @@ mod tests {
                 }),
                 None,
                 None,
+                None,
+                None,
+                None,
             ],
         };
         let p = gpui::point(px(100.), px(59. + 5.));
@@ -1071,7 +1258,12 @@ mod tests {
     #[test]
     fn point_at_counts_rows_up_from_the_bodys_bottom() {
         let layout = layout();
-        let at = |y: f32| layout.point_at(gpui::point(px(48. + 8. * 4.5), px(y)));
+        let state = SideState {
+            layout,
+            panel: SidePanel::Explorer,
+            regions: [None; 6],
+        };
+        let at = |y: f32| layout.point_at(gpui::point(px(48. + 8. * 4.5), px(y)), &state);
         let p = at(59. + ROW_H * 14. + 3.);
         assert_eq!((p.width, p.to_bottom, p.body), (5, 6, 20));
         assert_eq!(at(10.).to_bottom, 20, "above the body: its whole height");
@@ -1120,6 +1312,9 @@ mod tests {
                 }),
                 None,
                 None,
+                None,
+                None,
+                None,
             ],
         };
         let at = |x: f32, y: f32| layout.target_at(gpui::point(px(x), px(y)), &state);
@@ -1131,5 +1326,75 @@ mod tests {
         assert_eq!(at(100., 10.), MouseTarget::SidePanel(SideHit::Plain), "above the rows");
         assert_eq!(at(10., row(0.)), MouseTarget::Nothing, "left of the panel");
         assert_eq!(at(48. + 240., row(0.)), MouseTarget::Nothing, "right of the panel");
+    }
+
+    #[test]
+    fn scroll_bars_sit_on_each_lists_rows_and_review_targets_resolve() {
+        let layout = layout();
+        let state = SideState {
+            layout,
+            panel: SidePanel::Explorer,
+            regions: [
+                Some(Region {
+                    first: 0,
+                    rows: 10,
+                    kind: RegionKind::Tree { scroll: 0, count: 40 },
+                }),
+                Some(Region {
+                    first: 10,
+                    rows: 4,
+                    kind: RegionKind::FileHistory { top: 0, len: 9 },
+                }),
+                Some(Region {
+                    first: 14,
+                    rows: 6,
+                    kind: RegionKind::ReviewBody,
+                }),
+                None,
+                None,
+                None,
+            ],
+        };
+        let bars = state.bars();
+        assert_eq!(bars.len(), 2, "the review body has no bar of its own");
+        assert_eq!((bars[0].top, bars[0].len), (px(59.), (ROW_H * 10.) as u16));
+        assert_eq!(bars[1].target, ScrollTarget::FileHistory);
+        assert_eq!(bars[1].top, px(59. + ROW_H * 12.), "under the divider and header rows");
+        assert_eq!(bars[1].len, (ROW_H * 2.) as u16);
+        // A review divider drag measures from the review body's rows.
+        let p = layout.point_at(gpui::point(px(100.), px(59. + ROW_H * 16.5)), &state);
+        assert_eq!((p.body, p.to_bottom), (6, 4));
+    }
+
+    /// CONVERSATIONS' items are two lines each: a pointer on either line of the last item (where
+    /// the line number alone would pass the length) is on that item, and under it on none.
+    #[test]
+    fn target_at_maps_conversation_lines_to_items_up_to_the_last() {
+        let layout = layout();
+        let state = SideState {
+            layout,
+            panel: SidePanel::Review,
+            regions: [
+                Some(Region {
+                    first: 4,
+                    rows: 6,
+                    kind: RegionKind::ReviewConv { top: 2, len: 4 },
+                }),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+        };
+        let at = |n: f32| layout.target_at(gpui::point(px(100.), px(59. + ROW_H * (4. + n) + 1.)), &state);
+        let item = |i: usize| MouseTarget::SidePanel(SideHit::Review(Some(ReviewPart::ConvList(Some((i, 4))))));
+        assert_eq!((at(0.), at(1.)), (item(2), item(2)));
+        assert_eq!((at(2.), at(3.)), (item(3), item(3)), "the last item's two lines");
+        assert_eq!(
+            at(4.),
+            MouseTarget::SidePanel(SideHit::Review(None)),
+            "past the last item"
+        );
     }
 }

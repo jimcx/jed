@@ -8,15 +8,18 @@ use std::sync::Arc;
 
 use gpui::{
     AsyncApp, Context, FocusHandle, Focusable, Font, IntoElement, KeyDownEvent, Modifiers, Pixels, Point, Render, Task,
-    TextSystem, WeakEntity, Window, div, prelude::*, px,
+    TextSystem, WeakEntity, Window, div, point, prelude::*, px,
 };
 use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
 use jed::gui::pos::ByteIdx;
-use jed::gui::{App, EventSource, MouseAction, MouseTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint};
+use jed::gui::{
+    App, EventSource, MouseAction, MouseTarget, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint,
+};
 use tokio::sync::Notify;
 
 use crate::editor::{EditorElement, Frame, Metrics};
 use crate::field::Fields;
+use crate::menu;
 use crate::side::{self, SideState};
 use crate::{font, keys};
 
@@ -50,7 +53,13 @@ pub struct Root {
     /// Where the side panel's input fields painted their text (cleared as each frame starts).
     pub fields: Fields,
     /// The Search input a press began a drag in: its moves map to offsets in that field.
-    field_drag: Option<SearchInput>,
+    pub(crate) field_drag: Option<SearchInput>,
+    /// Where the open context menu was asked for, in window pixels (`None`: place it from its
+    /// cell, as a key-opened one is).
+    pub menu_at: Option<Point<Pixels>>,
+    /// How many turns have run (tests count them: a move that changes nothing runs none).
+    #[cfg(test)]
+    pub(crate) turns: u32,
     /// Wakes the loop task to rebuild its deadline: input changed the app's timers.
     poke: Arc<Notify>,
     /// Wheel movement not yet worth a whole notch.
@@ -82,6 +91,9 @@ impl Root {
             side: None,
             fields: Fields::default(),
             field_drag: None,
+            menu_at: None,
+            #[cfg(test)]
+            turns: 0,
             poke,
             wheel_residue: 0.,
             shut_down: false,
@@ -113,6 +125,10 @@ impl Root {
     /// The steps after the app took something in: sync, ask for a frame when one is wanted, wake
     /// the loop to re-arm its timers, quit when a command asked to.
     pub fn turn(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.turns += 1;
+        }
         self.app.before_frame();
         if self.app.take_redraw() {
             cx.notify();
@@ -163,7 +179,15 @@ impl Root {
     ) {
         if self.app.side_dragging() {
             self.side_pointer(what, position, modifiers, cx);
+            if what == Pointer::Up {
+                self.field_drag = None;
+            }
             return;
+        }
+        // No side drag is left (its release went elsewhere, outside the window too): a field drag
+        // can't outlive it.
+        if what != Pointer::Drag {
+            self.field_drag = None;
         }
         let Some(frame) = self.frame.clone() else {
             return;
@@ -203,6 +227,69 @@ impl Root {
         );
     }
 
+    /// A right press on a side row (`target`): the app opens the row's menu when it has one, and
+    /// the pixel the press was at places it.
+    pub fn side_context(
+        &mut self,
+        target: MouseTarget,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.side_event(
+            MouseEventKind::Down(MouseButton::Right),
+            target,
+            position,
+            Modifiers::default(),
+            cx,
+        );
+        self.menu_at = self.app.context_menu.is_some().then_some(position);
+        cx.notify();
+    }
+
+    /// A press on a side list's scroll bar track at `position`: `top` and `len` are the track's.
+    pub fn side_bar_down(
+        &mut self,
+        target: ScrollTarget,
+        top: Pixels,
+        len: u16,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let along = f32::from(position.y - top).clamp(0., f32::from(len)) as u16;
+        if let Some(bar) = self.app.side_bar_point(target, along, len) {
+            self.side_down(MouseTarget::ScrollBar(bar), position, window, cx);
+        }
+    }
+
+    /// The pointer over a scroll bar track (the thumb lights when it is on it).
+    pub fn side_bar_move(
+        &mut self,
+        target: ScrollTarget,
+        top: Pixels,
+        len: u16,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let along = f32::from(position.y - top).clamp(0., f32::from(len)) as u16;
+        if let Some(bar) = self.app.side_bar_point(target, along, len) {
+            self.side_move(MouseTarget::ScrollBar(bar), cx);
+        }
+    }
+
+    /// The pointer on the open context menu's item `item` (`None`: its padding): a press runs the
+    /// item, a move selects it.
+    pub fn menu_event(&mut self, kind: MouseEventKind, item: Option<usize>, cx: &mut Context<Self>) {
+        let action = MouseAction::new(kind, (0, 0));
+        self.app
+            .side_mouse(MouseTarget::ContextMenu { item }, SidePoint::default(), action);
+        if kind != MouseEventKind::Moved || self.app.redraw_pending() {
+            self.turn(cx);
+        }
+    }
+
     /// A press in a Search input: the caret goes where the text was hit, and moves with the
     /// pointer until the button is released.
     pub fn search_field_down(
@@ -238,7 +325,10 @@ impl Root {
         };
         let action = MouseAction::new(MouseEventKind::Moved, (0, 0));
         self.app.side_mouse(target, SidePoint::default(), action);
-        self.turn(cx);
+        // A move that changed nothing (the same row hovered) needs no frame.
+        if self.app.redraw_pending() {
+            self.turn(cx);
+        }
     }
 
     /// The pointer during a drag that began in the side panel (the border, an Explorer row):
@@ -274,7 +364,13 @@ impl Root {
             return;
         };
         let layout = state.layout;
-        let mut point = layout.point_at(position);
+        let mut point = layout.point_at(position, &state);
+        if let Some(target) = self.app.scrollbar_dragged()
+            && let Some(g) = state.bars().into_iter().find(|g| g.target == target)
+        {
+            point.bar_along = f32::from(position.y - g.top) as i32;
+            point.bar_len = g.len;
+        }
         if let Some(input) = self.field_drag {
             point.field = self.field_offset(input, position);
             if kind == MouseEventKind::Up(MouseButton::Left) {
@@ -368,14 +464,31 @@ impl Render for Root {
             self.side = Some(state);
             row = row.child(panel);
         }
-        row.child(
+        let row = row.child(
             div()
                 .relative()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .child(EditorElement::new(cx.entity())),
-        )
+        );
+        match self.app.context_menu_view() {
+            Some(menu) => {
+                let at = self.menu_at.unwrap_or_else(|| {
+                    let m = &metrics;
+                    point(
+                        m.advance * f32::from(menu.anchor.0),
+                        m.line_height * f32::from(menu.anchor.1),
+                    )
+                });
+                row.child(menu::menu_popup(&self.app.theme, menu, at, cx))
+                    .into_any_element()
+            }
+            None => {
+                self.menu_at = None;
+                row.into_any_element()
+            }
+        }
     }
 }
 

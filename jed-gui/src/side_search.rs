@@ -15,7 +15,7 @@ use jed::gui::{
 
 use crate::field::{FieldElement, Fields};
 use crate::root::Root;
-use crate::side::{ROW_H, colors, field_colors};
+use crate::side::{ROW_H, ROW_PR, colors, field_colors};
 
 /// The width of the toggles' block (and of Replace All, which stands where they do).
 const TOGGLES_W: f32 = 4. * 22. + 20.;
@@ -245,7 +245,7 @@ fn result_row(
         .flex_none()
         .w_full()
         .h(px(ROW_H))
-        .pr(px(8.))
+        .pr(px(ROW_PR))
         .gap(px(6.))
         .text_size(px(13.))
         .text_color(fg)

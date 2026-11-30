@@ -975,3 +975,550 @@ fn gui_g_search_field_press_maps_through_the_scroll(cx: &mut TestAppContext) {
         "the left edge shows text past the start, got {cursor}"
     );
 }
+
+// gui-g4: Code Review, the side views' context menus and scroll bars, and the gaps of g1-g3.
+
+fn right_click_at(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// Waits for the Code Review panel's own lookup (it finds no repository in a temp dir) to be over.
+fn review_looked_up(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    until(root, cx, |a| {
+        a.review.error.is_some() || !a.review.loading && a.review.review().is_none()
+    });
+    cx.run_until_parked();
+}
+
+/// A window on the Code Review panel with `files` files, `threads` threads and `drafts` drafts
+/// from `jed::gui::demo_review`, put in once the real lookup is over.
+fn reviewed(
+    cx: &mut TestAppContext,
+    files: usize,
+    threads: usize,
+    drafts: usize,
+) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let (root, mut cx, dir) = open(cx, "hello");
+    run(&root, &mut cx, Command::ShowReview);
+    review_looked_up(&root, &mut cx);
+    root.update(&mut cx, |r, cx| {
+        jed::gui::demo_review(&mut r.app.review, files, threads, drafts);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (root, cx, dir)
+}
+
+/// The region of the last frame whose kind `want` accepts.
+fn region_of(root: &Entity<Root>, cx: &VisualTestContext, want: fn(&side::RegionKind) -> bool) -> side::Region {
+    side_state(root, cx)
+        .regions
+        .into_iter()
+        .flatten()
+        .find(|r| want(&r.kind))
+        .expect("the region is drawn")
+}
+
+fn is_conv(k: &side::RegionKind) -> bool {
+    matches!(k, side::RegionKind::ReviewConv { .. })
+}
+
+/// Code Review's empty state says why there is no merge request.
+#[gpui::test]
+fn gui_g_review_empty_state_gives_the_reason(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    run(&root, &mut cx, Command::ShowReview);
+    review_looked_up(&root, &mut cx);
+    let model = root.update(&mut cx, |r, _| r.app.side_review(20, 40));
+    assert!(model.files.is_none(), "no merge request, no sections");
+    assert!(!model.top.is_empty(), "the reason is shown: {model:?}");
+    assert_eq!(
+        side_state(&root, &cx).panel,
+        jed::gui::SidePanel::Review,
+        "the panel draws it"
+    );
+}
+
+/// A loaded review's summary, FILES, CONVERSATIONS and PENDING take presses as their parts: a
+/// file row selects, a header collapses its section, the summary is selected, a divider drags.
+#[gpui::test]
+fn gui_g_review_loaded_sections_collapse_select_and_resize(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = reviewed(cx, 3, 2, 1);
+    let m = root.update(&mut cx, |r, _| r.app.side_review(30, 40));
+    let top = m.top.len();
+    assert!(top >= 3, "title, branches and counts: {:?}", m.top);
+    assert_eq!(m.files.as_ref().unwrap().rows.len(), 3);
+    assert_eq!(
+        m.conv.as_ref().unwrap().len,
+        3,
+        "two threads and the merge request's comment"
+    );
+    assert_eq!(m.pending.as_ref().unwrap().len, 1);
+
+    // A file row selects it.
+    let p = row_point(&root, &cx, top + 1 + 1);
+    click_at(&mut cx, p);
+    let selected = root.read_with(&cx, |r, _| {
+        let files = r.app.review.review().unwrap().files.clone();
+        r.app.review.view.selected_row(&files)
+    });
+    assert_eq!(selected, Some(1));
+    assert_eq!(root.read_with(&cx, |r, _| r.app.ui.focus), jed::gui::Focus::SidePanel);
+
+    // The FILES header collapses the list.
+    let header = row_point(&root, &cx, top);
+    click_at(&mut cx, header);
+    assert!(root.read_with(&cx, |r, _| r.app.review.view.files_collapsed));
+    click_at(&mut cx, header);
+    assert!(!root.read_with(&cx, |r, _| r.app.review.view.files_collapsed));
+
+    // The summary row is selected by a press.
+    let p = row_point(&root, &cx, 0);
+    click_at(&mut cx, p);
+    assert!(root.read_with(&cx, |r, _| r.app.review.view.summary));
+
+    // The CONVERSATIONS header toggles; its divider drags.
+    let conv = region_of(&root, &cx, is_conv);
+    let conv_header = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+        let rows = side_state(root, cx).layout.rows;
+        let first = root.update(cx, |r, _| r.app.side_review(rows, 40).conv_first());
+        row_point(root, cx, first + 1)
+    };
+    let p = conv_header(&root, &mut cx);
+    click_at(&mut cx, p);
+    assert!(root.read_with(&cx, |r, _| r.app.review.view.conv.collapsed));
+    // The collapsed section moved down to the bottom.
+    let p = conv_header(&root, &mut cx);
+    click_at(&mut cx, p);
+    assert!(!root.read_with(&cx, |r, _| r.app.review.view.conv.collapsed));
+    let height =
+        |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.review.view.conv.section_height);
+    let before = height(&root, &cx);
+    let p = row_point(&root, &cx, conv.first - 2);
+    press(&mut cx, p, 1);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.side_dragging()),
+        "the divider arms a drag"
+    );
+    let to = row_point(&root, &cx, conv.first - 2 - 3);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    assert_eq!(height(&root, &cx), before + 3, "the section grew by the dragged rows");
+
+    // PENDING's header toggles too.
+    let conv = region_of(&root, &cx, is_conv);
+    let p = row_point(&root, &cx, conv.first + conv.rows + 1);
+    click_at(&mut cx, p);
+    assert!(root.read_with(&cx, |r, _| r.app.review.view.pending.collapsed));
+}
+
+/// A conversation item is two lines: a press on either line selects that item.
+#[gpui::test]
+fn gui_g_review_conversation_items_take_a_press_on_either_line(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = reviewed(cx, 2, 3, 0);
+    let conv = region_of(&root, &cx, is_conv);
+    let selected =
+        |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.review.view.conv.selected(4));
+    // Item 1 is lines 2 and 3 of the list; item 2 starts at line 4.
+    for (line, item) in [(2, 1), (3, 1), (4, 2), (5, 2), (0, 0), (1, 0)] {
+        let p = row_point(&root, &cx, conv.first + line);
+        click_at(&mut cx, p);
+        assert_eq!(selected(&root, &cx), Some(item), "line {line} of the list");
+    }
+}
+
+/// A right press on an Explorer row opens the app's context menu natively at the pointer:
+/// moving over an item selects it, a press runs it and closes the menu, a press elsewhere only
+/// closes it.
+#[gpui::test]
+fn gui_g_explorer_row_opens_a_native_context_menu(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    until(&root, &mut cx, |a| a.explorer.row_count() == 2);
+    let at = row_point(&root, &cx, 0);
+    right_click_at(&mut cx, at);
+    let (view, menu_at) = root.read_with(&cx, |r, _| (r.app.context_menu_view(), r.menu_at));
+    let view = view.expect("the Explorer row's menu opened");
+    assert_eq!(menu_at, Some(at), "the pixel the press was at places the popup");
+
+    // Moving over the second enabled item selects it.
+    let enabled: Vec<usize> = view
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r, jed::gui::MenuRowView::Item { enabled: true, .. }))
+        .map(|(i, _)| i)
+        .collect();
+    let target = enabled[1];
+    let over = point(
+        at.x + gpui::px(20.),
+        at.y + gpui::px(crate::menu::item_offset(&view.rows, target) + crate::menu::ITEM_H / 2.),
+    );
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    cx.run_until_parked();
+    let selected = root.read_with(&cx, |r, _| r.app.context_menu.as_ref().map(|m| m.selected));
+    assert_eq!(selected, Some(target), "the pointer selects the item under it");
+
+    // A press on the item runs it: the menu is gone.
+    click_at(&mut cx, over);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.context_menu.is_none()),
+        "running an item closes the menu"
+    );
+
+    // A press elsewhere closes a menu.
+    right_click_at(&mut cx, at);
+    assert!(root.read_with(&cx, |r, _| r.app.context_menu.is_some()));
+    let p = cell_point(&root, &cx, 3, 1);
+    click_at(&mut cx, p);
+    assert!(root.read_with(&cx, |r, _| r.app.context_menu.is_none()));
+}
+
+/// A right press on a Source Control merge conflict's row opens its menu; on an ordinary file's
+/// row nothing opens (the app has no menu for it).
+#[gpui::test]
+fn gui_g_scm_conflict_rows_open_a_menu(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path();
+    let git = |args: &[&str], ok: bool| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(root_dir)
+            .output()
+            .unwrap();
+        assert!(
+            !ok || out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"], true);
+    for (branch, text) in [("main", "base"), ("side", "side"), ("main", "main")] {
+        if branch == "side" {
+            git(&["checkout", "-qb", "side"], true);
+        } else if text == "main" {
+            git(&["checkout", "-q", "main"], true);
+        }
+        std::fs::write(root_dir.join("a.txt"), format!("{text}\n")).unwrap();
+        git(&["commit", "-qam", text, "--allow-empty"], text != "base");
+        if text == "base" {
+            git(&["add", "-A"], true);
+            git(&["commit", "-qm", "base"], true);
+        }
+    }
+    git(&["merge", "side"], false);
+    let (root, mut cx) = open_dir(cx, root_dir, &root_dir.join("a.txt"));
+    run(&root, &mut cx, Command::FocusScm);
+    until(&root, &mut cx, |a| {
+        !a.git.running() && a.git.status.as_ref().is_some_and(|s| !s.entries.is_empty())
+    });
+    cx.run_until_parked();
+    let at = row_point(&root, &cx, 1);
+    right_click_at(&mut cx, at);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.context_menu.is_some()),
+        "the conflicted file's menu"
+    );
+}
+
+#[gpui::test]
+fn gui_g_review_rows_open_a_menu(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = reviewed(cx, 3, 1, 1);
+    let top = root.update(&mut cx, |r, _| r.app.side_review(30, 40)).top.len();
+    let p = row_point(&root, &cx, top + 1);
+    right_click_at(&mut cx, p);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.context_menu.is_some()),
+        "a file row's menu"
+    );
+    // Any press elsewhere closes it; then the blank space under the lists has the panel's.
+    let p = cell_point(&root, &cx, 3, 1);
+    click_at(&mut cx, p);
+    assert!(root.read_with(&cx, |r, _| r.app.context_menu.is_none()));
+    let p = row_point(&root, &cx, 0);
+    right_click_at(&mut cx, p);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.context_menu.is_some()),
+        "the summary's menu"
+    );
+}
+
+/// A workspace with `n` files (`f000.txt` …), the first open, drawn.
+fn many_files(cx: &mut TestAppContext, n: usize) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..n {
+        std::fs::write(dir.path().join(format!("f{i:03}.txt")), "x").unwrap();
+    }
+    let (root, cx) = open_dir(cx, dir.path(), &dir.path().join("f000.txt"));
+    (root, cx, dir)
+}
+
+/// The Explorer's tree has a scroll bar: its thumb shows once the list is taller than the body, a
+/// press on the track below the thumb pages there, and dragging the thumb scrolls with the pointer.
+#[gpui::test]
+fn gui_g_explorer_scroll_bar_clicks_and_drags(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = many_files(cx, 120);
+    until(&root, &mut cx, |a| a.explorer.row_count() == 120);
+    cx.run_until_parked();
+    let geom = side_state(&root, &cx)
+        .bars()
+        .into_iter()
+        .next()
+        .expect("the tree has a bar");
+    let scroll = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.explorer.scroll);
+    assert_eq!(scroll(&root, &cx), 0);
+    let s = side_state(&root, &cx);
+    let x = s.layout.left + s.layout.width - gpui::px(10.);
+    let bar = root
+        .update(&mut cx, |r, _| r.app.side_bar(geom.target, geom.len))
+        .expect("a thumb");
+    // A press below the thumb jumps there.
+    let below = point(x, geom.top + gpui::px(f32::from(bar.start + bar.len + 40)));
+    click_at(&mut cx, below);
+    let jumped = scroll(&root, &cx);
+    assert!(jumped > 0, "the track press scrolled");
+
+    // Dragging the thumb down moves the list further.
+    let bar = root
+        .update(&mut cx, |r, _| r.app.side_bar(geom.target, geom.len))
+        .unwrap();
+    let on_thumb = point(x, geom.top + gpui::px(f32::from(bar.start + bar.len / 2)));
+    press(&mut cx, on_thumb, 1);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.side_dragging()),
+        "the thumb arms a drag"
+    );
+    let to = on_thumb + point(gpui::px(0.), gpui::px(30.));
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    assert!(scroll(&root, &cx) > jumped, "the drag scrolled further");
+}
+
+/// A list that fits has no scroll bar.
+#[gpui::test]
+fn gui_g_short_lists_have_no_scroll_bar(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    until(&root, &mut cx, |a| a.explorer.row_count() == 2);
+    let geom = side_state(&root, &cx).bars().into_iter().next().expect("a tree region");
+    assert!(
+        root.update(&mut cx, |r, _| r.app.side_bar(geom.target, geom.len))
+            .is_none()
+    );
+}
+
+/// The wheel over the Explorer's tree scrolls it; over the editor it scrolls the editor and
+/// leaves the tree alone.
+#[gpui::test]
+fn gui_g_wheel_scrolls_the_tree_and_falls_through_to_the_editor(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, dir) = many_files(cx, 120);
+    std::fs::write(dir.path().join("f000.txt"), "line\n".repeat(500)).unwrap();
+    until(&root, &mut cx, |a| a.explorer.row_count() == 120);
+    run(&root, &mut cx, Command::ReloadFromDisk);
+    cx.run_until_parked();
+    let tree = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.explorer.scroll);
+    let list = row_point(&root, &cx, 2);
+    root.update_in(&mut cx, |r, _, cx| r.side_wheel(-3., list, cx));
+    cx.run_until_parked();
+    assert!(tree(&root, &cx) > 0, "the wheel over the tree scrolled it");
+    let (before, editor) = (tree(&root, &cx), cell_point(&root, &cx, 1, 1));
+    root.update_in(&mut cx, |r, _, cx| r.wheel(-3., editor, Modifiers::default(), cx));
+    cx.run_until_parked();
+    assert_eq!(tree(&root, &cx), before, "the wheel over the editor leaves the tree");
+    let up = root.update_in(&mut cx, |r, _, cx| {
+        r.side_wheel(3., list, cx);
+        r.app.explorer.scroll
+    });
+    assert!(up < before, "a notch up scrolls back");
+}
+
+/// The wheel over Search's results scrolls them, and a long list has a scroll bar.
+#[gpui::test]
+fn gui_g_wheel_scrolls_search_results_and_the_bar_drags(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..80 {
+        std::fs::write(dir.path().join(format!("m{i:02}.txt")), "foo\n").unwrap();
+    }
+    let (root, mut cx) = open_dir(cx, dir.path(), &dir.path().join("m00.txt"));
+    run(&root, &mut cx, Command::FindInFiles);
+    cx.simulate_input("foo");
+    until(&root, &mut cx, |a| {
+        a.search.as_ref().is_some_and(|r| r.done && r.total == 80) && a.search_view.deadline().is_none()
+    });
+    cx.run_until_parked();
+    let top = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            r.app.search.as_ref().map_or(0, |s| r.app.search_view.scroll(s))
+        })
+    };
+    assert_eq!(top(&root, &cx), 0);
+    let region = region_of(&root, &cx, |k| matches!(k, side::RegionKind::SearchList));
+    let list = row_point(&root, &cx, region.first + 2);
+    root.update_in(&mut cx, |r, _, cx| r.side_wheel(-4., list, cx));
+    cx.run_until_parked();
+    let wheeled = top(&root, &cx);
+    assert!(wheeled > 0, "the wheel scrolled the results");
+
+    let s = side_state(&root, &cx);
+    let geom = s.bars().into_iter().next().expect("the results have a bar");
+    assert_eq!(geom.target, jed::gui::ScrollTarget::Side(jed::gui::SidePanel::Search));
+    let bar = root
+        .update(&mut cx, |r, _| r.app.side_bar(geom.target, geom.len))
+        .expect("a thumb");
+    let x = s.layout.left + s.layout.width - gpui::px(10.);
+    let on_thumb = point(x, geom.top + gpui::px(f32::from(bar.start + bar.len / 2)));
+    press(&mut cx, on_thumb, 1);
+    let to = on_thumb + point(gpui::px(0.), gpui::px(40.));
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    assert!(top(&root, &cx) > wheeled, "the thumb drag scrolled the results further");
+}
+
+/// The wheel over a history section scrolls that list only.
+#[gpui::test]
+fn gui_g_wheel_scrolls_a_history_section(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root_dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(root_dir.join("a.txt"), "0\n").unwrap();
+    git(&["add", "-A"]);
+    for i in 0..60 {
+        std::fs::write(root_dir.join("a.txt"), format!("{i}\n")).unwrap();
+        git(&["commit", "-qa", "-m", &format!("commit {i}"), "--allow-empty"]);
+    }
+    let (root, mut cx) = open_dir(cx, root_dir, &root_dir.join("a.txt"));
+    until(&root, &mut cx, |a| {
+        !a.git.running() && a.git.status.is_some() && a.git_history.commits.len() >= 60
+    });
+    cx.run_until_parked();
+    let g = region_of(&root, &cx, |k| matches!(k, side::RegionKind::GitHistory { .. }));
+    let top = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+        root.update(cx, |r, _| r.app.side_explorer(20).history.map_or(0, |h| h.top))
+    };
+    assert_eq!(top(&root, &mut cx), 0);
+    let at = row_point(&root, &cx, g.first + 3);
+    root.update_in(&mut cx, |r, _, cx| r.side_wheel(-3., at, cx));
+    cx.run_until_parked();
+    assert!(top(&root, &mut cx) > 0, "the wheel over the history rows scrolled them");
+    assert_eq!(root.read_with(&cx, |r, _| r.app.explorer.scroll), 0, "and not the tree");
+}
+
+/// Hovering the Source Control row it already hovers runs no turn and asks for no frame.
+#[gpui::test]
+fn gui_g_side_move_over_the_same_row_asks_for_no_frame(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_repo(cx);
+    run(&root, &mut cx, Command::FocusScm);
+    until(&root, &mut cx, |a| {
+        !a.git.running() && a.git.status.as_ref().is_some_and(|s| s.entries.len() == 2)
+    });
+    cx.run_until_parked();
+    // A move over row 1 (a file) hovers it: a frame is wanted.
+    cx.simulate_mouse_move(row_point(&root, &cx, 1), None, Modifiers::default());
+    cx.run_until_parked();
+    let hovered = root.read_with(&cx, |r, _| r.app.scm.hover.clone());
+    assert!(hovered.is_some(), "the row is hovered");
+    // The same row again: nothing changes, no turn runs and nothing asks for a frame.
+    let turns = root.read_with(&cx, |r, _| r.turns);
+    cx.simulate_mouse_move(
+        row_point(&root, &cx, 1) + point(gpui::px(3.), gpui::px(0.)),
+        None,
+        Modifiers::default(),
+    );
+    assert!(
+        !root.read_with(&cx, |r, _| r.app.redraw_pending()),
+        "a move that changed nothing asks for no redraw"
+    );
+    assert_eq!(root.read_with(&cx, |r, _| r.turns), turns, "and runs no turn");
+    // A move to another row does run one.
+    cx.simulate_mouse_move(row_point(&root, &cx, 2), None, Modifiers::default());
+    assert!(root.read_with(&cx, |r, _| r.turns) > turns, "a new row runs a turn");
+}
+
+/// A drag that began in a Search input ends with any release, outside the window too, and
+/// can't outlive the app's drag.
+#[gpui::test]
+fn gui_g_a_release_outside_the_window_ends_a_field_drag(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = searched(cx);
+    let s = side_state(&root, &cx);
+    let at = point(s.layout.left + gpui::px(60.), s.layout.body_top + gpui::px(ROW_H * 0.5));
+    press(&mut cx, at, 1);
+    assert!(
+        root.read_with(&cx, |r, _| r.field_drag.is_some()),
+        "the press began a field drag"
+    );
+    cx.simulate_mouse_up(
+        point(gpui::px(-300.), gpui::px(-300.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    assert!(root.read_with(&cx, |r, _| r.field_drag.is_none() && !r.app.side_dragging()));
+
+    // A stale one (the app's drag already ended) is cleared by the next pointer event.
+    root.update(&mut cx, |r, _| r.field_drag = Some(jed::gui::SearchInput::Query));
+    cx.simulate_mouse_move(cell_point(&root, &cx, 2, 2), None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(root.read_with(&cx, |r, _| r.field_drag.is_none()));
+}
+
+/// The wheel over the Tools view stays in the panel: its rows fit, so nothing moves, and the
+/// editor does not scroll.
+#[gpui::test]
+fn gui_g_wheel_over_tools_stays_in_the_panel(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"line\n".repeat(500));
+    run(&root, &mut cx, Command::ShowTools);
+    cx.run_until_parked();
+    let at = row_point(&root, &cx, 0);
+    root.update_in(&mut cx, |r, _, cx| r.side_wheel(-3., at, cx));
+    cx.run_until_parked();
+    let (top, tools) = root.update(&mut cx, |r, _| {
+        (
+            r.app.active_mut().map_or(0, |(_, v)| v.top_line()),
+            r.app.side_tools(20).scroll,
+        )
+    });
+    assert_eq!((top, tools), (0, 0));
+}

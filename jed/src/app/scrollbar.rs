@@ -121,7 +121,7 @@ impl App {
         }
     }
 
-    fn target_scroll(&mut self, target: ScrollTarget) -> Option<Scroll> {
+    pub(super) fn target_scroll(&mut self, target: ScrollTarget) -> Option<Scroll> {
         self.with_scrollable(target, |s| s.scroll())
     }
 
@@ -130,7 +130,7 @@ impl App {
     }
 
     /// Thumb positions per track cell: 2 for the vertical bars (half blocks), 1 for the horizontal.
-    fn resolution(target: ScrollTarget) -> u16 {
+    pub(super) fn resolution(target: ScrollTarget) -> u16 {
         match target {
             ScrollTarget::Columns(_) => 1,
             _ => 2,
