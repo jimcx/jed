@@ -191,18 +191,20 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The prompt closed (by a key) while the button was held and its release unseen: the
+        // drag is over, and this event is an ordinary one.
+        if self.dialog_drag && self.app.prompt.is_none() {
+            self.dialog_drag = false;
+        }
         if self.dialog_drag {
             match what {
-                Pointer::Drag if self.app.prompt.is_some() => {
+                Pointer::Drag => {
                     let at = self.field_offset(FieldKey::Dialog, position);
                     self.app.dialog_field_press(at, 1, true);
                     self.turn(cx);
                 }
-                Pointer::Drag | Pointer::Moved => {}
+                Pointer::Moved => {}
                 _ => self.dialog_drag = false,
-            }
-            if self.app.prompt.is_none() {
-                self.dialog_drag = false;
             }
             return;
         }

@@ -332,7 +332,14 @@ fn bar(
                 }),
             )
             .on_mouse_move(cx.listener(move |root, ev: &gpui::MouseMoveEvent, _w, cx| {
-                root.overlay_bar_move(kind, geom, ev.position, cx);
+                // A thumb drag in progress follows the pointer wherever it is, over the track
+                // too: this deferred element sees the move before the editor's window listener
+                // (the usual route to `Root::pointer`), so it sends the drag itself.
+                if root.app.overlay_dragging() && ev.pressed_button == Some(MouseButton::Left) {
+                    root.overlay_drag(crate::root::Pointer::Drag, ev.position, cx);
+                } else {
+                    root.overlay_bar_move(kind, geom, ev.position, cx);
+                }
                 cx.stop_propagation();
             }));
     }

@@ -202,12 +202,7 @@ pub fn popup_ops(theme: &Theme, popups: &EditorPopups, origin: Point<Pixels>, m:
         peek(&mut ops, theme, v, o, m);
     }
     if let Some((rect, text)) = &popups.tab_tip {
-        let chrome = &Chrome {
-            background: "editorHoverWidget.background",
-            foreground: "editorHoverWidget.foreground",
-            border: "editorHoverWidget.border",
-            selected: None,
-        };
+        let chrome = &jed::gui::HOVER;
         let look = look(theme, chrome);
         ops.push(Op::Quad(cell_bounds(o, m, *rect), hsla_bg(&look.base)));
         ops.push(Op::Text {

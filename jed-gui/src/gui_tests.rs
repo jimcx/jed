@@ -2160,3 +2160,58 @@ fn gui_h_the_lightbulb_click_opens_the_code_action_list(cx: &mut TestAppContext)
         "the click listed the fixes"
     );
 }
+
+/// Dragging the Keyboard Shortcuts view's scroll thumb: the moves while the pointer stays over
+/// the one-cell track reach the app too, so the list follows the thumb.
+#[gpui::test]
+fn gui_h_the_keys_thumb_drag_follows_the_pointer_over_the_track(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    run(&root, &mut cx, Command::KeyboardShortcuts);
+    let v = keys_pane(&root, &mut cx);
+    // The thumb starts at the track's top: press on it.
+    let grab = window_cell(&root, &cx, v.track.x, v.track.y);
+    press(&mut cx, grab, 1);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.overlay_dragging()),
+        "the thumb is held"
+    );
+    let lower = window_cell(&root, &cx, v.track.x, v.track.y + v.track.height / 2);
+    cx.simulate_mouse_move(lower, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let top = root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().top);
+    assert!(top > 0, "the list followed the thumb over the track");
+    release(&mut cx, lower);
+    cx.run_until_parked();
+    assert!(root.read_with(&cx, |r, _| !r.app.overlay_dragging()));
+}
+
+/// A press in the name prompt's field whose release is never seen, then the prompt closed by a
+/// key: the next click is an ordinary one.
+#[gpui::test]
+fn gui_h_a_prompt_closed_by_a_key_during_a_field_press_does_not_eat_the_next_click(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello world\n");
+    run(&root, &mut cx, Command::SaveAs);
+    let v = dialog_view(&root, &mut cx);
+    let input = v.input.clone().expect("the field is laid out");
+    let at = window_cell(&root, &cx, input.rect.x, input.rect.y);
+    press(&mut cx, at, 1);
+    assert!(root.read_with(&cx, |r, _| r.dialog_drag));
+    // No release arrives; Escape closes the prompt.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(root.read_with(&cx, |r, _| r.app.prompt.is_none()));
+    // A click in the editor now moves the caret.
+    let tabs_row = layout(&root, &cx).groups[0].editor;
+    let spot = workspace_cell(&root, &cx, tabs_row.x + 20, tabs_row.y);
+    click_at(&mut cx, spot);
+    assert!(root.read_with(&cx, |r, _| !r.dialog_drag));
+    assert!(
+        selection(&root, &cx).1 > 0,
+        "the click took effect: {:?}",
+        selection(&root, &cx)
+    );
+}

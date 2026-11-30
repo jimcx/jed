@@ -1,7 +1,8 @@
-//! The rows of the editor's popups as data, with no drawing: the hover, the completion list and
-//! the code action list, each placed (`popup_place`) around its anchor cell in a group's editor
-//! area and cut into styled runs. `ui::hover` / `ui::completion` / `ui::code_action` paint them
-//! in cells, jed-gui's `EditorElement` in pixels (from `App::editor_popups`). A run's `key` is a
+//! The rows of the editor's popups as data, with no drawing: the hover, the completion list, the
+//! code action list and the quick diff peek (`peek_view` / `PeekView`), each placed
+//! (`popup_place`) around its anchor cell in a group's editor area and cut into styled runs.
+//! `ui::hover` / `ui::completion` / `ui::code_action` paint them in cells, jed-gui's
+//! `EditorElement` in pixels (from `App::fill_popups`, `app/gui_popups.rs`). A run's `key` is a
 //! theme key patched over the row's style (`None`: the row's own).
 
 use ratatui::layout::Rect;
@@ -31,7 +32,8 @@ pub struct Chrome {
     pub selected: Option<&'static str>,
 }
 
-const HOVER: Chrome = Chrome {
+/// The hover's chrome (also the tab tooltip's).
+pub const HOVER: Chrome = Chrome {
     background: "editorHoverWidget.background",
     foreground: "editorHoverWidget.foreground",
     border: "editorHoverWidget.border",

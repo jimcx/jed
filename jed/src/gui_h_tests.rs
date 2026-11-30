@@ -389,7 +389,7 @@ async fn gui_h_tab_tooltip_view_under_the_tab() {
 
 /// The find widget: its view at the active editor's top right (inputs, toggles with their
 /// state, the count, the error row), the editor's rect starting under it, presses on its
-/// toggles and inputs, and floating over the text once the view scrolls.
+/// toggles and inputs.
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_h_find_widget_view_pad_and_presses() {
     use crate::find::Field;
@@ -688,6 +688,29 @@ mod dialog {
         assert!(app.prompt.is_some());
         assert_eq!(app.group().active_tab().unwrap().view.selections.primary(), &before);
     }
+}
+
+/// Once the view scrolls, the find widget floats over the text: the editor's rect is not padded
+/// by its row, and the widget is still built.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_h_find_widget_floats_over_a_scrolled_view() {
+    let text: String = (0..80).map(|i| format!("line {i}\n")).collect();
+    let (_d, mut app) = file_app(&text);
+    app.test_execute(Command::OpenFind);
+    let f = frame(&mut app);
+    let area = f.group(app.groups.active).unwrap().editor;
+    assert!(f.find.is_some());
+    assert_eq!(area.y, 2, "at the top the text starts under the widget's row");
+    mouse(&mut app, &f, MouseEventKind::ScrollDown, (area.x + 10, area.y + 3));
+    mouse(&mut app, &f, MouseEventKind::ScrollDown, (area.x + 10, area.y + 3));
+    assert!(
+        app.group().active_tab().unwrap().view.top_line() > 0,
+        "the wheel scrolled"
+    );
+    let f = frame(&mut app);
+    assert!(f.find.is_some(), "the widget stays");
+    let g = f.group(app.groups.active).unwrap();
+    assert_eq!(g.editor.y, area.y - 1, "no pad: the widget floats over the text");
 }
 
 // ---- gui-h4: the palette, the cheat sheet and the Keyboard Shortcuts view ----

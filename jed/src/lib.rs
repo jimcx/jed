@@ -781,7 +781,7 @@ pub mod gui {
         CheatColumn, CheatLine, CheatView, KeysColumns, KeysPane, KeysRowView, LabelRun, PaletteRowView, PaletteView,
     };
     pub use crate::popup_rows::{
-        Chrome, HoverRow, HoverView, ListRow, ListView, PEEK_CLOSE, PEEK_STAGE, PeekRow, PeekView, PopupRun,
+        Chrome, HOVER, HoverRow, HoverView, ListRow, ListView, PEEK_CLOSE, PEEK_STAGE, PeekRow, PeekView, PopupRun,
     };
     pub use crate::review::Pane as ReviewPane;
     pub use crate::review_rows::*;
