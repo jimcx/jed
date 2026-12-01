@@ -230,6 +230,31 @@ impl App {
         ))
     }
 
+    /// A forge-free review for jed-gui's tests: one file `a.txt` against `base` (the merge base, a
+    /// commit of the open repository) with an open thread on its first right line, and that
+    /// file's review diff tab open.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn demo_review_diff(&mut self, base: &str) {
+        use crate::forge::Side;
+        use crate::review::Content;
+        use crate::review_anchor::Placement;
+        crate::review_rows::demo_review(&mut self.review, 1, 1, 0);
+        if let Content::Loaded(r) = &mut self.review.content {
+            r.merge_base = Some(base.into());
+            r.files[0].path = "a.txt".into();
+            let t = &mut r.threads[0];
+            t.thread.anchor.path = "a.txt".into();
+            t.thread.anchor.commit = base.into();
+            t.place = Placement::Placed {
+                side: Side::Right,
+                lines: 0..1,
+            };
+        }
+        self.review.generation += 1;
+        self.review_open_file("a.txt");
+    }
+
     /// Whether the keymap binds `key` in the current context (what `handle_event` would run): the
     /// frontend asks before it leaves a character-making key, macOS's Option, to the input method.
     pub fn binds(&self, key: &crossterm::event::KeyEvent) -> bool {
@@ -270,12 +295,27 @@ impl App {
         group: GroupId,
         grid: EditorGrid,
         diff: Option<&DiffHit>,
+        blame: Option<&(Rect, String)>,
         x: i32,
         y: i32,
     ) -> MouseTarget {
         if self.prompt.is_some() {
             return MouseTarget::Nothing;
         }
+        // An inline blame's hash opens its commit.
+        let special = match blame {
+            Some((r, id))
+                if x >= 0
+                    && y >= 0
+                    && r.contains(Position {
+                        x: x as u16,
+                        y: y as u16,
+                    }) =>
+            {
+                Special::BlameHash(id.clone())
+            }
+            _ => Special::None,
+        };
         if let Some(h) = diff
             && self.groups.get(group).is_some_and(|g| g.active_diff().is_some())
         {
@@ -286,7 +326,7 @@ impl App {
             return MouseTarget::Editor(EditorHit {
                 group,
                 view: diff_point_in(h, x, y),
-                special: Special::None,
+                special,
             });
         }
         if self.groups.get(group).is_none_or(|g| g.active_tab().is_none()) {
@@ -295,7 +335,7 @@ impl App {
         MouseTarget::Editor(EditorHit {
             group,
             view: ViewPoint::Text(self.grid_point(group, grid, x, y, false)),
-            special: Special::None,
+            special,
         })
     }
 
@@ -454,6 +494,9 @@ pub struct GroupFrame {
     /// The diff tab's buttons and columns as `group_diff` laid them out (the frontend stores
     /// them here after calling it); the mouse over a `GroupContent::Diff` reads them.
     pub diff: Option<DiffHit>,
+    /// The inline blame's hash cells (editor-local) and commit id, as the frontend laid them out
+    /// (a diff's from `DiffHit::blame_hash`, a text tab's from `EditorRows::blame_hash`).
+    pub blame_hash: Option<(Rect, String)>,
 }
 
 /// What a group's editor area shows.
@@ -506,7 +549,10 @@ impl App {
         for (id, rect) in cells {
             let (bar, mut editor) = bar_and_rest(rect, metrics, self.settings.tabs_at_bottom);
             let active = id == self.groups.active;
-            if active && self.groups.get(id).is_some_and(|g| g.active_tab().is_some()) {
+            if active && self.groups.get(id).is_some_and(|g| g.active_diff().is_some()) {
+                // Over a diff tab the widget covers its top rows (no pad, as in the TUI).
+                find = find_view(self, editor);
+            } else if active && self.groups.get(id).is_some_and(|g| g.active_tab().is_some()) {
                 // The widget over the editor's top rows: the text starts under it.
                 find = find_view(self, editor);
                 let pad = find_rows::pad(self, editor).min(editor.height.saturating_sub(1));
@@ -545,6 +591,7 @@ impl App {
                     rows: usize::from(editor.height),
                 },
                 diff: None,
+                blame_hash: None,
             });
         }
         WorkspaceFrame {
@@ -634,7 +681,7 @@ impl App {
             }
             if g.editor.contains(at) {
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
-                let mut target = self.group_editor_target(g.id, g.grid, g.diff.as_ref(), ex, ey);
+                let mut target = self.group_editor_target(g.id, g.grid, g.diff.as_ref(), g.blame_hash.as_ref(), ex, ey);
                 if let (MouseTarget::Editor(hit), Some(group)) = (&mut target, self.bulb_at(frame, px, py)) {
                     hit.special = Special::Bulb(group);
                 }

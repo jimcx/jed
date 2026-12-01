@@ -18,6 +18,25 @@ pub enum Side {
     Below,
 }
 
+/// The cell of `at` on a review diff tab laid out as `hit` (`diff_rows`' hit, in the cells it was
+/// laid out in): the row showing `at`'s line, in the right side's text column; `None` when that
+/// row is off screen.
+pub fn diff_cell_of(
+    rope: &Rope,
+    d: &crate::diff_view::DiffTab,
+    hit: &crate::layout::DiffHit,
+    at: ByteIdx,
+    tab_width: usize,
+) -> Option<(u16, u16)> {
+    let line = pos::line_of(rope, at);
+    let rows = d.rows();
+    let mut shown = d.threads.blocks().walk(d.top, hit.rows.height as usize, rows.len());
+    let row = shown.position(|s| matches!(s, crate::review_blocks::Spot::Row(r) if rows[r].right == Some(line)))?;
+    let col = pos::display_col(rope, at, tab_width).0;
+    let x = (col.saturating_sub(d.left_col) as u16).min(hit.rows.width.saturating_sub(1));
+    Some((hit.text_x[1] + x, hit.rows.y + row as u16))
+}
+
 /// The screen cell of `at` in `view`, whose text was drawn in `text`; `None` when its row is
 /// off screen. While wrapping, `at`'s row is one of its line's rows (`wrap::Layout`) and its
 /// screen row counts the wrapped rows above it; otherwise a line is one row. A column scrolled

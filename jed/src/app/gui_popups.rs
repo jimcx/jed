@@ -8,6 +8,7 @@ use ratatui::layout::{Position, Rect};
 
 use super::App;
 use super::gui::{GroupContent, WorkspaceFrame};
+use crate::buffer::pos::ByteIdx;
 use crate::layout::GroupId;
 use crate::mouse_target::{MouseTarget, PeekPart};
 use crate::popup_place::{BulbSpot, bulb_rect, cell_of, tip_rect};
@@ -42,6 +43,26 @@ impl App {
         let bulb = self.bulb_line();
         let wrapping = self.word_wrap() == crate::edit::WordWrap::On;
         for g in &frame.groups {
+            if g.content == GroupContent::Diff {
+                // A review diff: only the hover (its anchor's row, in the right side's text column).
+                let (Some(h), Some(buf)) = (
+                    &g.diff,
+                    self.hover.popup.as_ref().and_then(|p| self.buffers.get(p.buffer)),
+                ) else {
+                    continue;
+                };
+                let tab_width = self.settings.for_buffer(buf).tab_width;
+                let Some(d) = self.groups.get(g.id).and_then(|grp| grp.active_diff()) else {
+                    continue;
+                };
+                let Some(p) = self.hover.popup.as_mut().filter(|p| p.group == g.id) else {
+                    continue;
+                };
+                if let Some((x, y)) = crate::popup_place::diff_cell_of(&buf.rope, d, h, p.anchor, tab_width) {
+                    popups.hover = popup_rows::hover_view(p, (g.editor.x + x, g.editor.y + y), g.editor);
+                }
+                continue;
+            }
             if g.content != GroupContent::Text {
                 continue;
             }
@@ -172,11 +193,22 @@ impl App {
     #[doc(hidden)]
     pub fn demo_hover(&mut self, rows: usize) {
         use crate::hover::{Kind, Line, Popup};
-        let Some(tab) = self.groups.get(self.groups.active).and_then(|g| g.active_tab()) else {
-            return;
+        let group = self.groups.active;
+        // A text tab's cursor, or the start of a review diff's file.
+        let (buffer, anchor) = match self.groups.get(group).and_then(|g| g.active_tab()) {
+            Some(tab) => (tab.buffer, tab.view.selections.primary().head),
+            None => {
+                let Some(b) = self
+                    .groups
+                    .get(group)
+                    .and_then(|g| g.active_diff())
+                    .and_then(|d| self.buffer_of(&d.path))
+                else {
+                    return;
+                };
+                (b, ByteIdx(0))
+            }
         };
-        let anchor = tab.view.selections.primary().head;
-        let (group, buffer) = (self.groups.active, tab.buffer);
         let Some(revision) = self.buffers.get(buffer).map(|b| b.revision()) else {
             return;
         };

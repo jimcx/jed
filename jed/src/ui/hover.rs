@@ -11,7 +11,6 @@
 
 use super::popup;
 use crate::app::App;
-use crate::buffer::pos;
 use crate::layout::GroupHit;
 use crate::popup_rows::{self, HoverRow};
 use ratatui::Frame;
@@ -34,16 +33,7 @@ pub fn render(f: &mut Frame, app: &mut App, groups: &[GroupHit]) -> Option<Rect>
         // A review diff: the row showing the anchor's line, in the right side's text column.
         None => {
             let d = group.active_diff()?;
-            let h = hit.diff.as_ref()?;
-            let rope = &buf.rope;
-            let line = pos::line_of(rope, popup.anchor);
-            let rows = d.rows();
-            let mut shown = d.threads.blocks().walk(d.top, h.rows.height as usize, rows.len());
-            let row =
-                shown.position(|s| matches!(s, crate::review_blocks::Spot::Row(r) if rows[r].right == Some(line)))?;
-            let col = pos::display_col(rope, popup.anchor, tab_width).0;
-            let x = (col.saturating_sub(d.left_col) as u16).min(h.rows.width.saturating_sub(1));
-            (h.text_x[1] + x, h.rows.y + row as u16)
+            popup::diff_cell_of(&buf.rope, d, hit.diff.as_ref()?, popup.anchor, tab_width)?
         }
     };
     let view = popup_rows::hover_view(popup, anchor, hit.editor)?;

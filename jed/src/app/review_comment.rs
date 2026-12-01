@@ -760,7 +760,7 @@ impl App {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl App {
     /// The comment box's text, when one is open.
     pub fn test_composer_text(&self) -> Option<String> {

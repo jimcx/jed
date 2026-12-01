@@ -13,7 +13,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::popup_rows::PopupRun;
 use crate::theme::Theme;
 
-pub use crate::popup_place::cell_of;
+pub use crate::popup_place::{cell_of, diff_cell_of};
 
 /// Fills `rect` and draws its border; returns the inside. Cells are reset first: styles only
 /// patch, so the text's modifiers and underline colour (squiggles) would show through.

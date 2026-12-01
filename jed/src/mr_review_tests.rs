@@ -1945,7 +1945,7 @@ pub(crate) mod threads {
 
 /// mr_review-f1: the comment box under the selection, drafts kept in the state directory (across
 /// a restart), the PENDING list and drafts held back when their lines change.
-mod drafts {
+pub(crate) mod drafts {
     use super::*;
     use crate::diff_caret::Caret;
     use crossterm::event::{MouseButton, MouseEventKind};
@@ -1980,14 +1980,14 @@ mod drafts {
     }
 
     /// The repository and a fake forge with one merge request without comments.
-    fn world(dir: &Path) -> (PathBuf, String, FakeServer) {
+    pub(crate) fn world(dir: &Path) -> (PathBuf, String, FakeServer) {
         let (root, main) = make_repo(dir);
         let server = threads::with_comments(&main, "[]");
         (root, main, server)
     }
 
     /// An app on the world with `mod.txt`'s review diff open.
-    async fn boot(root: &Path, server: &FakeServer, state: Option<PathBuf>) -> App {
+    pub(crate) async fn boot(root: &Path, server: &FakeServer, state: Option<PathBuf>) -> App {
         let mut app = open_app(root, state, config_for(server), true);
         settle_loaded(&mut app, server).await;
         app.test_execute(Command::ShowReview);
@@ -2000,7 +2000,7 @@ mod drafts {
     }
 
     /// The caret from `(first, 0)` to `(last, col)` of a side.
-    fn select(app: &mut App, right: bool, first: usize, last: usize, col: usize) {
+    pub(crate) fn select(app: &mut App, right: bool, first: usize, last: usize, col: usize) {
         app.group_mut().active_diff_mut().unwrap().go_to_side_line(right, last);
         draw_wide(app, 120);
         app.group_mut().active_diff_mut().unwrap().caret = Caret {
@@ -2012,7 +2012,7 @@ mod drafts {
     }
 
     /// Lines 2-3 of the right side ("m2 changed", "m3") selected and a comment written.
-    fn write_comment(app: &mut App, text: &str) {
+    pub(crate) fn write_comment(app: &mut App, text: &str) {
         select(app, true, 1, 2, 2);
         app.test_execute(Command::ReviewComment);
         app.type_text(text);

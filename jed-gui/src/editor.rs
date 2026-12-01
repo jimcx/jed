@@ -267,6 +267,7 @@ impl Element for EditorElement {
                     let (w, h) = (g.editor.width, g.editor.height);
                     let d = root.app.group_diff(g.id, w, h);
                     g.diff = d.as_ref().map(|d| d.hit.clone());
+                    g.blame_hash = d.as_ref().and_then(|d| d.hit.blame_hash.clone());
                     d
                 } else {
                     None
@@ -283,6 +284,12 @@ impl Element for EditorElement {
                         text_cols: r.text_cols,
                         rows: usize::from(g.editor.height),
                     };
+                    g.blame_hash = r.blame_hash.as_ref().map(|h| {
+                        (
+                            Rect::new((r.gutter_cols + h.col) as u16, h.row as u16, h.cells as u16, 1),
+                            h.id.clone(),
+                        )
+                    });
                 }
                 let theme = &root.app.theme;
                 let bar = g

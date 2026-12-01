@@ -2279,3 +2279,165 @@ fn gui_i_the_stage_button_stages_the_change(cx: &mut TestAppContext) {
             .is_some_and(|d| d.doc.as_ref().is_some_and(|d| d.hunks.is_empty()))
     });
 }
+
+// gui-i2: review threads, the find widget and popups over a diff tab.
+
+/// A window over `open_repo` with a forge-free review's diff of `a.txt` open: one thread block
+/// under the first right line.
+fn open_review_diff(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let (root, mut cx, dir) = open_repo(cx);
+    run(&root, &mut cx, Command::FocusScm);
+    until(&root, &mut cx, |a| {
+        !a.git.running() && a.git.status.as_ref().is_some_and(|s| s.entries.len() == 2)
+    });
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let base = String::from_utf8(out.stdout).unwrap();
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.demo_review_diff(base.trim());
+        r.turn(cx);
+    });
+    until(&root, &mut cx, |a| {
+        a.group()
+            .active_diff()
+            .is_some_and(|d| d.doc.is_some() && !d.threads.blocks().list().is_empty())
+    });
+    cx.run_until_parked();
+    (root, cx, dir)
+}
+
+/// A thread's toggle and Reply button take presses through the frame's `DiffHit`; text typed
+/// through the input handler reaches the comment box that opens.
+#[gpui::test]
+fn gui_i_a_thread_block_takes_its_toggle_and_reply_button_and_typed_text(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_review_diff(cx);
+    let (editor, hit) = diff_hit(&root, &cx);
+    assert_eq!(hit.blocks.len(), 1);
+    let height = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            r.app.group().active_diff().unwrap().threads.blocks().list()[0].height
+        })
+    };
+    let open = height(&root, &cx);
+    // Fold it by the toggle, then open it again.
+    let t = hit.blocks[0].toggle.expect("the header is in view");
+    {
+        let at = workspace_cell(&root, &cx, editor.x + t.x + 1, editor.y + t.y);
+        click_at(&mut cx, at);
+    }
+    assert!(height(&root, &cx) < open, "folded");
+    let (_, hit) = diff_hit(&root, &cx);
+    let t = hit.blocks[0].toggle.unwrap();
+    {
+        let at = workspace_cell(&root, &cx, editor.x + t.x + 1, editor.y + t.y);
+        click_at(&mut cx, at);
+    }
+    assert_eq!(height(&root, &cx), open);
+    // The buttons row is the one above the block's footer: `[Reply]` starts at its third cell.
+    let (_, hit) = diff_hit(&root, &cx);
+    let b = &hit.blocks[0];
+    let y = b.rect.y + b.rect.height - 2;
+    {
+        let at = workspace_cell(&root, &cx, editor.x + b.rect.x + 3, editor.y + y);
+        click_at(&mut cx, at);
+    }
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.test_composer_text()).as_deref(),
+        Some("")
+    );
+    cx.simulate_input("why");
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.test_composer_text()).as_deref(),
+        Some("why")
+    );
+}
+
+/// The find widget shows over a diff tab (covering its top rows) and takes typed text.
+#[gpui::test]
+fn gui_i_the_find_widget_shows_over_a_diff_tab(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_diff(cx);
+    let before = layout(&root, &cx).groups[0].editor;
+    run(&root, &mut cx, Command::OpenFind);
+    cx.simulate_input("two");
+    cx.run_until_parked();
+    let f = layout(&root, &cx);
+    let v = f.find.clone().expect("the widget is laid out over the diff");
+    assert_eq!(f.groups[0].editor, before, "the diff keeps its rows");
+    assert_eq!(v.rect.y, before.y);
+    assert_eq!(root.read_with(&cx, |r, _| r.app.find.query.text.clone()), "two");
+}
+
+/// A hover over a review diff is laid out at its anchor's row, in the right side's text column.
+#[gpui::test]
+fn gui_i_a_hover_over_a_review_diff_sits_at_its_anchors_row_and_text_column(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_review_diff(cx);
+    root.update(&mut cx, |r, cx| {
+        r.app.demo_hover(3);
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let (editor, hit) = diff_hit(&root, &cx);
+    let f = layout(&root, &cx);
+    let v = f.popups.hover.clone().expect("the hover is laid out over the diff");
+    // The anchor is the thread's line: the row right above the thread block.
+    let row = editor.y + hit.blocks[0].rect.y - 1;
+    assert!(
+        v.rect.y + v.rect.height == row || v.rect.y == row + 1,
+        "{:?} beside row {row}",
+        v.rect
+    );
+    assert_eq!(v.rect.x, editor.x + hit.text_x[1], "at the right side's text column");
+}
+
+/// Inline blame in a review diff: the caret's line shows its hash, whose cells the frame holds
+/// (so a press on it can open the commit).
+#[gpui::test]
+fn gui_i_a_review_diffs_blame_hash_is_stored_in_the_frame(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    // The work tree's change is committed, so the right side's line has a commit to blame.
+    let (root, mut cx, dir) = open_repo(cx);
+    git(dir.path(), &["commit", "-q", "-am", "second"]);
+    run(&root, &mut cx, Command::FocusScm);
+    until(&root, &mut cx, |a| {
+        !a.git.running() && a.git.status.as_ref().is_some_and(|s| s.entries.len() == 1)
+    });
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD~1"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let base = String::from_utf8(out.stdout).unwrap();
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.demo_review_diff(base.trim());
+        r.turn(cx);
+    });
+    until(&root, &mut cx, |a| {
+        a.group().active_diff().is_some_and(|d| d.doc.is_some())
+    });
+    cx.run_until_parked();
+    run(&root, &mut cx, Command::ToggleBlame);
+    until(&root, &mut cx, |a| {
+        a.buffers
+            .iter()
+            .find(|(_, b)| b.has_file())
+            .is_some_and(|(_, b)| !b.blame.running() && !b.blame.walking() && b.blame.settled() > 0)
+    });
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    let f = layout(&root, &cx);
+    let (rect, id) = f.groups[0]
+        .blame_hash
+        .clone()
+        .expect("the hash's cells are in the frame");
+    assert!(!id.is_empty() && rect.width > 0);
+}

@@ -41,6 +41,7 @@ fn frame(app: &mut App, w: u16, h: u16) -> (WorkspaceFrame, DiffRows) {
                 .group_diff(g.id, g.editor.width, g.editor.height)
                 .expect("a diff tab");
             g.diff = Some(d.hit.clone());
+            g.blame_hash = d.hit.blame_hash.clone();
             rows = Some(d);
         }
     }
@@ -276,4 +277,200 @@ async fn gui_i_the_caret_shows_only_while_the_editor_has_focus() {
     assert_eq!(unfocused.cursor, None);
     app.test_execute(crate::command::Command::FocusGroup(1));
     assert!(app.group_diff(id, w, h).expect("a diff tab").cursor.is_some());
+}
+
+// gui-i2: review threads, the find widget and popups over a diff tab.
+
+/// The find widget is laid out over a diff tab: the frame has its view and the diff keeps its
+/// rows (the widget covers the top ones).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_i_the_find_widget_is_laid_out_over_a_diff_tab() {
+    let (_d, root, state) = dirs();
+    let mut app = open(&root, &state, ORIGINAL, CHANGED).await;
+    let (before, _) = frame(&mut app, 120, 24);
+    app.test_execute(crate::command::Command::OpenFind);
+    let (f, _) = frame(&mut app, 120, 24);
+    let v = f.find.as_ref().expect("a find view over the diff");
+    assert_eq!(f.groups[0].editor, before.groups[0].editor);
+    assert_eq!(v.rect.y, f.groups[0].editor.y);
+}
+
+/// A review diff's thread block takes a press on its Reply button through the frame's hit and
+/// opens the comment box.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_i_a_thread_buttons_press_opens_the_comment_box() {
+    let (_d, root, state) = dirs();
+    repo_with_a(&root);
+    let mut app = open_file_app(&root, &state, "a.txt");
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    app.test_execute(crate::command::Command::FocusScm);
+    assert!(app.settle(|a| a.git.status.is_some()).await);
+    app.demo_review_diff(String::from_utf8(head.stdout).unwrap().trim());
+    assert!(
+        app.settle(|a| a.group().active_diff().is_some_and(|d| d.doc.is_some()))
+            .await,
+        "the review diff loads"
+    );
+    let (f, _) = frame(&mut app, 120, 30);
+    let hit = f.groups[0].diff.clone().unwrap();
+    assert_eq!(hit.blocks.len(), 1);
+    let b = &hit.blocks[0];
+    let at = window(&f, (b.rect.x + 3, b.rect.y + b.rect.height - 2));
+    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
+    assert_eq!(app.test_composer_text().as_deref(), Some(""));
+}
+
+fn repo_with_a(root: &Path) {
+    crate::milestone10_tests::repo_with(root, &[("a.txt", "one\ntwo\n")], &[]);
+}
+
+/// The floating Comment button on a review diff's selection: a press on it, through the frame's
+/// `DiffHit`, opens a new comment box.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_i_the_comment_button_opens_a_comment_box() {
+    use crate::mr_review_tests::drafts::{boot, select, world};
+    let dir = tempfile::tempdir().unwrap();
+    let (root, _main, server) = world(dir.path());
+    let mut app = boot(&root, &server, Some(dir.path().join("state"))).await;
+    select(&mut app, true, 1, 2, 2);
+    let (f, _) = frame(&mut app, 120, 30);
+    let r = f.groups[0]
+        .diff
+        .as_ref()
+        .unwrap()
+        .comment
+        .expect("the Comment button is drawn");
+    assert_eq!(app.test_composer_text(), None);
+    mouse(
+        &mut app,
+        &f,
+        MouseEventKind::Down(MouseButton::Left),
+        window(&f, (r.x + 2, r.y)),
+    );
+    assert_eq!(app.test_composer_text().as_deref(), Some(""));
+    // With the box open the button is gone.
+    let (f, _) = frame(&mut app, 120, 30);
+    assert!(f.groups[0].diff.as_ref().unwrap().comment.is_none());
+}
+
+/// A thread's buttons, pressed through the frame's `DiffHit`: Resolve posts the resolve request,
+/// Delete asks to confirm, Edit opens the box with the comment's text.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_i_a_threads_resolve_delete_and_edit_buttons_press_through_the_frame() {
+    use crate::mr_review_tests::write::{boot, repo, requests, server};
+    let dir = tempfile::tempdir().unwrap();
+    let (root, head, main) = repo(dir.path());
+    let server = server(&main, &head, &head, crate::forge::fake::Reply::json("{}"));
+    let mut app = boot(&root, &server, None).await;
+    let (f, d) = frame(&mut app, 120, 30);
+    // Resolve posts the thread's resolve request.
+    let at = find(&d, "[Resolve]");
+    mouse(
+        &mut app,
+        &f,
+        MouseEventKind::Down(MouseButton::Left),
+        window(&f, (at.0 + 2, at.1)),
+    );
+    assert!(
+        app.settle(|_| requests(&server, "POST").iter().any(|r| r.target.ends_with("/resolve")))
+            .await
+    );
+    assert!(app.settle(|a| !a.review.writing).await);
+    let (f, d) = frame(&mut app, 120, 30);
+    let at = find(&d, "[Delete]");
+    mouse(
+        &mut app,
+        &f,
+        MouseEventKind::Down(MouseButton::Left),
+        window(&f, (at.0 + 2, at.1)),
+    );
+    assert!(matches!(
+        app.prompt,
+        Some(crate::app::Prompt::ConfirmDeleteComment { .. })
+    ));
+    app.press(crossterm::event::KeyCode::Esc, crossterm::event::KeyModifiers::NONE);
+    let (f, d) = frame(&mut app, 120, 30);
+    let at = find(&d, "[Edit]");
+    mouse(
+        &mut app,
+        &f,
+        MouseEventKind::Down(MouseButton::Left),
+        window(&f, (at.0 + 2, at.1)),
+    );
+    assert!(
+        app.test_composer_text().is_some_and(|t| !t.is_empty()),
+        "the box holds the comment"
+    );
+}
+
+/// A review diff's inline blame hash, as `diff_rows` lays it out into the frame, opens its
+/// commit on a press through `workspace_mouse`.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_i_a_blame_hash_press_opens_the_commit() {
+    use crate::blame::Want;
+    use crate::mr_review_tests::{open_file, shown};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _server, _main) = shown(dir.path()).await;
+    open_file(&mut app, "mod.txt").await;
+    let file = |a: &App| {
+        a.buffers
+            .iter()
+            .find(|(_, b)| b.has_file())
+            .map(|(_, b)| b.blame.running())
+    };
+    assert!(app.settle(|a| file(a).is_some()).await);
+    app.test_execute(crate::command::Command::ToggleBlame);
+    assert!(
+        app.settle(|a| a
+            .buffers
+            .iter()
+            .find(|(_, b)| b.has_file())
+            .is_some_and(|(_, b)| !b.blame.running()
+                && !b.blame.walking()
+                && b.blame.want(b.revision()) == Want::Nothing))
+            .await
+    );
+    // The caret on the changed line (the second row is its deleted line).
+    app.press(crossterm::event::KeyCode::Down, crossterm::event::KeyModifiers::NONE);
+    let (f, _) = frame(&mut app, 120, 30);
+    let (rect, id) = f.groups[0]
+        .blame_hash
+        .clone()
+        .expect("the hash's cells are in the frame");
+    assert!(!id.is_empty());
+    let ed = f.groups[0].editor;
+    mouse(
+        &mut app,
+        &f,
+        MouseEventKind::Down(MouseButton::Left),
+        (ed.x + rect.x, ed.y + rect.y),
+    );
+    assert!(
+        app.active_buffer().is_some_and(|b| b.commit.is_some()),
+        "a commit tab is active"
+    );
+}
+
+/// `popup_place::diff_cell_of` puts a diff's anchor in the right side's text column, on the row
+/// showing its line. A review diff is always inline (both columns coincide), so the hit's
+/// columns are set apart by hand.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_i_a_diff_anchor_cell_is_in_the_right_sides_text_column() {
+    use crate::mr_review_tests::drafts::{boot, world};
+    let dir = tempfile::tempdir().unwrap();
+    let (root, _main, server) = world(dir.path());
+    let mut app = boot(&root, &server, Some(dir.path().join("state"))).await;
+    let (f, d) = frame(&mut app, 120, 30);
+    let mut hit = f.groups[0].diff.clone().unwrap();
+    hit.text_x = [hit.text_x[0], hit.text_x[0] + 40];
+    let buf = app.buffers.iter().find(|(_, b)| b.has_file()).map(|(_, b)| b).unwrap();
+    let at = crate::buffer::pos::line_start(&buf.rope, 2);
+    let (x, y) = crate::popup_place::diff_cell_of(&buf.rope, diff(&app), &hit, at, 4).expect("the row is shown");
+    assert_eq!(x, hit.text_x[1]);
+    let (_, row) = find(&d, "m3");
+    assert_eq!(y, row);
 }
