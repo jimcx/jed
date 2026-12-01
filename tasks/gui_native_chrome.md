@@ -1,7 +1,7 @@
 ---
 id: gui_native_chrome
 name: Native chrome in the GUI
-summary: jed-gui's tab bars, dividers, popups, palette, dialogs and find widget laid out by the GUI from content models, not terminal cell boxes
+summary: jed-gui's tab bars, dividers, popups, palette, dialogs and find widget laid out by the GUI from content models, not terminal cell boxes, in a VS Code look with native tab dragging
 status: open
 priority: 0
 dependencies: [gui, gui_pointer_input]
@@ -14,7 +14,22 @@ Cell grids stay where they belong: the editor's text area, diff and hex bodies, 
 **Groups and tab bars.**
 - `workspace_frame(cols, rows)` (`app/gui.rs`) lays groups out from `SplitTree::layout(Rect)` in cells, and `GroupFrame.bar` / `editor` / `shade` are cell `Rect`s. The core instead gives the split tree (ratios, directions, group ids); the GUI lays it out in pixels and tells the core each group's text area in cells for `fit`.
 - The tab bar is a model, not paint ops (`tab_bar::Op::Fill` / `Text` in cells today): ordered tabs with label, path hint, dirty / pinned / preview / active flags, close button state, the drop indicator and the scroll offset. The TUI lays it out in cells (`TabMetrics`, unchanged output); the GUI in the UI font with padding, icons and its own height. Tab hit tests become tab ids, not cell ranges.
-- Dividers: the GUI draws a thin line with a wider hit area, independent of the font size; drags report a ratio (`DragPoint::Divider` already takes one).
+- Dividers: the GUI draws a thin line with a wider hit area, independent of the font size; drags report a ratio (`DragPoint::Divider` already takes one). `MouseTarget::Divider` carries a cell `jtui::split::Divider` today: it carries the split's identity instead (its tree path and whether it is the terminal area's), and the TUI keeps `Divider::ratio_at` over its own cells.
+- The terminal area's groups, dividers and border (`terminal_frame`, `terminal_target`) move to the same pixel layout.
+- Once the GUI lays the chrome out itself, `workspace_frame`'s cell rects, `workspace_target` / `workspace_drag_point` / `terminal_target`'s cell lookups and the GUI half of `group_bar_geometry` go. Content hits come from a per-group entry (`group_content_target(group, col, row)`, the text / diff / hex / shell half of `group_editor_target`), with the GUI finding the group and the cell inside its content rect.
+
+**The VS Code look.** The chrome follows VS Code's defaults, not the TUI's cell grid:
+- Split dividers are 1 px lines (`editorGroup.border`), with a 4 px grab area centred on the line (VS Code's sash) that shows the resize pointer. Groups meet at the line, with no blank cell between them.
+- Tab bars are 35 px high. Each tab has 10 px of padding left and right, the file icon / kind and the label in the UI font, the description (the parent folder of tabs with the same name) dimmed, and a 20 px close button. The button shows on the active tab and the hovered tab; a dirty tab shows a dot in its place until hovered. 1 px separators between tabs (a new `tab.border` key). The active tab takes the editor's background and joins the editor below it, inactive tabs `tab.inactive`, the active tab of an unfocused group `tab.unfocusedActive`.
+- Tabs that overflow the bar scroll sideways in pixels: the wheel and a trackpad move the strip, a thin scroll bar shows on hover at the bar's bottom edge (VS Code's), and activating a tab scrolls it into view. The GUI keeps this offset itself; the TUI's `group.scroll` / `shift` (in tab indices) stay the TUI's. No `‹ ›` arrows in the GUI.
+- These sizes live in one style table in jed-gui (`style.rs`: heights, paddings, radii, sash widths, the drag threshold, animation times), read by every chrome element, so the look is tuned in one place. Colours still come from the theme's keys (`Theme::neutral`); new keys go in `own_entries` / `widget_entries` with a value in every built-in theme.
+
+**Native tab dragging.** Dragging a tab feels like VS Code's, not a cell-snapped TUI drag:
+- A press on a tab only starts a drag after it moves 4 px, so a slightly shaky click still activates the tab. The drag uses gpui's drag-and-drop (`on_drag` with a drag view): a translucent copy of the tab (icon and label) follows the pointer at the offset where it was grabbed, and the pointer shows the move shape.
+- Over a tab bar, a 2 px insertion line (`tab.dropMarker`) sits in the gap between the two tabs either side of the pointer's x (each tab's midpoint decides), or after the last tab over the bar's empty end. The tabs themselves don't move.
+- Over a group's content, a translucent overlay (`editorGroup.dropBackground`, a new key) covers the half that will split off, or the whole group for a move into it. VS Code's thresholds: the edges' outer third splits, the centre moves. The overlay animates between zones (about 150 ms). The terminal area's groups and the hidden terminal area's strip take shells the way they do today.
+- The GUI resolves each move to the existing `TabDrop` (`TabBar { group, index }`, `Editor { group, side }`, `TerminalStrip`) and calls the shared `drag_move` / `drag_end` through `DragPoint::Tab`, so reordering, moving between groups, edge splits, `can_dock` and docking into the terminal area stay in `app/tab_drag.rs`, unchanged for the TUI. Esc cancels the drag, and so does a release outside the window or over something that isn't a drop target. The tab stays where it was.
+- Drops stay inside the window: there is no tearing a tab off into a new window.
 
 **Overlays.**
 - `palette_view(area)`, `cheat_sheet_view`, `keys_pane` (`app/gui_overlays.rs`), `dialog_view(cols, rows)`, the find widget (`find_view`) and the editor popups (`popup_place::place`, painted at `px_of(cell)`) return content: rows, pieces, the selected row, fields, and an anchor as a model position (a `ByteIdx` in a group, a row, the window). The GUI sizes and places each box itself (gpui `anchored` / flex), in the UI font, with hover docs wrapping to a pixel width. Cell placement (`popup_place`, the centred dialog box) becomes the TUI's job.
@@ -31,12 +46,15 @@ Cell grids stay where they belong: the editor's text area, diff and hex bodies, 
   - Needs: the `gui` task (all of it, especially gui-f's tab bars, gui-h's popups and overlays, gui-g's side panel), `gui_pointer_input` (pointer events without cell coordinates), `tab_bar.rs`, `layout.rs` `SplitTree`, `popup_place.rs`, `overlay_rows.rs`, `dialog_rows.rs`, `find_rows.rs`
   - Done when:
     - The GUI's tab bars, dividers, palette, cheat sheet, keys view, dialogs, find widget and popups are laid out by gpui in the UI font (tab height and padding independent of the editor font; hover docs wrap to a pixel width), and every one still works with the mouse.
+    - Split dividers in both the editor and the terminal area are 1 px lines that drag from a 4 px grab area. Tab bars have the VS Code sizes above, taken from the style table, and scroll sideways in pixels.
+    - Dragging a tab moves a copy of it under the pointer once it has moved 4 px. The insertion line and the content overlay show where it will land. Dropping reorders it, moves it to another group or splits a group at an edge, as the TUI's drag does. Esc and a release outside the window leave the tab where it was.
     - No `GroupFrame` / `WorkspaceFrame` field is written by the frontend; `jed::gui` exports no ratatui type.
     - The TUI's output is unchanged: its tests pass unchanged.
     - `#[gpui::test]` tests check the GUI's tab bar and overlays through their models (tab ids, rows, anchors), not cell positions.
-  - Deferred: theming the chrome beyond the TUI's theme keys; animations (tab open / close, popup fade); a native macOS title bar with tabs
+  - Deferred: theming the chrome beyond the TUI's theme keys; animations (tab open / close, popup fade, tabs sliding apart during a drag); a native macOS title bar with tabs; tearing a tab off into a new window (needs several windows over one `App`)
   - Subtasks (one agent and one commit each):
     - gui_native_chrome-a: no writeback and neutral types. `group_*` return a `GroupLayout` with its hit data; field offsets travel in targets; a neutral cell rect replaces ratatui's in `jed::gui`. No visible change.
-    - gui_native_chrome-b: groups and tab bars. The split tree and the tab bar model; the TUI lays them out in cells (output unchanged), the GUI with flex in the UI font; tab and divider hits by id and ratio.
-    - gui_native_chrome-c: overlays. Palette, cheat sheet, keys view, dialogs, the find widget and the editor popups as content models with model anchors, sized and placed by the GUI; `popup_place` and the dialog box become the TUI's.
-    - gui_native_chrome-d: side panel units (the GUI truncates, the panel width in pixels for the GUI), then the done-when tests, gaps and hand checks on Wayland, X11 and macOS. Marks the task ✅.
+    - gui_native_chrome-b: groups, dividers and tab bars. The split tree laid out in pixels by the GUI (editor and terminal areas), dividers by their place in the tree, and the tab bar model. The TUI lays them out in cells (output unchanged), the GUI in the VS Code look from `style.rs` with its pixel sideways scroll. Tab, divider and content hits by id, ratio and `group_content_target`, and the GUI's cell geometry removed.
+    - gui_native_chrome-c: native tab dragging. The 4 px threshold, the drag view, the insertion line, the animated content overlay and the terminal strip, resolved to `TabDrop`; Esc and a release outside the window cancel.
+    - gui_native_chrome-d: overlays. Palette, cheat sheet, keys view, dialogs, the find widget and the editor popups as content models with model anchors, sized and placed by the GUI; `popup_place` and the dialog box become the TUI's.
+    - gui_native_chrome-e: side panel units (the GUI truncates, the panel width in pixels for the GUI), then the done-when tests, gaps and hand checks on Wayland, X11 and macOS. Marks the task ✅.

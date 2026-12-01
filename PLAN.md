@@ -726,7 +726,7 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - **Language features** (`lang`): go to symbol, signature help and breadcrumbs / sticky scroll — [tasks/lang.md](tasks/lang.md)
 - **Language server setup docs** (`language_server_docs`): docs for installing and configuring language servers — [tasks/language_server_docs.md](tasks/language_server_docs.md)
 - **Minimap** (`minimap`): a syntax-coloured, git-aware overview of the file beside the editor, in the TUI and the GUI — [tasks/minimap.md](tasks/minimap.md)
-- **Native chrome in the GUI** (`gui_native_chrome`): jed-gui's tab bars, dividers, popups, palette, dialogs and find widget laid out by the GUI from content models, not terminal cell boxes — [tasks/gui_native_chrome.md](tasks/gui_native_chrome.md)
+- **Native chrome in the GUI** (`gui_native_chrome`): jed-gui's tab bars, dividers, popups, palette, dialogs and find widget laid out by the GUI from content models, not terminal cell boxes, in a VS Code look with native tab dragging — [tasks/gui_native_chrome.md](tasks/gui_native_chrome.md)
 - **Nested languages (injections)** (`injections`): a language's highlighter can run another language's over part of its text (cpp in Markdown fences), for built-in and plugin languages alike — [tasks/injections.md](tasks/injections.md)
 - **Neutral pointer input** (`gui_pointer_input`): the core takes pointer events in its own vocabulary (button, click count, fractional wheel deltas), not crossterm's mouse events in cells — [tasks/gui_pointer_input.md](tasks/gui_pointer_input.md)
 - **Open File by path** (`open_file_path`): open a file by typing a path with completion — [tasks/open_file_path.md](tasks/open_file_path.md)
