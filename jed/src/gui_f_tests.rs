@@ -22,7 +22,7 @@ async fn app_with_tabs(names: &[&str]) -> (tempfile::TempDir, App) {
         std::fs::write(&p, format!("text of {name}\n")).unwrap();
         paths.push(p);
     }
-    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app(false);
+    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
     app.begin();
     for p in paths {
         app.test_open_file(p);
@@ -268,7 +268,7 @@ async fn gui_f_a_press_on_a_splash_focuses_its_group() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_f_an_empty_group_shows_the_splash() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app(false);
+    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
     app.begin();
     let frame = app.workspace_frame(80, 24);
     let g = &frame.groups[0];

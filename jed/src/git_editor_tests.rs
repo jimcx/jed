@@ -304,7 +304,7 @@ mod editor_mode {
             TrustStore::load(state.join("trust.toml")),
             initial,
             identity,
-            true,
+            crate::app::KeySource::Kitty,
         );
         app.editor_hint = start.hint;
         app.state_dir = Some(state.to_path_buf());

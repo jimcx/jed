@@ -914,7 +914,7 @@ async fn term_area_startup_terminal() {
             goto: None,
         });
         let identity = App::start_identity(&ws, mode, initial.as_ref());
-        let mut app = App::new_in(mode, ws, trust, initial, identity, true);
+        let mut app = App::new_in(mode, ws, trust, initial, identity, crate::app::KeySource::Kitty);
         app.tasks.shell = jterm::testing::fake_shell();
         app.state_dir = Some(state.clone());
         app.startup_terminal = true;

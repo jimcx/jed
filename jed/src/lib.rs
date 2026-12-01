@@ -540,7 +540,8 @@ fn ipc_request(args: &Args, jed_ipc: Option<std::ffi::OsString>) -> Option<(Path
 
 /// Everything a frontend loads before it has a screen: the command line's mode, root and file, the
 /// settings, plugins, keymap and logging. Both frontends build it with `load` (the same arguments
-/// and files), then make the `App` with `into_app` inside the tokio runtime they enter.
+/// and files), then make the `App` with `into_app` (jed-gui: `into_app_gui`) inside the tokio
+/// runtime they enter.
 pub struct Loaded {
     mode: app::Mode,
     workspace: Workspace,
@@ -562,16 +563,26 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    /// The `App` for this start. Starts no background work (`App::start` does, from the frontend's
-    /// event loop); `kitty` says whether the terminal has the keyboard protocol (a GUI: false).
+    /// The `App` for a terminal start. Starts no background work (`App::start` does, from the
+    /// frontend's event loop); `kitty` says whether the terminal has the keyboard protocol.
     pub fn into_app(self, kitty: bool) -> app::App {
+        self.finish(app::KeySource::terminal(kitty))
+    }
+
+    /// The `App` for jed-gui: no terminal, so no start-up warning about the kitty keyboard
+    /// protocol (gpui reports every key itself).
+    pub fn into_app_gui(self) -> app::App {
+        self.finish(app::KeySource::Gui)
+    }
+
+    fn finish(self, keys: app::KeySource) -> app::App {
         let mut app = app::App::new_in(
             self.mode,
             self.workspace,
             self.trust_store,
             self.initial,
             self.identity,
-            kitty,
+            keys,
         );
         app.editor_hint = self.hint;
         app.touch_flag = self.touch;

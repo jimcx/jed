@@ -135,7 +135,7 @@ fn main() -> ExitCode {
     // Entered while gpui runs: the app's background work and timers need it.
     let _entered = runtime.enter();
     // No keyboard protocol to ask for: gpui reports every key.
-    let mut app = loaded.into_app(false);
+    let mut app = loaded.into_app_gui();
     app.begin();
     let events = app.detach_events();
     let system_mono = font::system_monospace();

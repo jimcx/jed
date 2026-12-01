@@ -8,7 +8,7 @@ The build (the gpui git pin, platform packages, the cold-build cost, `scripts/ch
 
 `jed::gui::load()` parses the command line and loads the workspace, `.workspace`, settings, tasks and keybindings exactly as the TUI's `run_tui` does (it returns the exit code to use on failure). A multi-thread tokio runtime with `enable_all` is built and **entered for the program's life**: background work and timers spawn on it. Then, inside `gpui_platform::application().run`:
 
-- `Loaded::into_app(false)` (no kitty keyboard protocol: gpui reports every key), `App::begin()` (which sets `App::gui` and runs `App::start`: watcher, first listing, servers), and `detach_events()` (the result receiver leaves the app for `Root`'s loop task).
+- `Loaded::into_app_gui()` (no terminal, so no kitty keyboard protocol warning: gpui reports every key), `App::begin()` (which sets `App::gui` and runs `App::start`: watcher, first listing, servers), and `detach_events()` (the result receiver leaves the app for `Root`'s loop task).
 - `font::system_monospace()` finds fontconfig's `monospace` match once (Linux), kept as the fallback family.
 - The window opens centred at 1000 × 700, titled `jed` (`window_options`, `TITLE` = `jed::APP`). Closing the last window quits the program.
 - One `Root` entity owns the `App`; `register_menu_actions` wires the menu actions to it and sets the menu bar (`app_menus`): the app menu (Services, Quit) and an Edit menu with Undo / Redo / Cut / Copy / Paste / Select All, each with its gpui `OsAction` so macOS's input-method menu items work. Linux ignores menus.

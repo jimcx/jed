@@ -521,7 +521,7 @@ async fn gui_k_marks_show_unstaged_and_staged_lines() {
     std::fs::write(root.join("a.txt"), "one\nTWO\nTHREE\n").unwrap();
     let mut app = crate::Loaded::scratch(&root, Some(&root.join("a.txt")))
         .unwrap()
-        .into_app(false);
+        .into_app_gui();
     app.begin();
     assert!(
         app.settle(|a| {
@@ -799,7 +799,7 @@ async fn gui_k_the_wheel_over_a_diff_bar_scrolls_the_diff() {
     .unwrap();
     let mut app = crate::Loaded::scratch(&root, Some(&root.join("a.txt")))
         .unwrap()
-        .into_app(false);
+        .into_app_gui();
     app.begin();
     assert!(
         app.settle(|a| !a.git.running() && a.git.status.is_some()).await,

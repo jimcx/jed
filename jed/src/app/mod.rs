@@ -135,6 +135,23 @@ pub enum Level {
     Error,
 }
 
+/// Where the frontend's keys come from: a terminal with the kitty keyboard protocol, one without
+/// it (the start-up warning: some keys won't work), or no terminal at all — jed-gui reports every
+/// key itself, so the warning would be wrong there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySource {
+    Kitty,
+    Legacy,
+    Gui,
+}
+
+impl KeySource {
+    /// A terminal's: `kitty` says whether it speaks the kitty keyboard protocol.
+    pub fn terminal(kitty: bool) -> Self {
+        if kitty { Self::Kitty } else { Self::Legacy }
+    }
+}
+
 pub struct Message {
     pub text: String,
     pub level: Level,
@@ -574,7 +591,14 @@ impl App {
     #[cfg(test)]
     pub fn new(workspace: Workspace, trust_store: TrustStore, initial: Option<InitialFile>, kitty: bool) -> Self {
         let identity = Self::start_identity(&workspace, Mode::Workspace, initial.as_ref());
-        Self::new_in(Mode::Workspace, workspace, trust_store, initial, identity, kitty)
+        Self::new_in(
+            Mode::Workspace,
+            workspace,
+            trust_store,
+            initial,
+            identity,
+            KeySource::terminal(kitty),
+        )
     }
 
     /// The start identity for `workspace` and its optional initial file (single file mode shows
@@ -598,7 +622,7 @@ impl App {
         trust_store: TrustStore,
         initial: Option<InitialFile>,
         identity: Identity,
-        kitty: bool,
+        keys: KeySource,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let root = workspace.root.clone();
@@ -778,7 +802,7 @@ impl App {
             None if !mode.is_single() => app.ui.focus = Focus::SidePanel,
             None => {}
         }
-        if !kitty {
+        if keys == KeySource::Legacy {
             app.notify(
                 Level::Warning,
                 "Terminal lacks the kitty keyboard protocol: some keys won't work. Quit with Ctrl+Q".into(),

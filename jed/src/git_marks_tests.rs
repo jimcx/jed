@@ -588,7 +588,7 @@ async fn git_marks_hex_shell_and_single_file_tabs_have_none() {
         TrustStore::load(state.join("trust.toml")),
         initial,
         identity,
-        true,
+        crate::app::KeySource::Kitty,
     );
     app.test_start();
     app.test_plain_whitespace();

@@ -153,6 +153,8 @@
 //!   `editor.selectionHighlight` (literal, case-sensitive, one line, not blank), `N occurrences`
 //!   in the status bar unless the find widget is open, re-searched after an edit, off with the
 //!   `selection_highlight` setting.
+//! - `keyboard_protocol`: the start-up kitty-protocol warning shows in a terminal without the
+//!   protocol and no terminal (jed-gui) shows none; typing reaches the buffer in both.
 
 mod render_whitespace {
     use std::fs;
@@ -6714,7 +6716,7 @@ mod single_file {
             TrustStore::load(state.join("trust.toml")),
             initial,
             identity,
-            true,
+            crate::app::KeySource::Kitty,
         );
         app.state_dir = Some(state.to_path_buf());
         let fake = FakeLauncher::new(FakeOptions::default());
@@ -8181,7 +8183,14 @@ mod live_reload {
             goto: None,
         };
         let identity = App::start_identity(&ws, Mode::SingleFile, Some(&initial));
-        let mut app = App::new_in(Mode::SingleFile, ws, trust, Some(initial), identity, true);
+        let mut app = App::new_in(
+            Mode::SingleFile,
+            ws,
+            trust,
+            Some(initial),
+            identity,
+            crate::app::KeySource::Kitty,
+        );
         app.config_dir = config_dir.clone();
         let (km, keymap_errors) = Keymap::load(&config_dir.join(keymap::FILE_NAME), Platform::current());
         let mut errors = loaded.errors;
@@ -15299,5 +15308,69 @@ mod terminal_focus_reports {
             "{:?} != {want:?}",
             echoed(&app)
         );
+    }
+}
+
+mod keyboard_protocol {
+    //! The start-up warning about the kitty keyboard protocol: a terminal without it says so,
+    //! while jed-gui has no terminal and must not say it (or anything else that implies a broken
+    //! keyboard) — and keys type in both.
+
+    use std::path::Path;
+
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    use crate::Loaded;
+    use crate::app::{App, Level};
+    use crate::buffer::Buffer;
+    use crate::workspace::trust::TrustStore;
+    use crate::workspace::{self, Workspace};
+
+    const WARNING: &str = "Terminal lacks the kitty keyboard protocol: some keys won't work. Quit with Ctrl+Q";
+
+    /// A workspace app over `dir` with one untitled tab, built as a terminal without the protocol.
+    fn legacy_app(dir: &Path) -> App {
+        let root = workspace::normalize(dir);
+        let ws = Workspace::load(root.clone());
+        let trust = TrustStore::load(root.join("trust.toml"));
+        let initial = Some(crate::app::InitialFile {
+            buffer: Buffer::from_str("one\n"),
+            goto: None,
+        });
+        App::new(ws, trust, initial, false)
+    }
+
+    #[test]
+    fn keyboard_protocol_legacy_terminal_warns_and_still_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = legacy_app(dir.path());
+        let message = app.message.as_ref().expect("the warning is shown at start-up");
+        assert_eq!(
+            (message.level, message.text.as_str()),
+            (Level::Warning, WARNING),
+            "the terminal warning is shown in the status bar"
+        );
+        // The warning is for the user, not the keys: typing still goes through.
+        app.press(KeyCode::Char('x'), KeyModifiers::NONE);
+        app.press(KeyCode::Char('y'), KeyModifiers::NONE);
+        let text = app.active_buffer().expect("a text tab").rope.to_string();
+        assert!(text.contains("xy"), "typed keys reach the buffer: {text:?}");
+    }
+
+    #[test]
+    fn keyboard_protocol_gui_has_no_warning_and_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        let mut app = Loaded::scratch(dir.path(), Some(&file)).unwrap().into_app_gui();
+        assert!(
+            app.message.is_none(),
+            "no terminal, no terminal warning: {:?}",
+            app.message.as_ref().map(|m| &m.text)
+        );
+        app.press(KeyCode::Char('x'), KeyModifiers::NONE);
+        app.press(KeyCode::Char('y'), KeyModifiers::NONE);
+        let text = app.active_buffer().expect("a text tab").rope.to_string();
+        assert!(text.contains("xy"), "typed keys reach the buffer: {text:?}");
     }
 }

@@ -35,7 +35,7 @@ async fn explorer_app() -> (tempfile::TempDir, App) {
     std::fs::write(dir.path().join("sub/inner.txt"), "inner\n").unwrap();
     std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
     std::fs::write(dir.path().join("b.txt"), "b\n").unwrap();
-    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app(false);
+    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
     app.begin();
     assert!(app.settle(|a| a.explorer.row_count() == 3).await);
     (dir, app)
@@ -299,7 +299,7 @@ async fn repo_app() -> (tempfile::TempDir, App) {
     std::fs::write(root.join("new.txt"), "n\n").unwrap();
     let mut app = Loaded::scratch(&root, Some(&root.join("a.txt")))
         .unwrap()
-        .into_app(false);
+        .into_app_gui();
     app.begin();
     assert!(
         app.settle(|a| {
@@ -556,7 +556,7 @@ async fn gui_g_scm_notes_replace_the_list() {
     init(&root);
     std::fs::write(root.join("a.txt"), "x\n").unwrap();
     commit_all(&root, "first");
-    let mut app = Loaded::scratch(&root, None).unwrap().into_app(false);
+    let mut app = Loaded::scratch(&root, None).unwrap().into_app_gui();
     app.begin();
     app.test_execute(Command::FocusScm);
     assert!(app.settle(|a| !a.git.running() && a.git.status.is_some()).await);
@@ -580,7 +580,7 @@ mod search_and_tools {
         std::fs::create_dir(root.join("src")).unwrap();
         std::fs::write(root.join("a.txt"), "foo one\nthe foo\n").unwrap();
         std::fs::write(root.join("src/b.rs"), "let x = foo;\n").unwrap();
-        let mut app = Loaded::scratch(&root, None).unwrap().into_app(false);
+        let mut app = Loaded::scratch(&root, None).unwrap().into_app_gui();
         app.begin();
         app.test_execute(Command::FindInFiles);
         app.type_text("foo");
@@ -972,7 +972,7 @@ mod review_menus_and_bars {
         for i in 0..60 {
             std::fs::write(dir.path().join(format!("f{i:02}.txt")), "x").unwrap();
         }
-        let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app(false);
+        let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
         app.begin();
         assert!(app.settle(|a| a.explorer.row_count() == 60).await);
         app.side_explorer(10);

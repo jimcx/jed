@@ -19,7 +19,7 @@ fn scratch_app(text: &str) -> (tempfile::TempDir, App) {
     let file = dir.path().join("a.txt");
     std::fs::write(&file, text).unwrap();
     let loaded = Loaded::scratch(dir.path(), Some(&file)).expect("the scratch start loads");
-    (dir, loaded.into_app(false))
+    (dir, loaded.into_app_gui())
 }
 
 /// The scratch start has the file open and lays it out: numbered rows of runs, the cursor cell,
@@ -54,7 +54,7 @@ async fn gui_e_scratch_app_lays_out_the_editor() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_e_no_layout_without_a_text_tab() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app(false);
+    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
     assert!(
         app.group_layout(app.groups.active, 40, 8).is_none(),
         "an empty workspace has no editor"

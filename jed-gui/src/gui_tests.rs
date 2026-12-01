@@ -45,7 +45,7 @@ fn open_dir_with(
     file: &std::path::Path,
     watch: bool,
 ) -> (Entity<Root>, VisualTestContext) {
-    let mut app = Loaded::scratch(dir, Some(file)).unwrap().into_app(false);
+    let mut app = Loaded::scratch(dir, Some(file)).unwrap().into_app_gui();
     if watch {
         app.enable_file_watching();
     }
@@ -295,7 +295,7 @@ fn gui_e_no_text_tab_takes_no_input_method_text(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let dir = tempfile::tempdir().unwrap();
-    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app(false);
+    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
     app.begin();
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| cx.new(|cx| Root::new(app, None, cx)))
