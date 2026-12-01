@@ -224,6 +224,11 @@ pub struct Laid {
     /// The theme's `editor` style: the background of a view that isn't text.
     editor: Style,
     cursor_style: CursorStyle,
+    /// The caret is in the visible half of its blink (`cursor_blinking` off: always).
+    show_cursor: bool,
+    /// The window's cursor shape over the pointer's last surface (gui-k3); `None` while a prompt
+    /// or overlay is up, whose native elements set their own cursors.
+    cursor: Option<gpui::CursorStyle>,
     /// The editor popups, resolved to paint operations.
     popups: Vec<crate::popups::Op>,
     /// The find widget, built and laid out over the workspace.
@@ -292,6 +297,8 @@ impl Element for EditorElement {
                 .or(shade.fg)
                 .map_or_else(Hsla::default, |c| hsla(c).opacity(0.4));
             let cursor_style = root.app.settings.cursor_style;
+            let show_cursor = root.cursor_visible();
+            let window_cursor = (!root.app.mouse_taken()).then(|| cursor_style_for(root.pointer));
             let shown: Vec<_> = layout
                 .groups
                 .iter()
@@ -468,6 +475,8 @@ impl Element for EditorElement {
                 cursor_color,
                 editor,
                 cursor_style,
+                show_cursor,
+                cursor: window_cursor,
                 popups,
             }
         })
@@ -483,6 +492,11 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // The pointer's shape over the whole window (the side, panel, status and terminal
+        // elements only report where the pointer is; this element paints every frame).
+        if let Some(cursor) = laid.cursor {
+            window.set_window_cursor_style(cursor);
+        }
         let focus = self.root.read(cx).focus.clone();
         window.handle_input(
             &focus,
@@ -598,6 +612,27 @@ fn clip_cells(text: &str, max: usize) -> String {
         out.push_str(g);
     }
     out
+}
+
+/// The neutral pointer shape (OSC 22's vocabulary, `App::pointer_for`) as gpui's cursor.
+pub(crate) fn cursor_style_for(pointer: jed::gui::Pointer) -> gpui::CursorStyle {
+    use gpui::CursorStyle;
+    use jed::gui::Pointer;
+    match pointer {
+        Pointer::Default => CursorStyle::Arrow,
+        Pointer::Text => CursorStyle::IBeam,
+        Pointer::ColResize => CursorStyle::ResizeLeftRight,
+        Pointer::RowResize => CursorStyle::ResizeUpDown,
+        Pointer::Named("pointer") => CursorStyle::PointingHand,
+        Pointer::Named("grab") => CursorStyle::OpenHand,
+        Pointer::Named("grabbing") => CursorStyle::ClosedHand,
+        Pointer::Named("crosshair") => CursorStyle::Crosshair,
+        Pointer::Named("text") => CursorStyle::IBeam,
+        Pointer::Named("vertical-text") => CursorStyle::IBeamCursorForVerticalLayout,
+        Pointer::Named("ew-resize") => CursorStyle::ResizeLeftRight,
+        Pointer::Named("ns-resize") => CursorStyle::ResizeUpDown,
+        Pointer::Named(_) => CursorStyle::Arrow,
+    }
 }
 
 /// A theme colour as gpui's.
@@ -773,7 +808,9 @@ fn paint_rows(rows: &EditorRows, area: Bounds<Pixels>, m: &Metrics, laid: &Laid,
             paint_text(&run.text, run.col, &run.style, &rows.base, (text_x, y), m, window, cx);
         }
     }
-    if let Some((col, row)) = rows.cursor {
+    if laid.show_cursor
+        && let Some((col, row)) = rows.cursor
+    {
         let at = point(text_x + m.advance * col as f32, origin.y + m.line_height * row as f32);
         match laid.cursor_style {
             CursorStyle::Line => {
@@ -836,7 +873,7 @@ fn paint_cells(
     paint_cells_with(
         base,
         rows,
-        cursor,
+        cursor.filter(|_| laid.show_cursor),
         area,
         m,
         laid.cursor_style,
@@ -931,6 +968,29 @@ mod tests {
         assert_eq!(pieces(""), vec![]);
         // A combining mark makes a cluster of its own, one cell wide.
         assert_eq!(pieces("e\u{301}x"), vec![(0, "e\u{301}", 1, false), (1, "x", 1, true)]);
+    }
+
+    #[test]
+    fn cursor_shapes_map_the_neutral_vocabulary() {
+        use gpui::CursorStyle;
+        use jed::gui::Pointer;
+        for (pointer, want) in [
+            (Pointer::Default, CursorStyle::Arrow),
+            (Pointer::Text, CursorStyle::IBeam),
+            (Pointer::ColResize, CursorStyle::ResizeLeftRight),
+            (Pointer::RowResize, CursorStyle::ResizeUpDown),
+            (Pointer::Named("pointer"), CursorStyle::PointingHand),
+            (Pointer::Named("grab"), CursorStyle::OpenHand),
+            (Pointer::Named("grabbing"), CursorStyle::ClosedHand),
+            (Pointer::Named("crosshair"), CursorStyle::Crosshair),
+            (
+                Pointer::Named("vertical-text"),
+                CursorStyle::IBeamCursorForVerticalLayout,
+            ),
+            (Pointer::Named("wait"), CursorStyle::Arrow),
+        ] {
+            assert_eq!(cursor_style_for(pointer), want, "{pointer:?}");
+        }
     }
 
     #[test]

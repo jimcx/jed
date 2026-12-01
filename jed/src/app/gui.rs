@@ -30,7 +30,8 @@ use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
 use crate::layout::{DiffHit, GroupId, HexHit, PanelTab, ScrollTarget, SidePanel, bar_and_rest, task_area};
 use crate::mouse_target::{
-    BarPoint, DragPoint, EditorHit, FindPart, MouseAction, MouseTarget, PanelHit, Special, TextPoint, ViewPoint,
+    BarPoint, DragPoint, EditorHit, FindPart, HexPart, MouseAction, MouseTarget, OverlayPart, PalettePart, PanelHit,
+    PeekPart, ReviewPart, ScmPart, SearchPart, SideHit, Special, TextPoint, ViewPoint,
 };
 use crate::panel_rows::{PanelInput, PanelView, panel_view};
 use crate::problems;
@@ -105,6 +106,14 @@ impl App {
     /// Turns off the watchers (the files, the config): for a scratch app in a test.
     pub fn disable_file_watching(&mut self) {
         self.watch_files = false;
+    }
+
+    /// Turns the files' watcher on before `begin`, as a non-test start does: for a test (a
+    /// scratch app has it off) that exercises file-change detection.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn enable_file_watching(&mut self) {
+        self.watch_files = true;
     }
 
     /// Takes the background results' receiver out of the app: after this `pump_app_events` finds
@@ -589,6 +598,129 @@ impl App {
             return MouseTarget::StatusEnvironment;
         }
         MouseTarget::Status
+    }
+
+    /// The mouse pointer's shape over `target`, the frontend-neutral form a GUI maps to its own
+    /// cursor. A drag in progress keeps its shape wherever the pointer goes (as the TUI's
+    /// `pointer_at` does); otherwise text is the I-beam, a border its resize arrow, anything
+    /// clickable a hand and a terminal screen its program's own shape (OSC 22). The TUI resolves
+    /// the same shapes from its `HitMap`, but has no hand over clickable items.
+    pub fn pointer_for(&self, target: &MouseTarget) -> crate::terminal::Pointer {
+        use crate::terminal::Pointer;
+        let divider = |d: &Divider| match d.dir {
+            crate::layout::SplitDir::Right => Pointer::ColResize,
+            crate::layout::SplitDir::Down => Pointer::RowResize,
+        };
+        match &self.drag {
+            Some(Drag::SideBorder) => return Pointer::ColResize,
+            Some(
+                Drag::PanelBorder
+                | Drag::TerminalBorder
+                | Drag::HistoryDivider
+                | Drag::FileHistoryDivider
+                | Drag::ReviewDivider(_),
+            ) => return Pointer::RowResize,
+            Some(Drag::Divider(d)) => return divider(d),
+            Some(
+                Drag::Text { .. }
+                | Drag::AddedText { .. }
+                | Drag::Column
+                | Drag::Diff(_)
+                | Drag::Markdown(_)
+                | Drag::Hex(_)
+                | Drag::Field(_),
+            ) => return Pointer::Text,
+            // A press reported to a terminal's program keeps the shape the program asked for,
+            // wherever the pointer goes (the TUI's `Drag::Report` arm).
+            Some(Drag::Report { run, .. }) => {
+                return self
+                    .terminal_run_by_id(*run)
+                    .and_then(|r| r.pointer())
+                    .map_or(Pointer::Default, Pointer::Named);
+            }
+            _ => {}
+        }
+        match target {
+            MouseTarget::SideBorder => Pointer::ColResize,
+            MouseTarget::PanelBorder
+            | MouseTarget::TerminalBorder
+            | MouseTarget::HistoryDivider
+            | MouseTarget::FileHistoryDivider => Pointer::RowResize,
+            MouseTarget::Divider(d) => divider(d),
+            MouseTarget::Editor(hit) => match &hit.view {
+                ViewPoint::Text(Some(p)) if p.in_text => Pointer::Text,
+                ViewPoint::Diff(p) => {
+                    if p.button.is_some() || p.revert.is_some() || p.apply.is_some() {
+                        Pointer::Named("pointer")
+                    } else if p.cell.is_some() {
+                        Pointer::Text
+                    } else {
+                        Pointer::Default
+                    }
+                }
+                ViewPoint::Hex(p) => match p.part {
+                    HexPart::Follow(_) | HexPart::Toggle => Pointer::Named("pointer"),
+                    _ if p.cell.is_some() => Pointer::Text,
+                    _ => Pointer::Default,
+                },
+                ViewPoint::Markdown(Some(_)) => Pointer::Text,
+                // A shell screen is its program's: the shape it asked for (OSC 22) while it runs
+                // on the live screen, else the terminal's own.
+                ViewPoint::Terminal(_) => self
+                    .any_group(hit.group)
+                    .and_then(|g| g.active_shell())
+                    .map_or(Pointer::Default, |s| Self::terminal_pointer(&s.run)),
+                _ => Pointer::Default,
+            },
+            MouseTarget::SidePanel(hit) => pointer_side(hit),
+            MouseTarget::Banner(_, Some(_))
+            | MouseTarget::Icon(_)
+            | MouseTarget::ExplorerRow(_)
+            | MouseTarget::FileHistoryHeader
+            | MouseTarget::FileHistoryRow(_)
+            | MouseTarget::HistoryHeader
+            | MouseTarget::HistoryRow(_)
+            | MouseTarget::Tab(..)
+            | MouseTarget::TabClose(..)
+            | MouseTarget::TabArrow(..)
+            | MouseTarget::NewTab(_)
+            | MouseTarget::ScrollBar(_)
+            | MouseTarget::PanelTab(_)
+            | MouseTarget::PanelTabClose(_)
+            | MouseTarget::StatusProblems
+            | MouseTarget::StatusIndentation
+            | MouseTarget::StatusLanguage
+            | MouseTarget::StatusEnvironment
+            | MouseTarget::TitleButton(_) => Pointer::Named("pointer"),
+            MouseTarget::Panel(hit) => {
+                if hit.row.is_some() {
+                    Pointer::Named("pointer")
+                } else if hit.term.is_some() {
+                    // The panel's task screen, as a shell tab's: its program's shape.
+                    match self.ui.panel_tab {
+                        PanelTab::Task(id) => self.tasks.get(id).map_or(Pointer::Default, Self::terminal_pointer),
+                        _ => Pointer::Default,
+                    }
+                } else {
+                    Pointer::Default
+                }
+            }
+            MouseTarget::Find { part, .. } => match part {
+                FindPart::Input(..) => Pointer::Text,
+                _ => Pointer::Named("pointer"),
+            },
+            MouseTarget::Palette(PalettePart::Input(_)) => Pointer::Text,
+            MouseTarget::Palette(PalettePart::Row(_)) => Pointer::Named("pointer"),
+            MouseTarget::Hover { link: true }
+            | MouseTarget::Completion { row: Some(_) }
+            | MouseTarget::CodeActions { row: Some(_) }
+            | MouseTarget::ContextMenu { item: Some(_) }
+            | MouseTarget::QuickDiff(PeekPart::Stage | PeekPart::Close)
+            | MouseTarget::CheatSheet(OverlayPart::Bar(_) | OverlayPart::Row(_))
+            | MouseTarget::Keys(OverlayPart::Bar(_) | OverlayPart::Row(_)) => Pointer::Named("pointer"),
+            MouseTarget::QuickDiff(PeekPart::Body) => Pointer::Text,
+            _ => Pointer::Default,
+        }
     }
 
     /// A pointer event over the status bar: a prompt or an overlay takes it (as over every other
@@ -2385,6 +2517,32 @@ impl App {
                 _ => app.mouse_on(target, action),
             }
         });
+    }
+}
+
+/// The pointer over a side panel view's part: text inputs are the I-beam, rows and buttons a
+/// hand, dividers their resize arrow, blank space the default.
+fn pointer_side(hit: &SideHit) -> crate::terminal::Pointer {
+    use crate::terminal::Pointer;
+    match hit {
+        SideHit::Search(Some(p)) => match &p.part {
+            SearchPart::Input(..) => Pointer::Text,
+            SearchPart::Elsewhere if p.list_row.is_some() => Pointer::Named("pointer"),
+            SearchPart::Elsewhere => Pointer::Default,
+            _ => Pointer::Named("pointer"),
+        },
+        SideHit::Scm(Some(p)) => match p.part {
+            ScmPart::Elsewhere if p.row.is_some() => Pointer::Named("pointer"),
+            ScmPart::Elsewhere => Pointer::Default,
+            _ => Pointer::Named("pointer"),
+        },
+        SideHit::Review(Some(part)) => match part {
+            ReviewPart::Divider(_) => Pointer::RowResize,
+            ReviewPart::ConvList(None) | ReviewPart::PendingList(None) | ReviewPart::Elsewhere => Pointer::Default,
+            _ => Pointer::Named("pointer"),
+        },
+        SideHit::Tools(Some(Some(_))) => Pointer::Named("pointer"),
+        _ => Pointer::Default,
     }
 }
 

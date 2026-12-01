@@ -13,3 +13,9 @@ jed shows this page under "Help: About" and writes it, with the dictionary, to `
 
 Other dictionaries a user installs with `scripts/fetch-dictionary` keep their own licences and are
 not distributed with jed.
+
+## gpui
+
+`jed-gui` draws its window with gpui and `gpui_platform`, Zed's GPU UI framework from the
+[zed-industries/zed](https://github.com/zed-industries/zed) repository (Apache License 2.0), pinned
+to one commit (see `jed-gui/Cargo.toml`). Nothing is taken from Zed's GPL crates.

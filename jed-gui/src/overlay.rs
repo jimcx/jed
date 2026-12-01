@@ -215,7 +215,8 @@ pub fn palette(
     )
     .id("palette-input")
     .flex()
-    .items_center();
+    .items_center()
+    .cursor_text();
     input = input.child(
         div().flex_1().child(
             FieldElement::new(v.field.clone(), v.placeholder, field_colors, true)
@@ -284,7 +285,7 @@ pub fn palette(
         }
         if live {
             let index = row.index;
-            line = line.on_mouse_down(
+            line = line.cursor_pointer().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
                     root.overlay_press(Kind::Palette, Part::Row(index), ev.position, ev.modifiers.shift, cx);
@@ -324,6 +325,7 @@ fn bar(
     }
     if live {
         el = el
+            .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
@@ -460,7 +462,7 @@ pub fn keys_view(
         }
         if live {
             let index = row.index;
-            line = line.on_mouse_down(
+            line = line.cursor_pointer().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
                     root.overlay_press(Kind::Keys, Part::Row(index), ev.position, ev.modifiers.shift, cx);
@@ -492,6 +494,7 @@ pub fn keys_view(
 impl Root {
     /// The wheel over an overlay: `notches` as for the editor's (positive scrolls up).
     pub fn overlay_wheel(&mut self, kind: Kind, notches: f32, cx: &mut Context<Self>) {
+        self.note_input();
         self.wheel_residue += notches;
         let whole = self.wheel_residue.trunc();
         self.wheel_residue -= whole;
@@ -533,6 +536,12 @@ impl Root {
         }
         self.app
             .overlay_pointer(part.target(kind, offset), jed::gui::SidePoint::default(), action);
+        let pointer = if part == Part::Input {
+            jed::gui::Pointer::Text
+        } else {
+            jed::gui::Pointer::Named("pointer")
+        };
+        self.set_pointer_shape(pointer, cx);
         self.turn(cx);
     }
 
@@ -550,6 +559,7 @@ impl Root {
                 jed::gui::SidePoint::default(),
                 action,
             );
+            self.set_pointer_shape(jed::gui::Pointer::Named("pointer"), cx);
             self.turn(cx);
         }
     }
@@ -564,6 +574,7 @@ impl Root {
                 jed::gui::SidePoint::default(),
                 action,
             );
+            self.set_pointer_shape(jed::gui::Pointer::Named("pointer"), cx);
             if self.app.redraw_pending() {
                 self.turn(cx);
             }
@@ -573,6 +584,7 @@ impl Root {
     /// The pointer while a drag that began on an overlay is held (an input's selection, a
     /// bar's thumb): its moves and the release go to the app wherever they are.
     pub fn overlay_drag(&mut self, what: crate::root::Pointer, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.note_input();
         use crate::root::Pointer;
         let kind = match what {
             Pointer::Drag => MouseEventKind::Drag(jed::gui::crossterm::event::MouseButton::Left),

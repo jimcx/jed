@@ -111,6 +111,8 @@ pub struct LaidTerminal {
     shade_color: Hsla,
     cursor_color: Hsla,
     cursor_style: CursorStyle,
+    /// The caret's blink's visible half (`cursor_blinking` off: always).
+    show_cursor: bool,
     /// The theme's `editor` style: the background of a splash.
     editor: Style,
 }
@@ -156,7 +158,7 @@ impl Element for TerminalElement {
         let metrics = Metrics::measure(window, font, font_size);
         let (cols, rows) = metrics.cells(bounds);
         let origin = bounds.origin;
-        let (view, cursor_color, cursor_style, groups, dividers, divider_color, shade_color, editor) =
+        let (view, cursor_color, cursor_style, show_cursor, groups, dividers, divider_color, shade_color, editor) =
             self.root.update(cx, |root, _| {
                 let mut layout = root.app.terminal_frame(
                     cols.min(usize::from(u16::MAX)) as u16,
@@ -206,6 +208,7 @@ impl Element for TerminalElement {
                     layout,
                     cursor_color,
                     cursor_style,
+                    root.cursor_visible(),
                     groups,
                     dividers,
                     divider_color,
@@ -230,6 +233,7 @@ impl Element for TerminalElement {
             shade_color,
             cursor_color,
             cursor_style,
+            show_cursor,
             editor,
         }
     }
@@ -255,7 +259,7 @@ impl Element for TerminalElement {
                 Some(term) => paint_cells_with(
                     &term.base,
                     &term.rows,
-                    term.cursor,
+                    term.cursor.filter(|_| laid.show_cursor),
                     g.editor,
                     &m,
                     laid.cursor_style,

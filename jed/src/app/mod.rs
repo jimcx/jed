@@ -1996,13 +1996,6 @@ impl App {
         self.refresh_git(None);
     }
 
-    /// Turn file watching back on for a test that exercises file-change detection (off by default
-    /// in test builds: the FSEvents watcher is pathologically expensive on macOS). Call before
-    /// `test_start`.
-    pub fn enable_file_watching(&mut self) {
-        self.watch_files = true;
-    }
-
     /// Whitespace drawn as plain blanks, as before `render_whitespace` (default `all`): for tests
     /// that read drawn text with spaces in it. Uses the session toggle, so it lasts through
     /// `.workspace` reloads (while the setting isn't changed to `none`).

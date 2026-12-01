@@ -83,6 +83,7 @@ pub fn dialog(theme: &Theme, v: &DialogView, m: &Metrics, fields: &Fields, cx: &
             // A press in the field places the caret (its offset from the registered text).
             boxed = boxed.child(
                 row.id("dialog-field")
+                    .cursor_text()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|root, ev: &gpui::MouseDownEvent, _w, cx| {

@@ -30,11 +30,82 @@ mod terminal;
 
 use std::process::ExitCode;
 
-use gpui::{App, AppContext, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    App, AppContext, Bounds, Menu, MenuItem, OsAction, SharedString, SystemMenuType, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, px, size,
+};
+use jed::gui::Command;
 use root::Root;
 
 /// The window's title: the application name `jed` shares with the terminal UI.
 const TITLE: &str = jed::APP;
+
+// The menu's actions, wired to jed's commands (the Edit menu's undo / redo / clipboard reach the
+// app even when gpui's dispatch, not jed's keymap, receives them: the input method's menu).
+actions!(jed_gui, [Quit, Undo, Redo, Cut, Copy, Paste, SelectAll]);
+
+/// The macOS menu bar: the app menu (Services, Quit) and an Edit menu for undo / redo and the
+/// clipboard, each with its `OsAction` so the input method's menu items work too. Linux ignores
+/// the menus.
+fn app_menus() -> [Menu; 2] {
+    [
+        Menu::new(TITLE).items([
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Quit", Quit),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        ]),
+    ]
+}
+
+/// Runs `cmd` on the root's app as jed's keymap would.
+fn run_command(root: &gpui::Entity<Root>, cmd: Command, cx: &mut App) {
+    root.update(cx, |root, cx| {
+        root.app.run_command(cmd);
+        root.turn(cx);
+    });
+}
+
+/// Registers the menu bar's actions: each runs its `Command` through the root.
+fn register_menu_actions(root: gpui::Entity<Root>, cx: &mut App) {
+    cx.on_action({
+        let root = root.clone();
+        move |_: &Quit, cx| run_command(&root, Command::Quit, cx)
+    });
+    cx.on_action({
+        let root = root.clone();
+        move |_: &Undo, cx| run_command(&root, Command::Undo, cx)
+    });
+    cx.on_action({
+        let root = root.clone();
+        move |_: &Redo, cx| run_command(&root, Command::Redo, cx)
+    });
+    cx.on_action({
+        let root = root.clone();
+        move |_: &Cut, cx| run_command(&root, Command::Cut, cx)
+    });
+    cx.on_action({
+        let root = root.clone();
+        move |_: &Copy, cx| run_command(&root, Command::Copy, cx)
+    });
+    cx.on_action({
+        let root = root.clone();
+        move |_: &Paste, cx| run_command(&root, Command::Paste, cx)
+    });
+    cx.on_action({
+        let root = root.clone();
+        move |_: &SelectAll, cx| run_command(&root, Command::SelectAll, cx)
+    });
+    cx.set_menus(app_menus());
+}
 
 /// How the one window opens: `bounds`, titled [`TITLE`].
 fn window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
@@ -82,6 +153,7 @@ fn main() -> ExitCode {
                 root.system_mono = system_mono;
                 root
             });
+            register_menu_actions(root.clone(), cx);
             let focus = root.read(cx).focus.clone();
             window.focus(&focus, cx);
             // The language servers and terminals end with the program.
@@ -112,5 +184,41 @@ mod tests {
     fn the_window_is_titled_jed() {
         let options = window_options(Bounds::new(point(px(0.), px(0.)), size(px(10.), px(10.))));
         assert_eq!(options.titlebar.and_then(|t| t.title).as_deref(), Some("jed"));
+    }
+
+    /// The app menu has Quit; the Edit menu has Undo / Redo, a separator and the clipboard items,
+    /// each with its `OsAction` where macOS knows one.
+    #[test]
+    fn the_menus_hold_quit_and_the_edit_actions() {
+        fn item<'a>(menu: &'a Menu, name: &str) -> &'a MenuItem {
+            menu.items
+                .iter()
+                .find(|i| matches!(i, MenuItem::Action { name: n, .. } if n == name))
+                .unwrap_or_else(|| panic!("{name} in {}", menu.name))
+        }
+        fn os(item: &MenuItem) -> Option<OsAction> {
+            match item {
+                MenuItem::Action { os_action, .. } => *os_action,
+                _ => None,
+            }
+        }
+        let [app, edit] = app_menus();
+        assert_eq!(app.name, "jed");
+        assert!(matches!(item(&app, "Quit"), MenuItem::Action { .. }));
+        assert_eq!(edit.name, "Edit");
+        for (name, action) in [
+            ("Undo", Some(OsAction::Undo)),
+            ("Redo", Some(OsAction::Redo)),
+            ("Cut", Some(OsAction::Cut)),
+            ("Copy", Some(OsAction::Copy)),
+            ("Paste", Some(OsAction::Paste)),
+            ("Select All", Some(OsAction::SelectAll)),
+        ] {
+            assert!(os(item(&edit, name)) == action, "{name}");
+        }
+        assert!(
+            edit.items.iter().any(|i| matches!(i, MenuItem::Separator)),
+            "Undo / Redo apart from the clipboard"
+        );
     }
 }

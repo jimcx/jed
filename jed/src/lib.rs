@@ -826,6 +826,8 @@ pub mod gui {
     pub use crate::status_rows::StatusView;
     pub use crate::tab_bar::{Keys, Op as TabOp, TERMINAL_KEYS, TabBar};
     pub use crate::term_rows::TermRows;
+    /// The neutral mouse pointer shape (`OSC 22`'s vocabulary): a GUI maps it to its own cursor.
+    pub use crate::terminal::Pointer;
     pub use crate::theme::Theme;
     pub use crate::tools_rows::ToolRow;
     pub use crate::tools_view::RowKey as ToolsRowKey;

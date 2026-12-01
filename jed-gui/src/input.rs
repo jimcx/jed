@@ -40,6 +40,7 @@ impl Root {
     }
 
     fn text_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_input();
         window.notify_text_input_changed(&self.focus);
         self.turn(cx);
     }

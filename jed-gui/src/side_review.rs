@@ -49,6 +49,7 @@ fn row(theme: &Theme, keys: &[&str], h: usize) -> Div {
 /// Presses on `el` go to the side panel as `target`.
 fn pressable<E: InteractiveElement + 'static>(el: E, target: MouseTarget, cx: &mut Context<Root>) -> E {
     let right = target.clone();
+    let over = target.clone();
     el.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window: &mut Window, cx| {
@@ -63,6 +64,10 @@ fn pressable<E: InteractiveElement + 'static>(el: E, target: MouseTarget, cx: &m
             cx.stop_propagation();
         }),
     )
+    .on_mouse_move(cx.listener(move |root, _ev: &gpui::MouseMoveEvent, _window, cx| {
+        // No `stop_propagation`: a divider drag's moves still reach `Root::pointer`.
+        root.side_move(over.clone(), cx);
+    }))
 }
 
 /// The Code Review body.

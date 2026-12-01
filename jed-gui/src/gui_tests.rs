@@ -33,7 +33,21 @@ fn open_dir(
     dir: &std::path::Path,
     file: &std::path::Path,
 ) -> (Entity<Root>, VisualTestContext) {
+    open_dir_with(cx, dir, file, false)
+}
+
+/// `open_dir`, with the file watcher on before `App::begin` (`watch`) when the test writes files
+/// after the start.
+fn open_dir_with(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+    file: &std::path::Path,
+    watch: bool,
+) -> (Entity<Root>, VisualTestContext) {
     let mut app = Loaded::scratch(dir, Some(file)).unwrap().into_app(false);
+    if watch {
+        app.enable_file_watching();
+    }
     app.begin();
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |window, cx| {
@@ -3437,6 +3451,29 @@ fn group_bars(root: &Entity<Root>, cx: &VisualTestContext) -> jed::gui::GroupBar
         .expect("the group's bars were laid out")
 }
 
+/// Drives turns until the active group's *drawn* bars satisfy `done`: a press resolves against the
+/// last frame, so a bar test settles on what was painted, not only on the app's state.
+fn until_bars(root: &Entity<Root>, cx: &mut VisualTestContext, done: impl Fn(&jed::gui::GroupBarViews) -> bool) {
+    for _ in 0..30_000 {
+        if root.read_with(cx, |r, _| {
+            r.frame
+                .as_ref()
+                .and_then(|f| f.layout.groups[0].bars.as_ref())
+                .is_some_and(&done)
+        }) {
+            return;
+        }
+        root.update(cx, |r, cx| {
+            r.app.pump_app_events();
+            r.app.fire_due_timers();
+            r.turn(cx);
+        });
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the drawn bars never reached the state waited for");
+}
+
 fn top_line(root: &Entity<Root>, cx: &VisualTestContext) -> usize {
     root.read_with(cx, |r, _| r.app.group().active_tab().map_or(0, |t| t.view.top_line()))
 }
@@ -3634,8 +3671,14 @@ fn gui_k2_an_editor_shell_scrolls_by_its_bar(cx: &mut TestAppContext) {
             shell.run.write(b"seq 300\n");
         }
     });
-    until(&root, &mut cx, |a| {
-        a.group().active_shell().is_some_and(|s| s.run.scrollbar_extent().1 > 0)
+    // The press resolves against the last frame, and the thumb starts on the first track cell
+    // while the shell has a single row of scrollback (the press would grab the thumb there): settle
+    // on the drawn bar's thumb having moved below the cell pressed.
+    until_bars(&root, &mut cx, |bars| {
+        bars.vertical
+            .as_ref()
+            .and_then(|b| b.hit.thumb)
+            .is_some_and(|t| t.start > 1)
     });
     let bars = group_bars(&root, &cx);
     let bar = bars.vertical.expect("a shell tab's bar");
@@ -3746,4 +3789,239 @@ fn gui_k2_hovering_and_dragging_the_thumb_change_its_colour(cx: &mut TestAppCont
         "the dragged thumb takes the active colour"
     );
     release(&mut cx, at);
+}
+
+// gui-k3: window polish. The window title follows `App::take_title` once, the caret blinks (and
+// is steady without `cursor_blinking`, shown again by input), each surface gives its pointer
+// shape, and every area paints in its TUI theme key's colour.
+
+/// A window over `dir`/`file` with file watching on before `App::begin` (so a `.workspace` edit
+/// reaches the app), drawn once.
+fn open_watched(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+    file: &std::path::Path,
+) -> (Entity<Root>, VisualTestContext) {
+    open_dir_with(cx, dir, file, true)
+}
+
+/// A `.workspace` title change reaches the window once: the turn after the reload gives it to
+/// the `Root`, the next frame sets the window's title, and no later frame sets it again.
+#[gpui::test]
+fn gui_k3_a_workspace_title_change_sets_the_window_title_once(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    std::fs::write(dir.path().join(".workspace"), "[window]\ntitle = \"api\"\n").unwrap();
+    let (root, mut cx) = open_watched(cx, dir.path(), &file);
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.titles_set),
+        0,
+        "the first frame set no title (the start's title is the window's, `jed`)"
+    );
+    std::fs::write(dir.path().join(".workspace"), "[window]\ntitle = \"web\"\n").unwrap();
+    // The reload comes through the app's events; no frame runs here.
+    for _ in 0..3_000 {
+        if root.read_with(&cx, |r, _| r.app.identity.title_text().contains("web")) {
+            break;
+        }
+        root.update(&mut cx, |r, _| {
+            r.app.pump_app_events();
+            r.app.fire_due_timers();
+        });
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        root.read_with(&cx, |r, _| r.app.identity.title_text().contains("web")),
+        "the reload arrived"
+    );
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.pending_title.clone()),
+        None,
+        "no turn has taken the title yet"
+    );
+    root.update_in(&mut cx, |r, _, cx| r.turn(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.last_title.clone()).as_deref(),
+        Some("jed web"),
+        "the frame set the new title"
+    );
+    assert_eq!(root.read_with(&cx, |r, _| r.titles_set), 1, "once");
+    // Paint another frame with nothing new to say: `take_title` reported the change once and the
+    // frame that set it cleared what it took, so this one must not set the window's title again.
+    root.update_in(&mut cx, |r, _, cx| {
+        r.turn(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.last_title.clone()).as_deref(),
+        Some("jed web"),
+        "the frame kept the title"
+    );
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.pending_title.clone()),
+        None,
+        "the frame that set the title cleared it"
+    );
+    assert_eq!(root.read_with(&cx, |r, _| r.titles_set), 1, "nothing more");
+}
+
+/// The caret hides and shows on a tick, input shows it again at once, and `cursor_blinking =
+/// false` keeps it steady (the real app's task does the ticking; tests call `blink_tick`).
+#[gpui::test]
+fn gui_k3_the_caret_blinks_and_input_shows_it(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    assert!(root.read_with(&cx, |r, _| r.cursor_visible()), "starts visible");
+    root.update_in(&mut cx, |r, _, cx| r.blink_tick(cx));
+    assert!(!root.read_with(&cx, |r, _| r.cursor_visible()), "hidden half");
+    root.update_in(&mut cx, |r, _, cx| r.blink_tick(cx));
+    assert!(root.read_with(&cx, |r, _| r.cursor_visible()), "visible half");
+    // A key's text shows the caret again.
+    root.update_in(&mut cx, |r, _, cx| r.blink_tick(cx));
+    assert!(!root.read_with(&cx, |r, _| r.cursor_visible()));
+    cx.simulate_input("x");
+    assert!(root.read_with(&cx, |r, _| r.cursor_visible()), "typing shows the caret");
+    // A steady caret without cursor_blinking.
+    root.update_in(&mut cx, |r, _, _| r.app.settings.cursor_blinking = false);
+    for _ in 0..3 {
+        root.update_in(&mut cx, |r, _, cx| r.blink_tick(cx));
+        assert!(
+            root.read_with(&cx, |r, _| r.cursor_visible()),
+            "no blinking: always visible"
+        );
+    }
+}
+
+/// Moving over an editor's text gives the I-beam, over a split's divider the resize arrow, over
+/// a status item a hand and over the side panel's sash a column resize.
+#[gpui::test]
+fn gui_k3_each_area_gives_its_pointer_shape(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    let at = workspace_cell(&root, &cx, 8, 2);
+    pointer(&root, &mut cx, Pointer::Moved, at);
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.pointer),
+        jed::gui::Pointer::Text,
+        "the editor's text"
+    );
+    run(&root, &mut cx, Command::SplitRight);
+    let d = layout(&root, &cx).dividers[0].rect;
+    let at = workspace_cell(&root, &cx, d.x, 5);
+    pointer(&root, &mut cx, Pointer::Moved, at);
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.pointer),
+        jed::gui::Pointer::ColResize,
+        "the divider"
+    );
+    // The status bar's indentation item.
+    let state = bar(&root, &cx);
+    let rect = state.view.indentation.expect("the indentation item");
+    let at = bar_point(&state, rect.x + 1);
+    root.update_in(&mut cx, |r, window, cx| {
+        r.status_event(
+            jed::gui::crossterm::event::MouseEventKind::Moved,
+            at,
+            Modifiers::default(),
+            window,
+            cx,
+        )
+    });
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.pointer),
+        jed::gui::Pointer::Named("pointer"),
+        "a status item"
+    );
+    // The side panel's sash.
+    let at = point(gpui::px(40.), gpui::px(40.));
+    root.update_in(&mut cx, |r, window, cx| {
+        r.side_down(jed::gui::MouseTarget::SideBorder, at, Modifiers::default(), window, cx)
+    });
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.pointer),
+        jed::gui::Pointer::ColResize,
+        "the side panel's edge"
+    );
+}
+
+/// Each area's neutral model is its TUI theme key's colour: the editor, the side panel, the
+/// bottom panel, the status bar and the scroll bar's thumb all read the key the TUI reads, and the
+/// GUI's conversion of that neutral (`hsla`) is the colour the TUI's `Theme::get` has (a 256-colour
+/// terminal approximates it, so the conversion is compared only in truecolor).
+#[gpui::test]
+fn gui_k3_each_area_paints_its_tui_theme_key(cx: &mut TestAppContext) {
+    use jed::gui::jtui::style::Rgb;
+    use jed::gui::jtui::theme::rgb_of;
+
+    let rt = runtime();
+    let _entered = rt.enter();
+    let text: String = (0..400).map(|i| format!("line {i}\n")).collect();
+    let (root, mut cx, _dir) = open(cx, &text);
+    run(&root, &mut cx, Command::ToggleProblems);
+    let l = layout(&root, &cx);
+    let g = l.groups[0].clone();
+    root.update(&mut cx, |r, _| {
+        // The row models first (they take the app mutably), then the theme.
+        let rows = r
+            .app
+            .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
+            .expect("a text tab's rows");
+        let panel = r
+            .app
+            .panel_view(jed::gui::Rect::new(0, 0, 80, 6))
+            .expect("the Problems panel is shown");
+        let status = r.app.status_view(80);
+        let theme = &r.app.theme;
+        let hsla = crate::editor::hsla;
+        // The GUI's colour for a key: the TUI's neutral colour, painted with the GUI's `hsla`.
+        let key = |k: &str| {
+            let n = theme.style(k).unwrap_or_else(|| panic!("the theme defines {k}"));
+            if theme.truecolor() {
+                let tui = theme.get(k);
+                let converted = |c: Option<(u8, u8, u8)>| c.map(|(r, g, b)| hsla(Rgb(r, g, b)));
+                assert_eq!(
+                    (n.fg.map(hsla), n.bg.map(hsla)),
+                    (converted(tui.fg.and_then(rgb_of)), converted(tui.bg.and_then(rgb_of))),
+                    "{k}: the GUI's conversion is the TUI's colour"
+                );
+            }
+            n
+        };
+        // The editor's rows: `editor`.
+        assert_eq!(rows.base, key("editor"), "the editor's base");
+        // The side panel: `sideBar` (the element's own keys, so a changed key fails here).
+        let side = key("sideBar");
+        assert_eq!(
+            crate::side::colors(theme, crate::side::SIDE_KEYS),
+            (side.fg.map_or_else(Default::default, hsla), side.bg.map(hsla)),
+            "the side panel"
+        );
+        // The bottom panel: `panel`.
+        assert_eq!(panel.base, key("panel"), "the bottom panel");
+        // The status bar: `statusBar.blue` (the unset default).
+        assert_eq!(status.base, key("statusBar.blue"), "the status bar");
+        // A scroll bar's thumb: `scrollbarSlider.background`.
+        let bar = g
+            .bars
+            .as_ref()
+            .and_then(|views| views.vertical.as_ref())
+            .expect("a long file's vertical bar");
+        assert!(bar.hit.thumb.is_some(), "a thumb to paint");
+        let slider = key("scrollbarSlider.background");
+        assert!(
+            bar.rows
+                .iter()
+                .flatten()
+                .any(|run| run.style.bg == slider.bg || run.style.fg == slider.fg),
+            "the thumb paints the slider's colour"
+        );
+    });
 }

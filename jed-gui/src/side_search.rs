@@ -85,6 +85,9 @@ fn input(
                 cx.stop_propagation();
             }),
         )
+        .on_mouse_move(cx.listener(|root, _ev: &gpui::MouseMoveEvent, _window, cx| {
+            root.set_pointer_shape(jed::gui::Pointer::Text, cx);
+        }))
         .into_any_element()
 }
 

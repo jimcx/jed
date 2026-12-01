@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AsyncApp, Bounds, Context, FocusHandle, Focusable, Font, Hsla, IntoElement, KeyDownEvent, Modifiers, Pixels, Point,
@@ -15,8 +16,8 @@ use gpui::{
 use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
 use jed::gui::pos::ByteIdx;
 use jed::gui::{
-    App, EventSource, GroupId, MouseAction, MouseTarget, Rect, ScrollTarget, SearchInput, SearchPart, SearchPoint,
-    SideHit, SidePoint, TerminalFrame,
+    App, EventSource, GroupId, MouseAction, MouseTarget, Pointer as MousePointer, Rect, ScrollTarget, SearchInput,
+    SearchPart, SearchPoint, SideHit, SidePoint, TerminalFrame,
 };
 use tokio::sync::Notify;
 
@@ -103,7 +104,23 @@ pub struct Root {
     pub system_mono: Option<String>,
     /// The `font_family` setting last resolved and the editor font it gave.
     font: Option<(String, Font)>,
+    /// The window title `App::take_title` gave this turn, set on the window by the next frame.
+    pub(crate) pending_title: Option<String>,
+    /// Whether the caret is in the visible half of its blink (always visible without
+    /// `cursor_blinking`; input shows it again).
+    pub(crate) blink: bool,
+    /// The mouse pointer's shape over the last surface the pointer moved on, applied to the
+    /// window while painting.
+    pub(crate) pointer: MousePointer,
+    /// How many titles the frames have set and the last one (tests: a title change sets the
+    /// window's once).
+    #[cfg(test)]
+    pub(crate) titles_set: u32,
+    #[cfg(test)]
+    pub(crate) last_title: Option<String>,
     _loop: Option<Task<()>>,
+    /// Toggles `blink` while `cursor_blinking` (the real app only: tests tick by hand).
+    _blink: Option<Task<()>>,
 }
 
 impl Root {
@@ -111,12 +128,15 @@ impl Root {
     /// run turns by hand) a task waits for results and timers.
     pub fn new(app: App, events: Option<EventSource>, cx: &mut Context<Self>) -> Self {
         let poke = Arc::new(Notify::new());
+        let real = events.is_some();
         let task = events.map(|events| {
             cx.spawn({
                 let poke = poke.clone();
                 async move |this, cx| run_loop(this, cx, events, poke).await
             })
         });
+        // Tests drive `blink_tick` themselves: their window never redraws on its own.
+        let blink = real.then(|| cx.spawn(async move |this, cx| blink_loop(this, cx).await));
         Root {
             app,
             focus: cx.focus_handle(),
@@ -144,7 +164,15 @@ impl Root {
             md_drag: None,
             system_mono: None,
             font: None,
+            pending_title: None,
+            blink: true,
+            pointer: MousePointer::Default,
+            #[cfg(test)]
+            titles_set: 0,
+            #[cfg(test)]
+            last_title: None,
             _loop: task,
+            _blink: blink,
         }
     }
 
@@ -175,6 +203,10 @@ impl Root {
             self.turns += 1;
         }
         self.app.before_frame();
+        if let Some(title) = self.app.take_title() {
+            self.pending_title = Some(title);
+            cx.notify();
+        }
         if self.app.take_redraw() {
             cx.notify();
         }
@@ -192,6 +224,46 @@ impl Root {
         cx.quit();
     }
 
+    /// A key, the pointer or typed text: the caret shows again at once (a background result
+    /// doesn't: the blink goes on through it).
+    pub(crate) fn note_input(&mut self) {
+        self.blink = true;
+    }
+
+    /// Whether the caret is drawn this frame: always without `cursor_blinking`, else in the
+    /// visible half of the blink (`blink_tick` toggles it).
+    pub fn cursor_visible(&self) -> bool {
+        !self.app.settings.cursor_blinking || self.blink
+    }
+
+    /// The blink task's step: hides or shows the caret, and asks for the frame that paints it. A
+    /// steady caret without `cursor_blinking`.
+    pub(crate) fn blink_tick(&mut self, cx: &mut Context<Self>) {
+        if !self.app.settings.cursor_blinking {
+            self.blink = true;
+            return;
+        }
+        self.blink = !self.blink;
+        cx.notify();
+    }
+
+    /// Remembers the pointer's shape over `target`, asking for a frame when it changed (the
+    /// editor element applies it to the window while painting).
+    fn set_pointer(&mut self, target: &MouseTarget, cx: &mut Context<Self>) {
+        let pointer = self.app.pointer_for(target);
+        self.set_pointer_shape(pointer, cx);
+    }
+
+    /// `set_pointer`, with the shape given (a text field's drag has no `MouseTarget`).
+    pub(crate) fn set_pointer_shape(&mut self, pointer: MousePointer, cx: &mut Context<Self>) {
+        // Every pointer event is input: the caret shows again.
+        self.blink = true;
+        if pointer != self.pointer {
+            self.pointer = pointer;
+            cx.notify();
+        }
+    }
+
     /// `App::shutdown`, once.
     pub fn shutdown(&mut self) {
         if !std::mem::replace(&mut self.shut_down, true) {
@@ -202,6 +274,7 @@ impl Root {
     /// A key that isn't typing: through jed's keymap like a terminal's key. Typing is left to
     /// gpui, which gives it to the input method's handler (`input.rs`).
     fn key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.note_input();
         let mac = cfg!(target_os = "macos");
         if keys::types_text(&ev.keystroke, mac, |key| self.app.binds(key)) {
             return;
@@ -228,6 +301,8 @@ impl Root {
             self.dialog_drag = false;
         }
         if self.dialog_drag {
+            // A drag in the prompt's field keeps the I-beam.
+            self.set_pointer_shape(MousePointer::Text, cx);
             match what {
                 Pointer::Drag => {
                     let at = self.field_offset(FieldKey::Dialog, position);
@@ -294,6 +369,14 @@ impl Root {
         let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
         action.modifiers = keys::modifiers(&modifiers);
         let terminal = self.terminal_drag_frame();
+        // The same target the app resolves for the event, for the pointer's shape.
+        let target = match terminal.as_ref() {
+            Some(t) if y >= i32::from(self.terminal_y) && y < i32::from(self.terminal_y) + i32::from(t.size.1) => {
+                self.app.terminal_target(t, x, y - i32::from(self.terminal_y))
+            }
+            _ => self.app.workspace_target(&frame.layout, x, y),
+        };
+        self.set_pointer(&target, cx);
         self.app
             .workspace_mouse_with(&frame.layout, terminal.as_ref(), self.terminal_y, x, y, action);
         if what == Pointer::Right {
@@ -378,12 +461,14 @@ impl Root {
 
     /// A press on a prompt's button standing for `key`.
     pub fn dialog_press(&mut self, key: jed::gui::crossterm::event::KeyCode, cx: &mut Context<Self>) {
+        self.note_input();
         self.app.dialog_press(key);
         self.turn(cx);
     }
 
     /// A press in the name prompt's field at `position`: the caret goes where the text was hit.
     pub fn dialog_field_down(&mut self, position: Point<Pixels>, clicks: usize, shift: bool, cx: &mut Context<Self>) {
+        self.note_input();
         let at = self.field_offset(FieldKey::Dialog, position);
         self.app.dialog_field_press(at, clicks.clamp(1, 3) as u8, shift);
         self.dialog_drag = true;
@@ -393,6 +478,13 @@ impl Root {
     /// The pointer on the open context menu's item `item` (`None`: its padding): a press runs the
     /// item, a move selects it.
     pub fn menu_event(&mut self, kind: MouseEventKind, item: Option<usize>, cx: &mut Context<Self>) {
+        // A menu item is clickable: a hand; its padding the default.
+        let pointer = if item.is_some() {
+            MousePointer::Named("pointer")
+        } else {
+            MousePointer::Default
+        };
+        self.set_pointer_shape(pointer, cx);
         let action = MouseAction::new(kind, (0, 0));
         self.app
             .side_mouse(MouseTarget::ContextMenu { item }, SidePoint::default(), action);
@@ -436,6 +528,7 @@ impl Root {
         if self.side.is_none() {
             return;
         };
+        self.set_pointer(&target, cx);
         let action = MouseAction::new(MouseEventKind::Moved, (0, 0));
         self.app.side_mouse(target, SidePoint::default(), action);
         // A move that changed nothing (the same row hovered) needs no frame.
@@ -468,6 +561,8 @@ impl Root {
         modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
+        let pointer = self.app.pointer_for(&target);
+        self.set_pointer_shape(pointer, cx);
         let Some(state) = self.side else {
             // Only the activity bar is there.
             let mut action = MouseAction::new(kind, (0, (position.y / px(side::ACTIVITY_W)) as u16));
@@ -506,6 +601,7 @@ impl Root {
 
     /// The wheel over the side panel: `notches` as for the editor's.
     pub fn side_wheel(&mut self, notches: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.note_input();
         let Some(state) = self.side else {
             return;
         };
@@ -545,6 +641,7 @@ impl Root {
         }
         let (x, y) = state.local_cell(position);
         let target = self.app.panel_target(&state.view, x, y);
+        self.set_pointer(&target, cx);
         let point = self.panel_point(&state, x, y);
         let mut action = MouseAction::new(kind, (point.x, point.y));
         action.modifiers = keys::modifiers(&modifiers);
@@ -576,6 +673,7 @@ impl Root {
         }
         let (x, y) = state.local_cell(position);
         let target = self.app.status_target(&state.view, x, y);
+        self.set_pointer(&target, cx);
         let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
         action.modifiers = keys::modifiers(&modifiers);
         self.app.status_mouse(target, action);
@@ -620,6 +718,7 @@ impl Root {
         };
         let (x, y) = state.local_cell(position);
         let target = self.app.panel_target(&state.view, x, y);
+        self.set_pointer(&target, cx);
         let point = self.panel_point(&state, x, y);
         let mut action = MouseAction::new(kind, (point.x, point.y));
         action.modifiers = keys::modifiers(&modifiers);
@@ -632,6 +731,7 @@ impl Root {
 
     /// The wheel over the bottom panel: `notches` (positive: content moves down, scrolling up).
     pub fn panel_wheel(&mut self, notches: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.note_input();
         let Some(state) = self.panel.clone() else {
             return;
         };
@@ -677,6 +777,8 @@ impl Root {
         };
         let (x, ly) = state.local_cell(position);
         let y = ly + i32::from(self.terminal_y);
+        let target = self.app.terminal_target(&state.view, x, ly);
+        self.set_pointer(&target, cx);
         let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
         action.modifiers = keys::modifiers(&modifiers);
         self.app
@@ -688,6 +790,7 @@ impl Root {
 
     /// The wheel over the terminal area: `notches` (positive: content moves down, scrolling up).
     pub fn terminal_wheel(&mut self, notches: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.note_input();
         let Some(state) = self.terminal.clone() else {
             return;
         };
@@ -885,6 +988,7 @@ impl Root {
 
     /// The wheel over the editor: `notches` (positive: content moves down, scrolling up).
     pub fn wheel(&mut self, notches: f32, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
+        self.note_input();
         let Some(frame) = self.frame.clone() else {
             return;
         };
@@ -1004,6 +1108,15 @@ impl Focusable for Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `[window] title` (or the branch) changed: the window takes the text once.
+        if let Some(title) = self.pending_title.take() {
+            #[cfg(test)]
+            {
+                self.titles_set += 1;
+                self.last_title = Some(title.clone());
+            }
+            window.set_window_title(&title);
+        }
         let system = window.text_system().clone();
         let font = self.editor_font(&system);
         let metrics = Metrics::measure(window, font, self.app.settings.font_size);
@@ -1121,6 +1234,18 @@ impl Render for Root {
                 .h(metrics.line_height)
                 .child(StatusElement::new(cx.entity())),
         )
+    }
+}
+
+/// Toggles the caret's blink twice a second while `cursor_blinking` is set. Ends when the root
+/// is gone.
+async fn blink_loop(this: WeakEntity<Root>, cx: &mut AsyncApp) {
+    const BLINK: Duration = Duration::from_millis(500);
+    loop {
+        cx.background_executor().timer(BLINK).await;
+        if this.update(cx, |root, cx| root.blink_tick(cx)).is_err() {
+            return;
+        }
     }
 }
 

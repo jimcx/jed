@@ -216,6 +216,9 @@ pub struct SideState {
     pub regions: [Option<Region>; 6],
 }
 
+/// The side panel's own text and background key: the TUI's `sideBar`.
+pub(crate) const SIDE_KEYS: &[&str] = &["sideBar"];
+
 /// Neutral styles of theme `keys` patched over each other, as gpui colours: (text, background).
 pub(crate) fn colors(theme: &Theme, keys: &[&str]) -> (Hsla, Option<Hsla>) {
     let style = keys.iter().fold(Style::new(), |s, k| s.patch(theme.neutral(k)));
@@ -265,7 +268,10 @@ pub fn activity_bar(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                         root.side_down(MouseTarget::Icon(panel), ev.position, ev.modifiers, window, cx);
                         cx.stop_propagation();
                     }),
-                ),
+                )
+                .on_mouse_move(cx.listener(move |root, _ev: &gpui::MouseMoveEvent, _window, cx| {
+                    root.set_pointer_shape(jed::gui::Pointer::Named("pointer"), cx);
+                })),
         );
     }
     bar
@@ -282,7 +288,7 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
     root.fields.borrow_mut().clear();
     let fields = root.fields.clone();
     let theme = &root.app.theme;
-    let base = colors(theme, &["sideBar"]);
+    let base = colors(theme, SIDE_KEYS);
     let mut state = SideState {
         layout,
         panel,
@@ -424,7 +430,10 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
                 root.side_down(MouseTarget::SideBorder, ev.position, ev.modifiers, window, cx);
                 cx.stop_propagation();
             }),
-        );
+        )
+        .on_mouse_move(cx.listener(|root, _ev: &gpui::MouseMoveEvent, _window, cx| {
+            root.set_pointer_shape(jed::gui::Pointer::ColResize, cx);
+        }));
     let bars = bar_elements(root, &state, cx);
     let el = painted(
         div()
@@ -1123,6 +1132,10 @@ fn explorer_row(theme: &Theme, row: &ExplorerRow, focused: bool, cx: &mut Contex
             cx.stop_propagation();
         }),
     )
+    .on_mouse_move(cx.listener(move |root, _ev: &gpui::MouseMoveEvent, _window, cx| {
+        // No `stop_propagation`: a held drag's moves still reach `Root::pointer`.
+        root.side_move(MouseTarget::ExplorerRow(index), cx);
+    }))
 }
 
 /// The colours of an input field: the side bar's input fill, its selection and its hint.

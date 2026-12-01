@@ -6,6 +6,10 @@
 //! A column too short for the editor, the panel and the terminal area clamps as `layout::compute`
 //! does once the status bar's own row is taken off it. The TUI's own status-bar tests, and
 //! `gui_k_the_tui_paints_the_models_row`'s cell-for-cell comparison, prove its paint unchanged.
+//!
+//! gui-k3's neutral half: `App::pointer_for` gives each surface's pointer shape (the I-beam over
+//! text, resize arrows over borders and dividers, a hand over clickable items), which the GUI
+//! maps to gpui's cursor (`editor::cursor_style_for`).
 
 use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::Terminal;
@@ -14,9 +18,15 @@ use ratatui::layout::Rect;
 
 use crate::app::App;
 use crate::buffer::Buffer;
+use crate::buffer::pos::DisplayCol;
+use crate::command::Command;
 use crate::diagnostics::Severity;
+use crate::disk::BannerAction;
 use crate::layout::{PanelTab, ScrollTarget};
-use crate::mouse_target::{BarPoint, DragPoint, MouseAction, MouseTarget};
+use crate::mouse_target::{
+    BarPoint, DragPoint, EditorHit, MouseAction, MouseTarget, PanelHit, Special, TermPoint, TextPoint, ViewPoint,
+};
+use crate::terminal::Pointer;
 
 /// An app on a scratch workspace with `.workspace` text `config` and `a.txt` (holding `text`) open.
 fn app_with(text: &str, config: &str) -> (tempfile::TempDir, App) {
@@ -579,4 +589,191 @@ async fn gui_k_a_short_window_clamps_like_the_tui() {
         assert_eq!(terminal, regions.terminal.map_or(0, |r| r.height), "rows {rows}");
         assert_eq!(panel, regions.panel.map_or(0, |r| r.height), "rows {rows}");
     }
+}
+
+// gui-k3: the pointer's shape over each surface (`App::pointer_for`), the frontend-neutral form
+// the GUI maps to its cursor: text is the I-beam, borders resize, clickable items a hand.
+
+/// A text tab's cell under the pointer at line 0, byte 0, `in_text` (the gutter: false).
+fn text_point(in_text: bool) -> TextPoint {
+    TextPoint {
+        line: 0,
+        at: crate::buffer::pos::ByteIdx(0),
+        col: DisplayCol(0),
+        in_text,
+        over: in_text,
+        at_end: false,
+        past_end: false,
+        first_row: true,
+        marker_col: !in_text,
+    }
+}
+
+fn editor_target(view: ViewPoint) -> MouseTarget {
+    editor_target_in(1, view)
+}
+
+/// The same in group `group` (a shell tab's group is the one it was opened in).
+fn editor_target_in(group: crate::layout::GroupId, view: ViewPoint) -> MouseTarget {
+    MouseTarget::Editor(EditorHit {
+        group,
+        view,
+        special: Special::None,
+    })
+}
+
+/// A text tab's text and gutter: the I-beam over the text, the default over the gutter; a shell
+/// screen is the program's own (the default).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k3_the_editor_gives_an_ibeam_over_text() {
+    let (_d, app) = app_with("hello\n", "");
+    assert_eq!(
+        app.pointer_for(&editor_target(ViewPoint::Text(Some(text_point(true))))),
+        Pointer::Text
+    );
+    assert_eq!(
+        app.pointer_for(&editor_target(ViewPoint::Text(Some(text_point(false))))),
+        Pointer::Default,
+        "the gutter"
+    );
+    assert_eq!(app.pointer_for(&editor_target(ViewPoint::Text(None))), Pointer::Default);
+    let screen = ViewPoint::Terminal(TermPoint {
+        col: 0,
+        row: 0,
+        width: 40,
+        height: 8,
+        inside: true,
+    });
+    assert_eq!(app.pointer_for(&editor_target(screen)), Pointer::Default);
+}
+
+/// The side panel's edge and the panel's top border resize; a divider takes its direction's
+/// arrow (from a real split's layout).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k3_borders_and_dividers_resize() {
+    let (_d, mut app) = app_with("hello\n", "");
+    assert_eq!(app.pointer_for(&MouseTarget::SideBorder), Pointer::ColResize);
+    assert_eq!(app.pointer_for(&MouseTarget::PanelBorder), Pointer::RowResize);
+    assert_eq!(app.pointer_for(&MouseTarget::TerminalBorder), Pointer::RowResize);
+    app.test_execute(Command::SplitRight);
+    let frame = app.workspace_frame(80, 24);
+    let divider = frame.dividers.first().expect("a split's divider").clone();
+    assert_eq!(
+        app.pointer_for(&MouseTarget::Divider(divider)),
+        Pointer::ColResize,
+        "side by side"
+    );
+}
+
+/// A scroll bar, a tab, a status item and a banner's button are clickable: a hand.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k3_clickable_items_give_a_hand() {
+    let (_d, app) = app_with("hello\n", "");
+    let bar = MouseTarget::ScrollBar(BarPoint {
+        target: ScrollTarget::Group(1),
+        along: 2,
+        len: 10,
+        thumb: Some(true),
+    });
+    assert_eq!(app.pointer_for(&bar), Pointer::Named("pointer"));
+    assert_eq!(app.pointer_for(&MouseTarget::Tab(1, 0)), Pointer::Named("pointer"));
+    assert_eq!(app.pointer_for(&MouseTarget::StatusLanguage), Pointer::Named("pointer"));
+    assert_eq!(app.pointer_for(&MouseTarget::Status), Pointer::Default, "blank bar");
+    assert_eq!(
+        app.pointer_for(&MouseTarget::Banner(1, Some(BannerAction::Reload))),
+        Pointer::Named("pointer")
+    );
+    assert_eq!(app.pointer_for(&MouseTarget::Banner(1, None)), Pointer::Default);
+    assert_eq!(
+        app.pointer_for(&MouseTarget::Palette(crate::mouse_target::PalettePart::Input(0))),
+        Pointer::Text,
+        "the palette's input"
+    );
+}
+
+/// A shell screen is its program's: the shape it asked for (OSC 22) while it runs, back to the
+/// terminal's own when it clears it — as the TUI's `pointer_at` shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k3_a_shell_screen_shows_its_programs_pointer() {
+    use crate::shell_tests::{dirs, run_in_shell, screen_text, shell_app};
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    app.tasks.shell = jterm::testing::fake_shell();
+    app.new_shell_in_editor();
+    assert!(
+        app.settle(|a| screen_text(a).contains(jterm::testing::FAKE_PROMPT))
+            .await,
+        "the shell's prompt"
+    );
+    let group = app.groups.active;
+    let screen = || {
+        editor_target_in(
+            group,
+            ViewPoint::Terminal(TermPoint {
+                col: 2,
+                row: 1,
+                width: 40,
+                height: 8,
+                inside: true,
+            }),
+        )
+    };
+    assert_eq!(app.pointer_for(&screen()), Pointer::Default, "the terminal's own");
+    run_in_shell(&mut app, "printf '\\033]22;pointer\\007'");
+    assert!(
+        app.settle(|a| a.pointer_for(&screen()) == Pointer::Named("pointer"))
+            .await,
+        "{:?}",
+        app.pointer_for(&screen())
+    );
+    run_in_shell(&mut app, "printf '\\033]22;\\007'");
+    assert!(
+        app.settle(|a| a.pointer_for(&screen()) == Pointer::Default).await,
+        "{:?}",
+        app.pointer_for(&screen())
+    );
+}
+
+/// The bottom panel's task screen is a shell too: its program's pointer over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k3_a_panel_task_screen_shows_its_programs_pointer() {
+    use crate::shell_tests::{dirs, shell_app};
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    app.tasks.shell = jterm::testing::fake_shell();
+    let template = crate::tasks::Template {
+        name: "pointer".into(),
+        task: crate::tasks::Task {
+            command: r"printf '\033]22;pointer\007'; sleep 10".into(),
+            cwd: None,
+            env: Default::default(),
+        },
+        source: crate::tasks::Source::User,
+    };
+    let id = app.start_task(&template).expect("the task starts");
+    app.ui.panel_tab = PanelTab::Task(id);
+    let screen = || {
+        MouseTarget::Panel(PanelHit {
+            row: None,
+            term: Some(TermPoint {
+                col: 2,
+                row: 1,
+                width: 40,
+                height: 8,
+                inside: true,
+            }),
+        })
+    };
+    assert!(
+        app.settle(|a| a.pointer_for(&screen()) == Pointer::Named("pointer"))
+            .await,
+        "{:?}",
+        app.pointer_for(&screen())
+    );
+    app.ui.panel_tab = PanelTab::Problems;
+    assert_eq!(
+        app.pointer_for(&screen()),
+        Pointer::Default,
+        "not the shown task's screen"
+    );
 }

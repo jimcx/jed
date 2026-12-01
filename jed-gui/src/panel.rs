@@ -95,6 +95,8 @@ pub struct LaidPanel {
     view: Option<PanelView>,
     cursor_color: Hsla,
     cursor_style: CursorStyle,
+    /// The caret's blink's visible half (`cursor_blinking` off: always).
+    show_cursor: bool,
 }
 
 impl Element for PanelElement {
@@ -138,7 +140,7 @@ impl Element for PanelElement {
         let metrics = Metrics::measure(window, font, font_size);
         let (cols, rows) = metrics.cells(bounds);
         let origin = bounds.origin;
-        let (cursor_color, cursor_style, view) = self.root.update(cx, |root, _| {
+        let (cursor_color, cursor_style, show_cursor, view) = self.root.update(cx, |root, _| {
             let editor = root.app.theme.neutral("editor");
             let cursor_color = root
                 .app
@@ -154,7 +156,12 @@ impl Element for PanelElement {
                 rows.min(usize::from(u16::MAX)) as u16,
             );
             let view = root.app.panel_view(area);
-            (cursor_color, root.app.settings.cursor_style, view.clone())
+            (
+                cursor_color,
+                root.app.settings.cursor_style,
+                root.cursor_visible(),
+                view.clone(),
+            )
         });
         let origin_cell = (
             (origin.x / metrics.advance).floor() as i32,
@@ -175,6 +182,7 @@ impl Element for PanelElement {
             view,
             cursor_color,
             cursor_style,
+            show_cursor,
         }
     }
 
@@ -206,7 +214,7 @@ impl Element for PanelElement {
                 paint_cells_with(
                     &term.base,
                     &term.rows,
-                    term.cursor,
+                    term.cursor.filter(|_| laid.show_cursor),
                     area,
                     &m,
                     laid.cursor_style,

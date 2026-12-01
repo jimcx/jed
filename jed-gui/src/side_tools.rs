@@ -70,19 +70,25 @@ pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> An
             }
             el = el.child(badge);
         }
-        list = list.child(el.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                root.side_down(
-                    MouseTarget::SidePanel(SideHit::Tools(Some(Some(key.clone())))),
-                    ev.position,
-                    ev.modifiers,
-                    window,
-                    cx,
-                );
-                cx.stop_propagation();
-            }),
-        ));
+        let over = MouseTarget::SidePanel(SideHit::Tools(Some(Some(key.clone()))));
+        list = list.child(
+            el.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
+                    root.side_down(
+                        MouseTarget::SidePanel(SideHit::Tools(Some(Some(key.clone())))),
+                        ev.position,
+                        ev.modifiers,
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |root, _ev: &gpui::MouseMoveEvent, _window, cx| {
+                root.side_move(over.clone(), cx);
+            })),
+        );
     }
     list.into_any_element()
 }
