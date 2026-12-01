@@ -9209,7 +9209,7 @@ mod drag_to_terminal_area {
         press_tab(&mut app, eg);
         drag_to(&mut app, inside);
         redraw(&mut app);
-        assert_eq!(app.terminal_strip_shade(), None, "text tabs get no strip");
+        assert_eq!(app.drawn_terminal_strip_shade(), None, "text tabs get no strip");
         release(&mut app, inside);
         assert!(!app.ui.terminal_visible);
         assert_eq!(app.terminals.shell_tabs().count(), 0);
@@ -9218,7 +9218,7 @@ mod drag_to_terminal_area {
         press_tab(&mut app, src);
         drag_to(&mut app, inside);
         let term = redraw(&mut app);
-        assert_eq!(app.terminal_strip_shade(), Some(strip));
+        assert_eq!(app.drawn_terminal_strip_shade(), Some(strip));
         assert!(shaded_cells(&app, &term, strip) > 0, "the strip is shaded");
         release(&mut app, inside);
         redraw(&mut app);

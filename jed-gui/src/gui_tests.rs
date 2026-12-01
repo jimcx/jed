@@ -3131,3 +3131,62 @@ fn gui_j_d_a_shell_in_the_terminal_area_paints_its_screen(cx: &mut TestAppContex
         "the area is shown"
     );
 }
+
+// gui-j4: the done-when gaps — a shell in both areas at once, and the panel over a diff.
+
+/// A window with a shell in an editor group and one in the terminal area: both paint their grids
+/// in one frame.
+#[gpui::test]
+fn gui_j_e_a_shell_in_both_areas_paints_in_one_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.tasks.shell = "/bin/sh".into();
+        r.app.demo_shell();
+        r.app.run_command(Command::NewShell);
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    until(&root, &mut cx, |a| {
+        a.group().active_shell().is_some_and(|s| s.run.status().is_running())
+            && a.terminals
+                .active_group()
+                .active_shell()
+                .is_some_and(|s| s.run.status().is_running())
+    });
+    // The editor group's shell paints in the workspace frame.
+    let l = layout(&root, &cx);
+    assert_eq!(l.groups[0].content, jed::gui::GroupContent::Shell);
+    assert!(l.groups[0].shell.is_some(), "the editor group's shell grid");
+    // The area's shell paints in the terminal frame.
+    let state = root
+        .read_with(&cx, |r, _| r.terminal.clone())
+        .expect("the terminal area painted");
+    let g = &state.view.groups[0];
+    assert_eq!(g.content, jed::gui::GroupContent::Shell);
+    assert!(g.shell.is_some(), "the area's shell grid");
+}
+
+/// The bottom panel shows over a diff tab: its rows model and the editor (the diff) sits right
+/// above it.
+#[gpui::test]
+fn gui_j_e_the_panel_shows_over_a_diff(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_diff(cx);
+    run(&root, &mut cx, Command::ToggleProblems);
+    let state = root.read_with(&cx, |r, _| r.panel.clone()).expect("the panel painted");
+    let strip: String = state.view.rows[1].iter().map(|r| r.text.as_str()).collect();
+    assert!(strip.contains("PROBLEMS"), "{strip:?}");
+    let l = layout(&root, &cx);
+    assert_eq!(
+        l.groups[0].content,
+        jed::gui::GroupContent::Diff,
+        "the diff stays active"
+    );
+    assert_eq!(
+        state.origin_cell.1 as u16, l.size.1,
+        "the panel sits right below the editor (the diff's rows)"
+    );
+}

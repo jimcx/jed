@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AsyncApp, Bounds, Context, FocusHandle, Focusable, Font, IntoElement, KeyDownEvent, Modifiers, Pixels, Point,
+    AsyncApp, Bounds, Context, FocusHandle, Focusable, Font, Hsla, IntoElement, KeyDownEvent, Modifiers, Pixels, Point,
     Render, Task, TextSystem, WeakEntity, Window, div, point, prelude::*, px,
 };
 use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
@@ -1027,6 +1027,24 @@ impl Render for Root {
         } else {
             self.app.terminal_strip(cells.0, cells.1)
         };
+        // The hidden area's strip, shaded while a shell tab's drag targets it: a band at the
+        // column's bottom (below the panel when it is shown, as the TUI's strip is).
+        if let Some(strip) = self.app.terminal_strip_shade(cells.0, cells.1) {
+            let shade = self.app.theme.neutral("editor.dropBackground");
+            let shade_color = shade
+                .bg
+                .or(shade.fg)
+                .map_or_else(Hsla::default, |c| crate::editor::hsla(c).opacity(0.4));
+            column = column.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(metrics.line_height * f32::from(strip.height))
+                    .bg(shade_color),
+            );
+        }
         let row = row.child(column);
         let row = self.overlays(row, &metrics, size, cx);
         let row = match self.app.dialog_view(cells.0, cells.1) {

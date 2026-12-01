@@ -4,7 +4,10 @@
 //! run; gui-j2 — the bottom panel's neutral model (`App::panel_view`) and the pointer over it
 //! (`App::panel_target`), from the same pieces the TUI's `ui::panel` / `ui::task` draw; gui-j3 — the
 //! terminal area's model (`App::terminal_frame` / `terminal_target` / `terminal_strip` /
-//! `column_heights`) and the pointer / drag over it (`workspace_mouse_with`).
+//! `column_heights`) and the pointer / drag over it (`workspace_mouse_with`); gui-j4 — the
+//! feature as a whole: a shell in both areas at once, the panel over a diff and a hex tab, the
+//! border drags re-fitting the column, keys reaching the area's shell, and the hidden area's
+//! strip shade.
 
 use std::path::Path;
 
@@ -14,10 +17,12 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 
 use crate::app::tab_drag::TabDrop;
-use crate::app::{App, Drag, GroupContent, TerminalFrame};
+use crate::app::{App, Drag, Focus, GroupContent, TerminalFrame};
 use crate::command::Command;
+use crate::diff_view::Pair;
 use crate::fixes_tests;
 use crate::group::is_terminal_group;
+use crate::hex_tests;
 use crate::layout::{PanelTab, task_area};
 use crate::milestone12_tests;
 use crate::mouse_target::{DragPoint, EditorHit, MouseAction, MouseTarget, PanelHit, TermPoint, ViewPoint};
@@ -615,4 +620,195 @@ async fn gui_j_a_shell_drag_finds_the_hidden_areas_strip() {
     };
     let point = app.workspace_drag_point(&f, Some(&tf), f.size.1, 5, i32::from(f.size.1));
     assert_eq!(point, DragPoint::Tab(Some(TabDrop::TerminalStrip)));
+}
+
+// ---- gui-j4: the done-when gaps ----
+
+/// A shell in an editor group and one in the terminal area at once: both draw (`group_shell` for
+/// the editor group, `terminal_frame` for the area) and both fit through `fit_terminal`.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_a_shell_in_both_areas_draws_and_fits() {
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    app.tasks.shell = jterm::testing::fake_shell();
+    app.new_shell_in_editor();
+    app.test_execute(Command::NewShell);
+    draw(&mut app, 40, 12);
+    let both = |a: &App| {
+        a.group()
+            .active_shell()
+            .is_some_and(|s| s.run.screen().screen().contents().contains(jterm::testing::FAKE_PROMPT))
+            && a.terminals
+                .active_group()
+                .active_shell()
+                .is_some_and(|s| s.run.screen().screen().contents().contains(jterm::testing::FAKE_PROMPT))
+    };
+    assert!(app.settle(both).await, "both shells reached their prompts");
+    // The editor group's shell draws through `group_shell`.
+    let eg = app.groups.active;
+    let term = app.group_shell(eg, 40, 8).expect("the editor group's shell");
+    assert_eq!(term.rows.len(), 8, "one row of runs per editor row");
+    // The area's shell draws through `terminal_frame`.
+    let tf = app.terminal_frame(40, 12);
+    assert!(tf.groups[0].shell.is_some(), "the area's shell grid");
+    // Both fit through `fit_terminal` (the one run path, in either area).
+    let ed_id = app.group().active_shell().unwrap().run.id;
+    let ta_id = app.terminals.active_group().active_shell().unwrap().run.id;
+    app.fit_terminal(ed_id, 8, 40);
+    app.fit_terminal(ta_id, 7, 33);
+    assert_eq!(
+        crate::tasks::select::size(app.group().active_shell().unwrap().run.screen().screen()),
+        (8, 40)
+    );
+    assert_eq!(
+        crate::tasks::select::size(
+            app.terminals
+                .active_group()
+                .active_shell()
+                .unwrap()
+                .run
+                .screen()
+                .screen()
+        ),
+        (7, 33)
+    );
+}
+
+/// The panel's rows model and the editor is the rows above them, while the active editor group
+/// shows a diff tab.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_the_panel_models_below_a_diff_tab() {
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    app.open_diff(root.join("f.txt"), Pair::UNSTAGED);
+    assert!(app.group().active_diff().is_some(), "the diff tab opened");
+    app.ui.panel_visible = true;
+    assert_panel_below_editor(&mut app, 16);
+}
+
+/// The panel's rows model and the editor is the rows above them, while the active editor group
+/// shows a hex tab.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_the_panel_models_below_a_hex_tab() {
+    let (_dir, _root, mut app) = hex_tests::hex_app().await;
+    hex_tests::quick_open(&mut app, "bin.dat").await;
+    assert!(app.active_hex().is_some(), "the hex tab opened");
+    app.ui.panel_visible = true;
+    assert_panel_below_editor(&mut app, 16);
+}
+
+/// With the panel shown over the active tab, its rows model (the PROBLEMS strip) and the editor
+/// keeps only the rows above the panel in a `rows`-tall column.
+fn assert_panel_below_editor(app: &mut App, rows: u16) {
+    let (terminal, panel) = app.column_heights(rows);
+    assert_eq!(terminal, 0, "no terminal area");
+    assert!(panel > 0, "the panel has rows");
+    let view = app.panel_view(Rect::new(0, 0, 40, panel)).expect("the panel models");
+    assert!(view.rows.len() >= 2, "the border row and the tab strip");
+    let strip: String = view.rows[1].iter().map(|r| r.text.as_str()).collect();
+    assert!(strip.contains("PROBLEMS"), "{strip:?}");
+    let f = app.workspace_frame(40, rows - panel);
+    assert_eq!(
+        f.groups[0].editor.y + f.groups[0].editor.height,
+        rows - panel,
+        "the editor ends where the panel begins"
+    );
+}
+
+/// The panel border drag sets `panel_height` and the terminal border drag sets `terminal_height`;
+/// `column_heights` then re-fits the column (the terminal area off the bottom first, then the
+/// panel, the editor keeping its minimum).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_the_border_drags_refit_the_column() {
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    // The panel's border drag: its top row follows the pointer, to the window's bottom.
+    app.ui.panel_visible = true;
+    app.drag_start(Drag::PanelBorder);
+    app.drag_move(
+        &MouseTarget::Nothing,
+        DragPoint::PanelBorder {
+            row: 5,
+            terminal_top: Some(16),
+        },
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (5, 5)),
+    );
+    assert_eq!(app.ui.panel_height, 11, "the rows below the pointer");
+    // The terminal border drag: its top row follows the pointer, to the window's bottom.
+    app.drag_start(Drag::TerminalBorder);
+    app.drag_move(
+        &MouseTarget::Nothing,
+        DragPoint::TerminalBorder { row: 6, bottom: 16 },
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (5, 6)),
+    );
+    assert_eq!(app.ui.terminal_height, 10, "the rows below the pointer");
+    app.ui.terminal_visible = true;
+    assert_eq!(
+        app.column_heights(16),
+        (10, 1),
+        "the terminal area is carved off first, then the panel"
+    );
+    // The frames reflect the new heights: the editor is the rows above both, the area its rows.
+    let (terminal, panel) = app.column_heights(16);
+    let editor = app.workspace_frame(40, 16 - terminal - panel);
+    assert_eq!(
+        editor.groups[0].editor.y + editor.groups[0].editor.height,
+        16 - terminal - panel,
+        "the editor fills only the rows above the panel"
+    );
+    let area = app.terminal_frame(40, terminal);
+    assert_eq!(area.size, (40, terminal), "the terminal frame is the area's rows");
+}
+
+/// A key typed with `Focus::Terminal` reaches the terminal area's shell (mirrors gui-j1's keys
+/// test, for the area).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_keys_reach_a_shell_in_the_terminal_area() {
+    let (_d, root, state) = dirs();
+    let mut app = terminal_area(&root, &state).await;
+    assert_eq!(app.ui.focus, Focus::Terminal);
+    app.press(KeyCode::Char('x'), KeyModifiers::NONE);
+    assert!(
+        app.settle(|a| area_shell_text(a).contains("x")).await,
+        "the shell echoed the key:\n{}",
+        area_shell_text(&app)
+    );
+}
+
+/// `terminal_strip_shade(cols, rows)` (the GUI's shade model) returns the hidden area's strip only
+/// while a shell drag's target is `TabDrop::TerminalStrip`: no drag, or a drag not yet over the
+/// strip, shades nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_the_strip_shades_only_while_a_shell_drag_targets_it() {
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    app.tasks.shell = jterm::testing::fake_shell();
+    app.new_shell_in_editor();
+    draw(&mut app, 40, 20);
+    assert!(!app.ui.terminal_visible);
+    let strip = app.terminal_strip(40, 24).expect("the hidden area's strip");
+    assert_eq!(app.terminal_strip_shade(40, 24), None, "no shade before a drag");
+    // Arm a shell drag on the tab: the drag is a `Drag::Tab` not yet targeting the strip.
+    let f = app.workspace_frame(40, 20);
+    let tab = f.groups[0].tab_bar.hit.tabs[0];
+    let (tx, ty) = (tab.x0 + 1, f.groups[0].bar.y);
+    app.workspace_mouse(
+        &f,
+        i32::from(tx),
+        i32::from(ty),
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left), (tx, ty)),
+    );
+    assert!(app.dragging_tab(), "the press on the tab arms the drag");
+    assert_eq!(
+        app.terminal_strip_shade(40, 24),
+        None,
+        "a drag not yet over the strip shades nothing"
+    );
+    // The drag moves over the strip: the target becomes the strip, and the shade shows it.
+    app.drag_move(
+        &MouseTarget::Nothing,
+        DragPoint::Tab(Some(TabDrop::TerminalStrip)),
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (5, 5)),
+    );
+    assert_eq!(app.terminal_strip_shade(40, 24), Some(strip), "the strip shades");
 }

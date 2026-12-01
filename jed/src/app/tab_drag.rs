@@ -146,8 +146,9 @@ impl App {
         })
     }
 
-    /// The strip to shade while a shell is dragged over the hidden terminal area's place.
-    pub(crate) fn terminal_strip_shade(&self) -> Option<Rect> {
+    /// The strip to shade while a shell is dragged over the hidden terminal area's place, from the
+    /// TUI's drawn hit map (the same drag's rect, in the screen's coordinates).
+    pub(crate) fn drawn_terminal_strip_shade(&self) -> Option<Rect> {
         match &self.drag {
             Some(Drag::Tab(TabDrag {
                 target: Some(TabDrop::TerminalStrip),

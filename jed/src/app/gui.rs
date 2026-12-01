@@ -1067,6 +1067,17 @@ impl App {
         (h > 0).then_some(Rect::new(0, 0, cols, h))
     }
 
+    /// The hidden terminal area's strip to shade while a shell tab's drag targets it: the same
+    /// rect `terminal_strip` computes, `None` unless a shell dragged over the strip would dock
+    /// there. The frontend paints it (the TUI's `drawn_terminal_strip_shade` reads its hit map
+    /// instead, since its strip sits in the screen's coordinates).
+    pub fn terminal_strip_shade(&self, cols: u16, rows: u16) -> Option<Rect> {
+        match &self.drag {
+            Some(Drag::Tab(d)) if d.target == Some(TabDrop::TerminalStrip) => self.terminal_strip(cols, rows),
+            _ => None,
+        }
+    }
+
     /// The height `layout::compute_with` would give the terminal area in a `rows`-tall column
     /// (its own cells; the GUI has no status bar row): `terminal_height` clamped so the editor
     /// keeps `MIN_EDITOR_HEIGHT` rows and the area its `MIN_TERMINAL_HEIGHT`.

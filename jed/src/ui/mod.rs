@@ -612,7 +612,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         .groups
         .iter()
         .filter_map(|g| app.tab_drop_shade(g.id, g.editor))
-        .chain(app.terminal_strip_shade())
+        .chain(app.drawn_terminal_strip_shade())
         .collect();
     if !shades.is_empty() {
         let out = f.buffer_mut();
