@@ -1,8 +1,9 @@
 //! The Markdown preview's model: CommonMark + GFM (tables, strikethrough, task lists, YAML front
-//! matter) parsed with `pulldown-cmark` and laid out to a width as lines of styled spans. No app
-//! state and nothing drawn: spans carry a theme key (`markdown.*`, see `Theme::dark_plus`) plus
-//! bold / italic / strikethrough flags, and `ui` turns them into styles. `render(text, width)` is
-//! called again when the width changes.
+//! matter) parsed once into the width-independent `Blocks` (`markdown_blocks.rs`, `parse`) and laid
+//! out to a width as lines of styled spans (`layout`). No app state and nothing drawn: spans carry
+//! a theme key (`markdown.*`, see `Theme::dark_plus`) plus bold / italic / strikethrough flags, and
+//! `ui` turns them into styles. `render(text, width)` = `layout(&parse(text), width)`, called again
+//! when the width changes; jed-gui typesets the same `Blocks` in pixels.
 //!
 //! Code blocks (`Builder::code_block`) are drawn on a background: every span of a code line has
 //! `SpanStyle::block` set (the UI patches the `markdown.codeblock` background under its key's
@@ -17,8 +18,9 @@
 //! and cell text wraps inside them. If even that does not fit, the lines are wider than the view:
 //! `Doc::overflows` / `Doc::max_width` say so, and the preview scrolls horizontally.
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+pub use crate::markdown_blocks::{Align, Block, Blocks, Inline, parse};
 
 /// How a span is drawn: a theme key and inline flags (the theme can't express nesting).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -114,22 +116,20 @@ impl Doc {
 
 /// Parses `text` and lays it out to `width` columns (at least 1).
 pub fn render(text: &str, width: usize) -> Doc {
-    let opts = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    layout(&parse(text), width)
+}
+
+/// Lays parsed blocks out to `width` columns (at least 1) as lines of styled spans.
+pub fn layout(blocks: &Blocks, width: usize) -> Doc {
     let mut b = Builder::new(width.max(1));
-    for ev in Parser::new_ext(text, opts) {
-        b.event(ev);
-    }
-    b.flush_run(Kind::Text);
+    b.blocks(&blocks.blocks);
     Doc { lines: b.lines }
 }
 
 type Chars = Vec<(char, SpanStyle)>;
 
 /// Code blocks over this many bytes are not highlighted.
-const HIGHLIGHT_LIMIT: usize = 64 * 1024;
+pub(crate) const HIGHLIGHT_LIMIT: usize = 64 * 1024;
 /// The narrowest a shrunk table column gets (or its widest character, or its natural width).
 const MIN_COL: usize = 3;
 
@@ -145,66 +145,50 @@ enum Cont {
     },
 }
 
-enum Inline {
-    Link { url: String, start: usize },
-    Image { url: String },
-}
-
-struct ListB {
-    /// The next number (ordered) or `None` (bullets).
-    next: Option<u64>,
-    items: usize,
-}
-
-#[derive(Default)]
-struct TableB {
-    aligns: Vec<Alignment>,
-    rows: Vec<Vec<Vec<Span>>>,
-    row: Vec<Vec<Span>>,
-}
-
 struct Builder {
     width: usize,
     lines: Vec<Line>,
     stack: Vec<Cont>,
-    run: Chars,
-    bold: u32,
-    italic: u32,
-    strike: u32,
-    heading: Option<u8>,
-    inline: Vec<Inline>,
-    lists: Vec<ListB>,
+    /// How many lists enclose the block being laid out.
+    lists: usize,
     last_blank: bool,
-    code: Option<(String, String)>,
-    html: Option<String>,
-    meta: Option<String>,
-    table: Option<TableB>,
-}
-
-fn level(l: HeadingLevel) -> u8 {
-    match l {
-        HeadingLevel::H1 => 1,
-        HeadingLevel::H2 => 2,
-        HeadingLevel::H3 => 3,
-        HeadingLevel::H4 => 4,
-        HeadingLevel::H5 => 5,
-        HeadingLevel::H6 => 6,
-    }
 }
 
 fn heading_key(n: u8) -> &'static str {
-    [
-        "markdown.h1",
-        "markdown.h2",
-        "markdown.h3",
-        "markdown.h4",
-        "markdown.h5",
-        "markdown.h6",
-    ][usize::from(n - 1)]
+    crate::markdown_blocks::heading_key(n)
 }
 
 fn cw(c: char) -> usize {
     c.width().unwrap_or(0)
+}
+
+/// The inlines as styled chars. A link is followed by its target in `markdown.url` (unless its
+/// text is the target); an image's alt text, in brackets, always is.
+fn chars_of(inlines: &[Inline]) -> Chars {
+    let mut out: Chars = Vec::new();
+    let mut i = 0;
+    while i < inlines.len() {
+        let first = &inlines[i];
+        let mut j = i;
+        while j < inlines.len() && inlines[j].url == first.url && inlines[j].image == first.image {
+            j += 1;
+        }
+        let start = out.len();
+        for inl in &inlines[i..j] {
+            out.extend(inl.text.chars().map(|c| (c, inl.style)));
+        }
+        if let Some(url) = &first.url
+            && !url.is_empty()
+        {
+            let same = !first.image && out[start..].iter().map(|(c, _)| *c).eq(url.chars());
+            if !same {
+                let st = SpanStyle::key("markdown.url");
+                out.extend(format!(" ({url})").chars().map(|c| (c, st)));
+            }
+        }
+        i = j;
+    }
+    out
 }
 
 impl Builder {
@@ -213,289 +197,117 @@ impl Builder {
             width,
             lines: Vec::new(),
             stack: Vec::new(),
-            run: Vec::new(),
-            bold: 0,
-            italic: 0,
-            strike: 0,
-            heading: None,
-            inline: Vec::new(),
-            lists: Vec::new(),
+            lists: 0,
             last_blank: false,
-            code: None,
-            html: None,
-            meta: None,
-            table: None,
         }
     }
 
-    fn cur(&self) -> SpanStyle {
-        let key = if !self.inline.is_empty() {
-            "markdown.link"
-        } else if let Some(n) = self.heading {
-            heading_key(n)
-        } else {
-            "markdown.text"
-        };
-        SpanStyle {
-            key,
-            bold: self.bold > 0,
-            italic: self.italic > 0,
-            strike: self.strike > 0,
-            block: false,
+    fn blocks(&mut self, blocks: &[Block]) {
+        for b in blocks {
+            self.block(b);
         }
     }
 
-    fn push_text(&mut self, text: &str, style: SpanStyle) {
-        self.run
-            .extend(text.chars().map(|c| (if c.is_whitespace() { ' ' } else { c }, style)));
-    }
-
-    fn event(&mut self, ev: Event) {
-        match ev {
-            Event::Start(tag) => self.start(tag),
-            Event::End(tag) => self.end(tag),
-            Event::Text(t) => {
-                if let Some((_, body)) = &mut self.code {
-                    body.push_str(&t);
-                } else if let Some(h) = &mut self.html {
-                    h.push_str(&t);
-                } else if let Some(m) = &mut self.meta {
-                    m.push_str(&t);
-                } else {
-                    let st = self.cur();
-                    self.push_text(&t, st);
+    fn block(&mut self, b: &Block) {
+        match b {
+            Block::Heading { level: n, inlines, .. } => {
+                self.gap();
+                let mut run: Chars = Vec::new();
+                if *n >= 3 {
+                    let st = SpanStyle::key("markdown.muted");
+                    run.extend(format!("{} ", "#".repeat(usize::from(*n))).chars().map(|c| (c, st)));
+                }
+                run.extend(chars_of(inlines));
+                self.flush(&run, Kind::Heading(*n));
+                if *n <= 2 {
+                    let ch = if *n == 1 { "═" } else { "─" };
+                    let w = self.avail();
+                    self.emit(vec![Span::new(ch.repeat(w), heading_key(*n))], Kind::HeadingRule(*n));
                 }
             }
-            Event::Code(t) => {
-                let mut st = self.cur();
-                st.key = "markdown.code";
-                self.push_text(&t, st);
-            }
-            Event::Html(t) => {
-                if let Some(h) = &mut self.html {
-                    h.push_str(&t);
+            Block::Paragraph { inlines, tight, .. } => {
+                if !*tight {
+                    // A loose list's later items are separated by a blank line.
+                    if matches!(
+                        self.stack.last(),
+                        Some(Cont::Item {
+                            used: false,
+                            first: false,
+                            ..
+                        })
+                    ) {
+                        if !self.last_blank {
+                            self.blank();
+                        }
+                    } else {
+                        self.gap();
+                    }
                 }
+                self.flush(&chars_of(inlines), Kind::Text);
             }
-            Event::InlineHtml(t) => {
-                let mut st = self.cur();
-                st.key = "markdown.muted";
-                self.push_text(&t, st);
+            Block::Quote { blocks, .. } => {
+                self.gap();
+                self.stack.push(Cont::Quote { used: false });
+                self.blocks(blocks);
+                self.stack.pop();
             }
-            Event::SoftBreak => {
-                let st = self.cur();
-                self.run.push((' ', st));
+            Block::List { start, items, .. } => {
+                if !matches!(self.stack.last(), Some(Cont::Item { .. })) {
+                    self.gap();
+                }
+                let depth = self.lists;
+                self.lists += 1;
+                let mut next = *start;
+                for (n, item) in items.iter().enumerate() {
+                    let mut marker = match &mut next {
+                        Some(k) => {
+                            let m = format!("{k}. ");
+                            *k += 1;
+                            m
+                        }
+                        None => format!("{} ", ["•", "◦", "▪"][depth % 3]),
+                    };
+                    if let Some(done) = item.task {
+                        marker = (if done { "☑ " } else { "☐ " }).to_string();
+                    }
+                    self.stack.push(Cont::Item {
+                        width: marker.width(),
+                        marker: vec![Span::new(marker, "markdown.bullet")],
+                        used: false,
+                        first: n == 0,
+                    });
+                    self.blocks(&item.blocks);
+                    self.stack.pop();
+                }
+                self.lists -= 1;
             }
-            Event::HardBreak => {
-                let st = self.cur();
-                self.run.push(('\n', st));
+            Block::Code { lang, lines, .. } => {
+                self.gap();
+                self.code_block(lang, lines);
             }
-            Event::Rule => {
-                self.flush_run(Kind::Text);
+            Block::Html { text, .. } => {
+                self.gap();
+                self.raw_lines(text, "markdown.muted", Kind::Html);
+            }
+            Block::FrontMatter { text, .. } => {
+                self.gap();
+                self.raw_lines(text, "markdown.muted", Kind::FrontMatter);
+            }
+            Block::Rule { .. } => {
                 self.gap();
                 let w = self.avail();
                 self.emit(vec![Span::new("─".repeat(w), "markdown.rule")], Kind::Rule);
             }
-            Event::TaskListMarker(done) => {
-                if let Some(Cont::Item { marker, width, .. }) = self.stack.last_mut() {
-                    let m = if done { "☑ " } else { "☐ " };
-                    *marker = vec![Span::new(m, "markdown.bullet")];
-                    *width = m.width();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn start(&mut self, tag: Tag) {
-        match tag {
-            Tag::Paragraph => {
-                self.flush_run(Kind::Text);
-                // A loose list's later items are separated by a blank line.
-                if matches!(
-                    self.stack.last(),
-                    Some(Cont::Item {
-                        used: false,
-                        first: false,
-                        ..
-                    })
-                ) {
-                    if !self.last_blank {
-                        self.blank();
-                    }
-                } else {
-                    self.gap();
-                }
-            }
-            Tag::Heading { level: l, .. } => {
-                self.flush_run(Kind::Text);
+            Block::Table {
+                aligns, header, rows, ..
+            } => {
                 self.gap();
-                let n = level(l);
-                self.heading = Some(n);
-                if n >= 3 {
-                    self.push_text(
-                        &format!("{} ", "#".repeat(usize::from(n))),
-                        SpanStyle::key("markdown.muted"),
-                    );
-                }
+                let all: Vec<Vec<Chars>> = std::iter::once(header)
+                    .chain(rows.iter())
+                    .map(|r| r.iter().map(|c| chars_of(c)).collect())
+                    .collect();
+                self.table(aligns, &all);
             }
-            Tag::BlockQuote(_) => {
-                self.flush_run(Kind::Text);
-                self.gap();
-                self.stack.push(Cont::Quote { used: false });
-            }
-            Tag::CodeBlock(kind) => {
-                self.flush_run(Kind::Text);
-                let lang = match kind {
-                    CodeBlockKind::Fenced(l) => l.split_whitespace().next().unwrap_or("").to_string(),
-                    CodeBlockKind::Indented => String::new(),
-                };
-                self.code = Some((lang, String::new()));
-            }
-            Tag::HtmlBlock => {
-                self.flush_run(Kind::Text);
-                self.html = Some(String::new());
-            }
-            Tag::MetadataBlock(_) => self.meta = Some(String::new()),
-            Tag::List(start) => {
-                self.flush_run(Kind::Text);
-                if !matches!(self.stack.last(), Some(Cont::Item { .. })) {
-                    self.gap();
-                }
-                self.lists.push(ListB { next: start, items: 0 });
-            }
-            Tag::Item => {
-                self.flush_run(Kind::Text);
-                let depth = self.lists.len().saturating_sub(1);
-                let (marker, first) = match self.lists.last_mut() {
-                    Some(l) => {
-                        l.items += 1;
-                        let m = match &mut l.next {
-                            Some(n) => {
-                                let m = format!("{n}. ");
-                                *n += 1;
-                                m
-                            }
-                            None => format!("{} ", ["•", "◦", "▪"][depth % 3]),
-                        };
-                        (m, l.items == 1)
-                    }
-                    None => ("• ".to_string(), true),
-                };
-                self.stack.push(Cont::Item {
-                    width: marker.width(),
-                    marker: vec![Span::new(marker, "markdown.bullet")],
-                    used: false,
-                    first,
-                });
-            }
-            Tag::Table(aligns) => {
-                self.flush_run(Kind::Text);
-                self.table = Some(TableB {
-                    aligns,
-                    ..Default::default()
-                });
-            }
-            Tag::Emphasis => self.italic += 1,
-            Tag::Strong => self.bold += 1,
-            Tag::Strikethrough => self.strike += 1,
-            Tag::Link { dest_url, .. } => {
-                let start = self.run.len();
-                self.inline.push(Inline::Link {
-                    url: dest_url.to_string(),
-                    start,
-                });
-            }
-            Tag::Image { dest_url, .. } => {
-                self.push_text("[", SpanStyle::key("markdown.link"));
-                self.inline.push(Inline::Image {
-                    url: dest_url.to_string(),
-                });
-            }
-            _ => {}
-        }
-    }
-
-    fn end(&mut self, tag: TagEnd) {
-        match tag {
-            TagEnd::Paragraph => self.flush_run(Kind::Text),
-            TagEnd::Heading(l) => {
-                let n = level(l);
-                self.flush_run(Kind::Heading(n));
-                self.heading = None;
-                if n <= 2 {
-                    let ch = if n == 1 { "═" } else { "─" };
-                    let w = self.avail();
-                    self.emit(vec![Span::new(ch.repeat(w), heading_key(n))], Kind::HeadingRule(n));
-                }
-            }
-            TagEnd::BlockQuote(_) => {
-                self.flush_run(Kind::Text);
-                self.stack.pop();
-            }
-            TagEnd::CodeBlock => {
-                if let Some((lang, body)) = self.code.take() {
-                    self.gap();
-                    self.code_block(&lang, &body);
-                }
-            }
-            TagEnd::HtmlBlock => {
-                if let Some(h) = self.html.take() {
-                    self.gap();
-                    self.raw_lines(h.trim_end_matches('\n'), "markdown.muted", Kind::Html);
-                }
-            }
-            TagEnd::MetadataBlock(_) => {
-                if let Some(m) = self.meta.take() {
-                    self.gap();
-                    self.raw_lines(m.trim_end_matches('\n'), "markdown.muted", Kind::FrontMatter);
-                }
-            }
-            TagEnd::List(_) => {
-                self.flush_run(Kind::Text);
-                self.lists.pop();
-            }
-            TagEnd::Item => {
-                self.flush_run(Kind::Text);
-                self.stack.pop();
-            }
-            TagEnd::Table => {
-                if let Some(t) = self.table.take() {
-                    self.gap();
-                    self.table(&t.aligns, &t.rows);
-                }
-            }
-            TagEnd::TableCell => {
-                let run = std::mem::take(&mut self.run);
-                if let Some(t) = &mut self.table {
-                    t.row.push(to_spans(&run));
-                }
-            }
-            TagEnd::TableHead | TagEnd::TableRow => {
-                if let Some(t) = &mut self.table {
-                    let row = std::mem::take(&mut t.row);
-                    t.rows.push(row);
-                }
-            }
-            TagEnd::Emphasis => self.italic = self.italic.saturating_sub(1),
-            TagEnd::Strong => self.bold = self.bold.saturating_sub(1),
-            TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
-            TagEnd::Link => {
-                if let Some(Inline::Link { url, start }) = self.inline.pop() {
-                    let same = self.run[start..].iter().map(|(c, _)| *c).eq(url.chars());
-                    if !same && !url.is_empty() {
-                        self.push_text(&format!(" ({url})"), SpanStyle::key("markdown.url"));
-                    }
-                }
-            }
-            TagEnd::Image => {
-                if let Some(Inline::Image { url }) = self.inline.pop() {
-                    self.push_text("]", SpanStyle::key("markdown.link"));
-                    if !url.is_empty() {
-                        self.push_text(&format!(" ({url})"), SpanStyle::key("markdown.url"));
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
@@ -503,7 +315,7 @@ impl Builder {
 
     /// A code block: a label row (`lang`, the fence's first word) and the source lines wrapped to
     /// the content width, each padded to the full width on the block background.
-    fn code_block(&mut self, lang: &str, body: &str) {
+    fn code_block(&mut self, lang: &str, lines: &[Vec<Span>]) {
         let avail = self.avail();
         let cwid = avail.saturating_sub(2).max(1);
         let plain = SpanStyle {
@@ -530,34 +342,11 @@ impl Builder {
             ];
             self.emit(spans, Kind::CodeLabel);
         }
-        let body = body.trim_end_matches('\n').replace('\r', "");
-        let spans = language_of(lang)
-            .filter(|_| body.len() <= HIGHLIGHT_LIMIT)
-            .map(|l| crate::syntax::highlight_text(l, &body))
-            .unwrap_or_default();
-        let mut next = 0; // index into `spans`
-        let mut off = 0; // byte offset of the current line in `body`
-        for src in body.split('\n') {
-            let mut chars: Chars = Vec::new();
-            for (i, c) in src.char_indices() {
-                let at = off + i;
-                while next < spans.len() && spans[next].end.0 <= at {
-                    next += 1;
-                }
-                let st = match spans.get(next) {
-                    Some(sp) if sp.start.0 <= at => SpanStyle {
-                        block: true,
-                        ..SpanStyle::key(crate::syntax::KEYS[sp.highlight.index()])
-                    },
-                    _ => plain,
-                };
-                if c == '\t' {
-                    chars.extend([(' ', st); 4]);
-                } else {
-                    chars.push((c, st));
-                }
-            }
-            off += src.len() + 1;
+        for src in lines {
+            let chars: Chars = src
+                .iter()
+                .flat_map(|s| s.text.chars().map(move |c| (c, s.style)))
+                .collect();
             for mut piece in hard_wrap_chars(&chars, cwid) {
                 let w: usize = piece.iter().map(|(c, _)| cw(*c)).sum();
                 piece.insert(0, (' ', plain));
@@ -569,7 +358,7 @@ impl Builder {
 
     /// A GFM table as a box-drawn grid (see the module doc for shrinking and overflow). `rows[0]`
     /// is the header.
-    fn table(&mut self, aligns: &[Alignment], rows: &[Vec<Vec<Span>>]) {
+    fn table(&mut self, aligns: &[Align], rows: &[Vec<Chars>]) {
         let n = aligns.len().max(rows.first().map_or(0, Vec::len));
         if rows.is_empty() || n == 0 {
             return;
@@ -582,15 +371,17 @@ impl Builder {
                 (0..n)
                     .map(|c| {
                         row.get(c)
-                            .map(|spans| {
-                                spans
+                            .map(|chars| {
+                                chars
                                     .iter()
-                                    .flat_map(|s| {
-                                        let st = SpanStyle {
-                                            bold: s.style.bold || r == 0,
-                                            ..s.style
-                                        };
-                                        s.text.chars().map(move |ch| (ch, st))
+                                    .map(|&(ch, st)| {
+                                        (
+                                            ch,
+                                            SpanStyle {
+                                                bold: st.bold || r == 0,
+                                                ..st
+                                            },
+                                        )
                                     })
                                     .collect()
                             })
@@ -650,8 +441,8 @@ impl Builder {
                     let line = wrapped[c].get(i).unwrap_or(&empty);
                     let pad = w.saturating_sub(line_w(line));
                     let (left, right) = match aligns.get(c) {
-                        Some(Alignment::Right) => (pad, 0),
-                        Some(Alignment::Center) => (pad / 2, pad - pad / 2),
+                        Some(Align::Right) => (pad, 0),
+                        Some(Align::Center) => (pad / 2, pad - pad / 2),
                         _ => (0, pad),
                     };
                     push_merged(&mut spans, &" ".repeat(left + 1), text);
@@ -749,14 +540,13 @@ impl Builder {
         self.blank();
     }
 
-    /// Wraps the pending inline run into lines.
-    fn flush_run(&mut self, kind: Kind) {
-        if self.run.is_empty() || self.table.is_some() {
-            return; // a table cell's run is taken by `TagEnd::TableCell`
+    /// Wraps an inline run into lines.
+    fn flush(&mut self, run: &[(char, SpanStyle)], kind: Kind) {
+        if run.is_empty() {
+            return;
         }
-        let run = std::mem::take(&mut self.run);
         let avail = self.avail();
-        for line in wrap(&run, avail) {
+        for line in wrap(run, avail) {
             self.emit(to_spans(&line), kind);
         }
     }
@@ -802,7 +592,7 @@ fn hard_wrap_chars(chars: &[(char, SpanStyle)], width: usize) -> Vec<Chars> {
 
 /// The language a fence's info string names: its first word (`rust,ignore`, `{.rust}`, `Rust`) as
 /// a language id, a common alias or a file extension; `None`: plain code.
-fn language_of(info: &str) -> Option<crate::syntax::Language> {
+pub(crate) fn language_of(info: &str) -> Option<crate::syntax::Language> {
     use crate::syntax::Language;
     let word = info
         .trim_start_matches(['{', '.'])

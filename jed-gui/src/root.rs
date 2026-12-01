@@ -4,17 +4,19 @@
 //! A turn is `before_frame`, a `notify` when something asked for a redraw, then `end_turn`; the
 //! editor element calls `after_frame` once it has painted.
 
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AsyncApp, Context, FocusHandle, Focusable, Font, IntoElement, KeyDownEvent, Modifiers, Pixels, Point, Render, Task,
-    TextSystem, WeakEntity, Window, div, point, prelude::*, px,
+    AsyncApp, Bounds, Context, FocusHandle, Focusable, Font, IntoElement, KeyDownEvent, Modifiers, Pixels, Point,
+    Render, Task, TextSystem, WeakEntity, Window, div, point, prelude::*, px,
 };
 use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
 use jed::gui::pos::ByteIdx;
 use jed::gui::{
-    App, EventSource, MouseAction, MouseTarget, Rect, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit,
-    SidePoint,
+    App, EventSource, GroupId, MouseAction, MouseTarget, Rect, ScrollTarget, SearchInput, SearchPart, SearchPoint,
+    SideHit, SidePoint,
 };
 use tokio::sync::Notify;
 
@@ -77,6 +79,11 @@ pub struct Root {
     /// Wheel movement not yet worth a whole notch.
     pub(crate) wheel_residue: f32,
     shut_down: bool,
+    /// Each group's Markdown preview as last typeset (gui-i4), the sideways scroll of its wide
+    /// tables, and the group a selection drag of one is in.
+    pub(crate) md: HashMap<GroupId, Rc<crate::markdown::MdLayout>>,
+    pub(crate) md_x: HashMap<GroupId, Pixels>,
+    md_drag: Option<GroupId>,
     /// fontconfig's `monospace` family, found at start-up (`font::system_monospace`).
     pub system_mono: Option<String>,
     /// The `font_family` setting last resolved and the editor font it gave.
@@ -111,6 +118,9 @@ impl Root {
             poke,
             wheel_residue: 0.,
             shut_down: false,
+            md: HashMap::new(),
+            md_x: HashMap::new(),
+            md_drag: None,
             system_mono: None,
             font: None,
             _loop: task,
@@ -234,6 +244,9 @@ impl Root {
         };
         if matches!(what, Pointer::Down | Pointer::Right | Pointer::Middle) {
             window.focus(&self.focus, cx);
+        }
+        if self.markdown_pointer(what, position, &modifiers, &frame, cx) {
+            return;
         }
         let (x, y) = frame.window_cell_at(position);
         let kind = match what {
@@ -487,11 +500,166 @@ impl Root {
         }
     }
 
+    /// Drops the typeset previews and sideways scrolls of groups not in `shown` (closed, or
+    /// showing another tab).
+    pub(crate) fn forget_markdown(&mut self, shown: &[GroupId]) {
+        self.md.retain(|g, _| shown.contains(g));
+        self.md_x.retain(|g, _| shown.contains(g));
+    }
+
+    /// Group `g`'s Markdown preview typeset into `area`: the cached layout while the document,
+    /// width, font and colours stand, else a fresh one. Applies the scroll (the source's, once;
+    /// clamped to the document) and hands the clamped scroll back to the tab.
+    pub(crate) fn typeset_markdown(
+        &mut self,
+        g: GroupId,
+        area: Bounds<Pixels>,
+        ui_font: &Font,
+        metrics: &Metrics,
+        system: &gpui::WindowTextSystem,
+    ) -> Option<crate::editor::LaidMarkdown> {
+        use crate::markdown::{self, Fonts, PageColors};
+        let view = self.app.group_markdown(g)?;
+        let fonts = Fonts {
+            body: ui_font.clone(),
+            mono: metrics.font.clone(),
+        };
+        let size = f32::from(metrics.font_size);
+        let theme = &self.app.theme;
+        let k = markdown::key(view.tab, view.revision, area.size.width, size, &fonts, theme);
+        let layout = match self.md.get(&g) {
+            Some(l) if *l.key() == k => l.clone(),
+            _ => {
+                let l = Rc::new(markdown::layout(
+                    &view.blocks,
+                    theme,
+                    system,
+                    &fonts,
+                    size,
+                    area.size.width,
+                    k,
+                ));
+                self.md.insert(g, l.clone());
+                l
+            }
+        };
+        let mut sy = px(view.scroll);
+        if let Some(line) = view.follow {
+            sy = layout.y_of_line(line);
+        }
+        let sy = sy.clamp(px(0.), layout.max_scroll_y(area.size.height));
+        let sx = self
+            .md_x
+            .get(&g)
+            .copied()
+            .unwrap_or_default()
+            .min(layout.max_scroll_x());
+        let page = theme
+            .neutral("editor")
+            .bg
+            .map_or_else(Default::default, crate::editor::hsla);
+        let selection = theme
+            .neutral("editor.selection")
+            .bg
+            .map_or_else(Default::default, crate::editor::hsla);
+        self.app.markdown_set_scroll(g, f32::from(sy));
+        Some(crate::editor::LaidMarkdown {
+            layout,
+            sx,
+            sy,
+            selection: view.selection,
+            colors: PageColors { bg: page, selection },
+        })
+    }
+
+    /// The pointer over a Markdown preview (gui-i4): a press starts a selection of the rendered
+    /// text, a drag extends it, the release ends it. True when it took the event.
+    fn markdown_pointer(
+        &mut self,
+        what: Pointer,
+        position: Point<Pixels>,
+        modifiers: &Modifiers,
+        frame: &Frame,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if what == Pointer::Drag
+            && let Some(g) = self.md_drag
+        {
+            if let (Some(lay), Some(area)) = (self.md.get(&g).cloned(), markdown_area(frame, g)) {
+                let (at, sx) = self.md_point(g, &lay, area, position);
+                if let Some(off) = lay.offset_at(at, sx, false) {
+                    self.app.markdown_extend(g, off);
+                    self.turn(cx);
+                }
+            }
+            return true;
+        }
+        if what == Pointer::Up && self.md_drag.take().is_some() {
+            return true;
+        }
+        if what != Pointer::Down {
+            return false;
+        }
+        let Some((g, area)) = markdown_group_at(frame, position) else {
+            return false;
+        };
+        let Some(lay) = self.md.get(&g).cloned() else {
+            return false;
+        };
+        let (at, sx) = self.md_point(g, &lay, area, position);
+        let off = lay.offset_at(at, sx, true);
+        self.app.markdown_press(g, off, modifiers.shift);
+        self.md_drag = Some(g);
+        self.turn(cx);
+        true
+    }
+
+    /// `position` as a point in group `g`'s typeset document and its sideways scroll.
+    fn md_point(
+        &self,
+        g: GroupId,
+        lay: &crate::markdown::MdLayout,
+        area: Bounds<Pixels>,
+        position: Point<Pixels>,
+    ) -> (Point<Pixels>, Pixels) {
+        let sy = self
+            .app
+            .markdown_scroll(g)
+            .map_or(px(0.), |s| px(s).min(lay.max_scroll_y(area.size.height)));
+        let sx = self.md_x.get(&g).copied().unwrap_or_default().min(lay.max_scroll_x());
+        (position - area.origin + point(px(0.), sy), sx)
+    }
+
+    /// The wheel over a Markdown preview scrolls it (sideways with Shift, by tables'
+    /// overflow): true when `position` is over one.
+    fn markdown_wheel(&mut self, notches: f32, position: Point<Pixels>, modifiers: Modifiers, frame: &Frame) -> bool {
+        let Some((g, area)) = markdown_group_at(frame, position) else {
+            return false;
+        };
+        let Some(lay) = self.md.get(&g).cloned() else {
+            return true;
+        };
+        let step = frame.metrics.line_height * 3. * notches;
+        if modifiers.shift {
+            let x = (self.md_x.get(&g).copied().unwrap_or_default() - step).clamp(px(0.), lay.max_scroll_x());
+            self.md_x.insert(g, x);
+        } else {
+            let now = px(self.app.markdown_scroll(g).unwrap_or(0.));
+            let to = (now - step).clamp(px(0.), lay.max_scroll_y(area.size.height));
+            self.app.markdown_scroll_by(g, f32::from(to - now));
+        }
+        true
+    }
+
     /// The wheel over the editor: `notches` (positive: content moves down, scrolling up).
     pub fn wheel(&mut self, notches: f32, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
         let Some(frame) = self.frame.clone() else {
             return;
         };
+        if self.markdown_wheel(notches, position, modifiers, &frame) {
+            self.turn(cx);
+            return;
+        }
         self.wheel_residue += notches;
         let whole = self.wheel_residue.trunc();
         self.wheel_residue -= whole;
@@ -662,4 +830,19 @@ async fn run_loop(this: WeakEntity<Root>, cx: &mut AsyncApp, mut events: EventSo
             return;
         }
     }
+}
+
+/// The editor area (window pixels) of group `g` when it shows a Markdown preview.
+fn markdown_area(frame: &Frame, g: GroupId) -> Option<Bounds<Pixels>> {
+    let gf = frame.layout.group(g)?;
+    (gf.content == jed::gui::GroupContent::Markdown)
+        .then(|| crate::editor::cell_bounds(frame.origin, &frame.metrics, gf.editor))
+}
+
+/// The group whose Markdown preview is under `position`, and its area.
+fn markdown_group_at(frame: &Frame, position: Point<Pixels>) -> Option<(GroupId, Bounds<Pixels>)> {
+    frame.layout.groups.iter().find_map(|gf| {
+        let area = markdown_area(frame, gf.id)?;
+        area.contains(&position).then_some((gf.id, area))
+    })
 }

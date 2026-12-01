@@ -69,6 +69,13 @@ impl Theme {
         Self { styles, terminal }
     }
 
+    /// This theme with `key` set to `style`.
+    pub fn with(mut self, key: &'static str, style: Neutral) -> Self {
+        let truecolor = self.terminal.truecolor;
+        self.styles.insert(key, (style, style.to_ratatui(truecolor)));
+        self
+    }
+
     /// Whether the theme was built for a 24-bit colour terminal.
     pub fn truecolor(&self) -> bool {
         self.terminal.truecolor

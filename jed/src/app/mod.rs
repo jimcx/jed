@@ -81,8 +81,8 @@ mod touch;
 mod workspace_search;
 
 pub use gui::{
-    ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupFrame, SideBar, SideExplorer, SidePoint,
-    SideScm, SideTools, Wake, WorkspaceFrame,
+    ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupFrame, MarkdownView, SideBar, SideExplorer,
+    SidePoint, SideScm, SideTools, Wake, WorkspaceFrame,
 };
 pub use gui_popups::EditorPopups;
 pub use mode::Mode;
@@ -394,6 +394,9 @@ pub struct App {
     /// its stream on every `watch` and pegs `fseventsd`) and tests that exercise file-change
     /// detection turn it back on with `enable_file_watching`.
     watch_files: bool,
+    /// A frontend that selects a Markdown preview's rendered text by pointer (`begin`): Select
+    /// All selects it whole (`MarkdownTab::rich`) too.
+    gui: bool,
     /// Whether `start` opens one terminal in the terminal area (a normal run: `main` turns it on;
     /// off by default so the many test apps spawn no shells; tests of the startup terminal set it
     /// before `test_start`). Never in single file mode.
@@ -678,6 +681,7 @@ impl App {
             rx,
             touch_hold: None,
             watch_files: !cfg!(test),
+            gui: false,
             startup_terminal: false,
             watcher: None,
             fs_pending: HashSet::new(),
@@ -2315,6 +2319,7 @@ impl App {
     /// (`AppEvent::View(ViewEvent::MarkdownRendered)`): for tests of stale results.
     pub fn test_markdown_rendered(&mut self, tab: u64, generation: u64, width: usize, revision: u64, text: &str) {
         let doc = crate::markdown::render(text, width);
+        let blocks = std::sync::Arc::new(crate::markdown::parse(text));
         self.handle_app_event(AppEvent::View(hex::ViewEvent::MarkdownRendered {
             tab,
             generation,
@@ -2322,6 +2327,7 @@ impl App {
             revision,
             text: text.into(),
             doc,
+            blocks,
         }));
     }
 

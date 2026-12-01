@@ -132,9 +132,11 @@ impl App {
                 buf.rope.to_string().into()
             };
             state.renders += 1;
+            let known = (target == m.revision).then(|| m.blocks.clone());
             if text.len() <= SYNC_LIMIT {
                 let doc = markdown::render(&text, width);
-                m.apply(text, doc, width, target);
+                let blocks = known.unwrap_or_else(|| Arc::new(markdown::parse(&text)));
+                m.apply(text, doc, blocks, width, target);
                 *redraw = true;
             } else if runtime {
                 m.generation += 1;
@@ -143,6 +145,7 @@ impl App {
                 let tx = tx.clone();
                 tokio::task::spawn_blocking(move || {
                     let doc = markdown::render(&text, width);
+                    let blocks = known.unwrap_or_else(|| Arc::new(markdown::parse(&text)));
                     let _ = tx.send(AppEvent::View(super::hex::ViewEvent::MarkdownRendered {
                         tab,
                         generation,
@@ -150,6 +153,7 @@ impl App {
                         revision: target,
                         text,
                         doc,
+                        blocks,
                     }));
                 });
             }
@@ -157,6 +161,7 @@ impl App {
     }
 
     /// A background render finished: taken when it is the newest asked for by that tab.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn markdown_rendered(
         &mut self,
         tab: u64,
@@ -165,6 +170,7 @@ impl App {
         revision: u64,
         text: Arc<str>,
         doc: Doc,
+        blocks: Arc<markdown::Blocks>,
     ) {
         let Some(m) = self.groups.markdown_tabs_mut().find(|m| m.id == tab) else {
             return;
@@ -175,7 +181,7 @@ impl App {
             tracing::debug!(tab, generation, "markdown: stale render dropped");
             return;
         }
-        m.apply(text, doc, width, revision);
+        m.apply(text, doc, blocks, width, revision);
         self.needs_redraw = true;
     }
 
@@ -237,12 +243,18 @@ impl App {
     /// Esc (drops the selection). Every other editor command does nothing there (Cmd+C is
     /// `copy`'s). False when the active tab isn't one.
     pub(super) fn markdown_command(&mut self, cmd: Command) -> bool {
+        let gui = self.gui;
         let Some(m) = self.group_mut().active_markdown_mut() else {
             return false;
         };
         match cmd {
             Command::Move { motion, select } => m.motion(motion, select),
-            Command::SelectAll => m.select_all(),
+            Command::SelectAll => {
+                m.select_all();
+                if gui {
+                    m.rich = Some((0, m.blocks.plain_text().len()));
+                }
+            }
             Command::CancelSelection => m.anchor = None,
             _ => tracing::debug!(command = %cmd.name(), "not in a Markdown preview"),
         }

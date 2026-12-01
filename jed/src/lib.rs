@@ -137,6 +137,7 @@ mod lsp;
 #[cfg(test)]
 mod lsp_idle_stop_tests;
 mod markdown;
+mod markdown_blocks;
 #[cfg(test)]
 mod markdown_preview_tests;
 mod markdown_tab;
@@ -546,7 +547,7 @@ pub struct Loaded {
     errors: Vec<String>,
     /// `None`: the defaults (`Loaded::scratch`).
     keymap: Option<Keymap>,
-    /// A scratch start (`Loaded::scratch`): no sessions, no file watching.
+    /// A scratch start (`Loaded::scratch`): no sessions, no file watching, an in-process clipboard.
     scratch: bool,
     log: Option<logging::LevelHandle>,
     tool_logs: logs::Logs,
@@ -579,6 +580,8 @@ impl Loaded {
         if self.scratch {
             app.state_dir = None;
             app.disable_file_watching();
+            // Not the user's clipboard (nor one shared by parallel tests).
+            app.clipboard = jtui::clipboard::Clipboard::memory();
         }
         app.log = self.log;
         app.logs = self.tool_logs;
@@ -589,7 +592,7 @@ impl Loaded {
 impl Loaded {
     /// A start for tests and tools: an empty workspace in `dir` (its trust decisions in
     /// `dir/trust.toml`), `file` open if given, the default keymap and settings, no user files
-    /// read, no sessions, no file watching, no logging set up.
+    /// read, no sessions, no file watching, no logging set up, an in-process clipboard.
     ///
     /// Blocking: reads `file`.
     pub fn scratch(dir: &std::path::Path, file: Option<&std::path::Path>) -> Result<Loaded, String> {
@@ -761,6 +764,12 @@ pub fn load() -> Result<Loaded, ExitCode> {
 /// through `handle_event` / `workspace_mouse` (the pointer at a window cell), `Wake`s through
 /// `handle_wake`, `before_frame`, drawing from `workspace_frame` and `group_layout`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
 pub mod gui {
+    /// The Markdown preview's block model (`markdown_blocks.rs`) and its span styles.
+    pub mod markdown {
+        pub use crate::markdown::{Span, SpanStyle};
+        pub use crate::markdown_blocks::*;
+    }
+    pub use crate::app::MarkdownView;
     pub use crate::app::{
         ActivityItem, App, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent, GroupFrame,
         Mode, SideBar, SideExplorer, SidePoint, SideScm, SideTools, Wake, WorkspaceFrame,

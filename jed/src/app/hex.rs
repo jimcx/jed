@@ -93,6 +93,7 @@ pub(super) enum ViewEvent {
         revision: u64,
         text: std::sync::Arc<str>,
         doc: crate::markdown::Doc,
+        blocks: std::sync::Arc<crate::markdown::Blocks>,
     },
 }
 
@@ -121,7 +122,8 @@ impl App {
                 revision,
                 text,
                 doc,
-            } => self.markdown_rendered(tab, generation, width, revision, text, doc),
+                blocks,
+            } => self.markdown_rendered(tab, generation, width, revision, text, doc, blocks),
         }
     }
 }

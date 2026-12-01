@@ -2527,3 +2527,290 @@ fn gui_i_typing_into_a_hex_tab_changes_nothing(cx: &mut TestAppContext) {
     assert_eq!(state(&root, &cx), before);
     assert!(root.read_with(&cx, |r, _| r.app.active_hex().is_some()));
 }
+
+// gui-i4: Markdown preview tabs. The group shows a `GroupContent::Markdown`: jed's block model
+// typeset with gpui text (`markdown::layout`), proportional body text, scaled headings, a table
+// grid, the wheel and a pointer selection that Copy turns into the rendered text.
+
+use gpui::px;
+
+const MD: &str = "# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n\n\
+Some *emphasis* and `code` text with a [link](http://example.com/) in it.\n\n\
+```rust\nfn main() {}\n```\n\n\
+| Left | Right |\n|:-----|------:|\n| a | 1 |\n| bb | 22 |\n\n\
+- [x] done\n- [ ] todo\n\n> quoted\n";
+
+/// A window with README.md (`text`) open and its preview to the side, drawn.
+fn open_md(cx: &mut TestAppContext, text: &str) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("README.md");
+    std::fs::write(&file, text).unwrap();
+    let (root, mut cx) = open_dir(cx, dir.path(), &file);
+    run(&root, &mut cx, Command::OpenMarkdownPreview);
+    cx.run_until_parked();
+    (root, cx, dir)
+}
+
+/// The group showing the preview and its typeset document.
+fn md_group(
+    root: &Entity<Root>,
+    cx: &VisualTestContext,
+) -> (
+    jed::gui::GroupId,
+    jed::gui::Rect,
+    std::rc::Rc<crate::markdown::MdLayout>,
+) {
+    let f = layout(root, cx);
+    let g = f
+        .groups
+        .iter()
+        .find(|g| g.content == jed::gui::GroupContent::Markdown)
+        .expect("a group shows the preview");
+    let lay = root.read_with(cx, |r, _| r.md.get(&g.id).cloned()).expect("typeset");
+    (g.id, g.editor, lay)
+}
+
+/// The window point of document point (`x`, `y`) of group `g`'s preview at scroll 0.
+fn md_point(
+    root: &Entity<Root>,
+    cx: &VisualTestContext,
+    editor: jed::gui::Rect,
+    x: Pixels,
+    y: Pixels,
+) -> Point<Pixels> {
+    let origin = workspace_cell(root, cx, editor.x, editor.y);
+    let m = root.read_with(cx, |r, _| r.frame.as_ref().unwrap().metrics.clone());
+    origin - point(m.advance * 0.5, m.line_height * 0.5) + point(x, y)
+}
+
+#[gpui::test]
+fn gui_i_markdown_headings_shrink_body_is_proportional_and_code_is_monospace(cx: &mut TestAppContext) {
+    use crate::markdown::BoxKind;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, cx, _dir) = open_md(cx, MD);
+    let (_, _, lay) = md_group(&root, &cx);
+    let size_of = |n: u8| {
+        lay.boxes
+            .iter()
+            .find(|b| b.kind == BoxKind::Heading(n))
+            .unwrap_or_else(|| panic!("H{n}"))
+            .font_size
+    };
+    let sizes: Vec<Pixels> = (1..=4).map(size_of).collect();
+    assert!(sizes.windows(2).all(|w| w[0] > w[1]), "H1 > H2 > H3 > H4: {sizes:?}");
+    assert_eq!(size_of(5), size_of(6));
+    assert!(size_of(4) > size_of(5));
+    let body = lay.boxes.iter().find(|b| b.kind == BoxKind::Body).unwrap();
+    let code = lay.boxes.iter().find(|b| b.kind == BoxKind::Code).unwrap();
+    let mono = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().metrics.font.family.clone());
+    assert_ne!(body.font.family, mono, "body text is not the editor's monospace font");
+    assert_eq!(code.font.family, mono, "code blocks are");
+    assert_eq!(
+        body.font.family,
+        lay.boxes
+            .iter()
+            .find(|b| matches!(b.kind, BoxKind::Heading(_)))
+            .unwrap()
+            .font
+            .family
+    );
+}
+
+#[gpui::test]
+fn gui_i_markdown_table_columns_align_across_rows(cx: &mut TestAppContext) {
+    use crate::markdown::BoxKind;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, cx, _dir) = open_md(cx, MD);
+    let (g, _, lay) = md_group(&root, &cx);
+    // The layout's selectable boxes are the model's leaves, in order: offsets line up.
+    let plain = root.read_with(&cx, |r, _| {
+        r.app
+            .groups
+            .get(g)
+            .unwrap()
+            .active_markdown()
+            .unwrap()
+            .blocks
+            .plain_text()
+    });
+    assert_eq!(crate::markdown::plain_of(&lay), plain);
+    let cell = |row: usize, col: usize| {
+        lay.boxes
+            .iter()
+            .find(|b| matches!(b.kind, BoxKind::Cell { row: r, col: c, .. } if r == row && c == col))
+            .unwrap()
+    };
+    // The left column starts at one x in every row; the right column ends at one x.
+    assert_eq!(cell(0, 0).origin.x, cell(1, 0).origin.x);
+    assert_eq!(cell(1, 0).origin.x, cell(2, 0).origin.x);
+    assert_eq!(cell(1, 1).right_edge(), cell(2, 1).right_edge());
+    // Rows go down, columns across.
+    assert!(cell(1, 0).origin.y > cell(0, 0).origin.y);
+    assert!(cell(0, 1).origin.x > cell(0, 0).origin.x);
+}
+
+#[gpui::test]
+fn gui_i_markdown_wheel_scrolls_the_typeset_document(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let long = format!(
+        "{MD}\n{}",
+        (0..60).map(|i| format!("paragraph {i}\n\n")).collect::<String>()
+    );
+    let (root, mut cx, _dir) = open_md(cx, &long);
+    let (g, editor, lay) = md_group(&root, &cx);
+    assert!(lay.height > px(800.), "the document is taller than the window");
+    let scroll =
+        |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.markdown_scroll(g).unwrap());
+    assert_eq!(scroll(&root, &cx), 0.);
+    let at = workspace_cell(&root, &cx, editor.x + 2, editor.y + 2);
+    wheel_at(&mut cx, at, true);
+    let down = scroll(&root, &cx);
+    assert!(down > 0., "the wheel scrolled down: {down}");
+    wheel_at(&mut cx, at, false);
+    assert!(scroll(&root, &cx) < down);
+}
+
+#[gpui::test]
+fn gui_i_markdown_drag_selects_rendered_text_and_copy_yields_it(cx: &mut TestAppContext) {
+    use crate::markdown::BoxKind;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_md(cx, MD);
+    let (g, editor, lay) = md_group(&root, &cx);
+    let first = lay.boxes.iter().find(|b| b.kind == BoxKind::Heading(1)).unwrap();
+    let second = lay.boxes.iter().find(|b| b.kind == BoxKind::Heading(2)).unwrap();
+    // From inside "One" to inside "Two".
+    let from = md_point(&root, &cx, editor, first.origin.x + px(1.), first.origin.y + px(2.));
+    let to = md_point(
+        &root,
+        &cx,
+        editor,
+        second.right_edge() + px(40.),
+        second.origin.y + px(2.),
+    );
+    press(&mut cx, from, 1);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    let sel = root.read_with(&cx, |r, _| r.app.groups.get(g).unwrap().active_markdown().unwrap().rich);
+    assert!(sel.is_some(), "the drag selected");
+    assert!(lay.selection_quads(sel.unwrap()).len() >= 2, "a quad per selected line");
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.run_command(Command::Copy);
+        r.turn(cx);
+    });
+    let copied = root.update(&mut cx, |r, _| r.app.clipboard.read());
+    assert_eq!(
+        copied.as_deref().ok(),
+        Some("One\nTwo"),
+        "the rendered text, not the source's `# `"
+    );
+}
+
+#[gpui::test]
+fn gui_i_markdown_select_all_copies_the_whole_rendered_text(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_md(cx, MD);
+    let (g, ..) = md_group(&root, &cx);
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.markdown_press(g, None, false);
+        r.app.run_command(Command::SelectAll);
+        r.app.run_command(Command::Copy);
+        r.turn(cx);
+    });
+    let copied = root.update(&mut cx, |r, _| r.app.clipboard.read()).unwrap();
+    assert!(copied.starts_with("One\nTwo\nThree\n"), "{copied:?}");
+    assert!(
+        copied.contains("fn main() {}") && copied.contains("quoted"),
+        "{copied:?}"
+    );
+    assert!(!copied.contains("# "), "rendered text, not source");
+}
+
+#[gpui::test]
+fn gui_i_markdown_scroll_follows_the_source_by_block(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let long = format!(
+        "{MD}\n{}",
+        (0..60).map(|i| format!("paragraph {i}\n\n")).collect::<String>()
+    );
+    let (root, mut cx, _dir) = open_md(cx, &long);
+    let (g, editor, lay) = md_group(&root, &cx);
+    let editor_h =
+        px(f32::from(editor.height)
+            * root.read_with(&cx, |r, _| f32::from(r.frame.as_ref().unwrap().metrics.line_height)));
+    // A block well down the document, and the source line that block starts at.
+    let (line, _) = lay.tops[lay.tops.len() / 2];
+    let want = lay.y_of_line(line).clamp(px(0.), lay.max_scroll_y(editor_h));
+    assert!(want > px(0.));
+    root.update_in(&mut cx, |r, _, cx| {
+        // The source's scroll is the one the tab is told (`follow`); the sync is kept off it.
+        let m = r.app.groups.get_mut(g).unwrap().active_markdown_mut().unwrap();
+        m.follow(line, 200);
+        m.src_top = 0;
+        m.following = false;
+        r.app.request_redraw();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let got = root.read_with(&cx, |r, _| r.app.markdown_scroll(g).unwrap());
+    assert_eq!(
+        got,
+        f32::from(want),
+        "scrolled to the top of the block holding source line {line}"
+    );
+}
+
+/// Draws the window again.
+fn redraw(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    root.update_in(cx, |r, _, cx| {
+        r.app.request_redraw();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn gui_i_markdown_layout_is_cached_until_something_it_reads_changes(cx: &mut TestAppContext) {
+    use jed::gui::jtui::style::{Rgb, Style as Neutral};
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_md(cx, MD);
+    let layouts = || crate::markdown::LAYOUTS.with(|n| n.get());
+    let before = layouts();
+    redraw(&root, &mut cx);
+    redraw(&root, &mut cx);
+    assert_eq!(layouts(), before, "two more draws shaped nothing");
+    // A colour the layout bakes in (the link's) lays it out again; the page's own do not.
+    root.update(&mut cx, |r, _| {
+        let theme = std::mem::replace(&mut r.app.theme, jed::gui::Theme::dark_plus(true));
+        r.app.theme = theme.with("markdown.link", Neutral::new().fg(Rgb::hex(0x123456)));
+    });
+    redraw(&root, &mut cx);
+    assert_eq!(layouts(), before + 1, "a new link colour laid the document out once");
+    redraw(&root, &mut cx);
+    assert_eq!(layouts(), before + 1);
+}
+
+#[gpui::test]
+fn gui_i_markdown_layouts_of_groups_not_showing_a_preview_are_dropped(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_md(cx, MD);
+    let (g, ..) = md_group(&root, &cx);
+    root.update(&mut cx, |r, _| {
+        r.md_x.insert(g, px(5.));
+    });
+    // The preview tab closes (it is the active tab of its group).
+    root.update(&mut cx, |r, _| r.app.markdown_press(g, None, false));
+    run(&root, &mut cx, Command::CloseTab);
+    redraw(&root, &mut cx);
+    root.read_with(&cx, |r, _| {
+        assert!(r.md.is_empty() && r.md_x.is_empty(), "{} {}", r.md.len(), r.md_x.len());
+    });
+}

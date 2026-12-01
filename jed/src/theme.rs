@@ -31,6 +31,13 @@ impl Theme {
         &self.token_neutral
     }
 
+    /// This theme with `key` set to `style` (the token styles follow a `syntax::KEYS` key).
+    pub fn with(mut self, key: &'static str, style: Neutral) -> Self {
+        self.base = self.base.with(key, style);
+        self.token_neutral = crate::syntax::KEYS.iter().map(|k| self.base.neutral(k)).collect();
+        self
+    }
+
     /// A Markdown preview span's style: its key's style, plus the span's bold / italic /
     /// strikethrough flags, on the code block background when `block`.
     pub fn markdown_style(&self, s: &crate::markdown::SpanStyle) -> Style {

@@ -178,11 +178,22 @@ struct LaidGroup {
     diff: Option<DiffRows>,
     /// A hex tab's rows (gui-i3), likewise.
     hex: Option<HexRows>,
+    /// A Markdown preview typeset (gui-i4) with its scroll and selection.
+    md: Option<LaidMarkdown>,
     /// The tab bar's operations with their styles resolved.
     bar: Vec<(TabOp, Style)>,
     /// The splash's pieces with their styles (a group with no tabs).
     splash: Vec<(u16, u16, String, Style)>,
     shade: Option<Bounds<Pixels>>,
+}
+
+/// A Markdown preview ready to paint.
+pub(crate) struct LaidMarkdown {
+    pub(crate) layout: std::rc::Rc<crate::markdown::MdLayout>,
+    pub(crate) sx: Pixels,
+    pub(crate) sy: Pixels,
+    pub(crate) selection: Option<(usize, usize)>,
+    pub(crate) colors: crate::markdown::PageColors,
 }
 
 /// What `prepaint` hands to `paint`.
@@ -237,6 +248,7 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> Laid {
         let system = window.text_system().clone();
+        let ui_font = window.text_style().font();
         let (font, font_size) = self
             .root
             .update(cx, |root, _| (root.editor_font(&system), root.app.settings.font_size));
@@ -263,6 +275,13 @@ impl Element for EditorElement {
                 .or(shade.fg)
                 .map_or_else(Hsla::default, |c| hsla(c).opacity(0.4));
             let cursor_style = root.app.settings.cursor_style;
+            let shown: Vec<_> = layout
+                .groups
+                .iter()
+                .filter(|g| g.content == GroupContent::Markdown)
+                .map(|g| g.id)
+                .collect();
+            root.forget_markdown(&shown);
             let mut groups = Vec::new();
             let mut focused = None;
             for g in &mut layout.groups {
@@ -280,6 +299,12 @@ impl Element for EditorElement {
                     let r = root.app.group_hex(g.id, w, h);
                     g.hex = r.as_ref().map(|r| (r.text, r.hit.clone()));
                     r
+                } else {
+                    None
+                };
+                let md = if g.content == GroupContent::Markdown {
+                    let area = cell_bounds(origin, &metrics, g.editor);
+                    root.typeset_markdown(g.id, area, &ui_font, &metrics, &system)
                 } else {
                     None
                 };
@@ -330,6 +355,7 @@ impl Element for EditorElement {
                     rows,
                     diff,
                     hex,
+                    md,
                     bar,
                     splash,
                     shade: g.shade.map(|r| cell_bounds(origin, &metrics, r)),
@@ -412,14 +438,19 @@ impl Element for EditorElement {
         let m = &laid.frame.metrics;
         let editor_bg = laid.editor.bg.map_or_else(Hsla::default, hsla);
         for g in &laid.groups {
-            match (&g.rows, &g.diff, &g.hex) {
-                (Some(rows), ..) => paint_rows(rows, g.editor, m, laid, window, cx),
-                (None, Some(diff), _) => {
+            match (&g.md, &g.rows, &g.diff, &g.hex) {
+                (Some(md), ..) => md
+                    .layout
+                    .paint(g.editor, md.sx, md.sy, md.selection, md.colors, window, cx),
+                (None, Some(rows), ..) => paint_rows(rows, g.editor, m, laid, window, cx),
+                (None, None, Some(diff), _) => {
                     paint_cells(&diff.base, &diff.rows, diff.cursor, g.editor, m, laid, window, cx)
                 }
-                (None, None, Some(hex)) => paint_cells(&hex.base, &hex.rows, hex.cursor, g.editor, m, laid, window, cx),
-                // No text: the splash for an empty group; the other tab kinds are later subtasks.
-                (None, None, None) => {
+                (None, None, None, Some(hex)) => {
+                    paint_cells(&hex.base, &hex.rows, hex.cursor, g.editor, m, laid, window, cx)
+                }
+                // No text: the splash for an empty group; a shell tab is a later subtask.
+                (None, None, None, None) => {
                     window.paint_quad(fill(g.editor, editor_bg));
                     for (x, y, text, style) in &g.splash {
                         let at = (g.editor.origin.x, g.editor.origin.y + m.line_height * f32::from(*y));

@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::buffer::BufferId;
 use crate::buffer::pos::is_word_char;
 use crate::command::Motion;
-use crate::markdown::{self, Doc, Kind};
+use crate::markdown::{self, Blocks, Doc, Kind};
 use crate::scrollbar::ListScroll;
 
 /// A place in the rendered text: line index and display column (on a character boundary).
@@ -34,6 +34,16 @@ pub struct MarkdownTab {
     /// The source text as rendered.
     pub text: Arc<str>,
     pub doc: Doc,
+    /// The text's blocks (`markdown::parse`, once per source revision): what jed-gui typesets.
+    /// Empty until a big document's first render finishes.
+    pub blocks: Arc<Blocks>,
+    /// jed-gui: the scroll in pixels of its laid-out document (the terminal uses `top`), and a
+    /// source line it should scroll to at the next frame (set by `follow`).
+    pub scroll_px: f32,
+    pub gui_follow: Option<usize>,
+    /// jed-gui: the text selected by the pointer as (anchor, head) byte offsets into
+    /// `blocks.plain_text()`; `copy_text` prefers it to the cell selection.
+    pub rich: Option<(usize, usize)>,
     /// The width `doc` was laid out at.
     pub width: usize,
     /// The first row shown, the first column shown.
@@ -94,10 +104,10 @@ impl MarkdownTab {
     /// first frame fits it. Rendered now when small; a big document starts empty and counts as
     /// stale (`App::sync_markdown` renders it in the background).
     pub fn new(source: BufferId, path: Option<PathBuf>, name: String, text: Arc<str>, revision: u64) -> Self {
-        let (doc, revision) = if text.len() <= SYNC_LIMIT {
-            (markdown::render(&text, 80), revision)
+        let (doc, blocks, revision) = if text.len() <= SYNC_LIMIT {
+            (markdown::render(&text, 80), markdown::parse(&text), revision)
         } else {
-            (Doc::default(), u64::MAX)
+            (Doc::default(), Blocks::default(), u64::MAX)
         };
         Self {
             id: next_id(),
@@ -106,6 +116,10 @@ impl MarkdownTab {
             name,
             text,
             doc,
+            blocks: Arc::new(blocks),
+            scroll_px: 0.,
+            gui_follow: None,
+            rich: None,
             width: 80,
             top: 0,
             left: 0,
@@ -127,9 +141,13 @@ impl MarkdownTab {
 
     /// Takes a finished render of `text` (source `revision`, laid out at `width`): the caret
     /// stays on its line and the scroll where it was, both clamped at the next `fit`.
-    pub fn apply(&mut self, text: Arc<str>, doc: Doc, width: usize, revision: u64) {
+    pub fn apply(&mut self, text: Arc<str>, doc: Doc, blocks: Arc<Blocks>, width: usize, revision: u64) {
+        if *self.text != *text {
+            self.rich = None;
+        }
         self.text = text;
         self.doc = doc;
+        self.blocks = blocks;
         self.width = width;
         self.revision = revision;
         self.requested = None;
@@ -145,6 +163,7 @@ impl MarkdownTab {
 
     /// Scrolls to follow the source's top line `line` of `lines`, in proportion to the rows.
     pub fn follow(&mut self, line: usize, lines: usize) {
+        self.gui_follow = Some(line);
         self.top = (line * self.rows() / lines.max(1)).min(self.max_top());
     }
 
@@ -422,6 +441,13 @@ impl MarkdownTab {
 
     /// The selected rendered text (code labels left out), lines joined by `\n`.
     pub fn copy_text(&self) -> Option<String> {
+        if let Some((a, b)) = self.rich {
+            let plain = self.blocks.plain_text();
+            let (s, e) = (a.min(b).min(plain.len()), a.max(b).min(plain.len()));
+            let (s, e) = (plain.floor_char_boundary(s), plain.floor_char_boundary(e));
+            // The leaf's closing newline is not part of what was selected.
+            return (s < e).then(|| plain[s..e].trim_end_matches('\n').to_string());
+        }
         let (s, e) = self.selection()?;
         let mut out = Vec::new();
         let last = e.0.min(self.rows().saturating_sub(1));
@@ -466,6 +492,18 @@ mod tests {
         let mut t = MarkdownTab::new(1, None, "x.md".into(), text.into(), 0);
         t.fit(40, 5);
         t
+    }
+
+    #[test]
+    fn rich_selection_copies_rendered_text_and_survives_offsets_inside_a_wide_char() {
+        let mut t = tab("a \u{4e2d}\u{6587} b\n");
+        t.rich = Some((0, t.blocks.plain_text().len()));
+        assert_eq!(t.copy_text().as_deref(), Some("a \u{4e2d}\u{6587} b"));
+        // Offsets in the middle of a character (and past the end) floor to a boundary.
+        t.rich = Some((3, 100));
+        assert_eq!(t.copy_text().as_deref(), Some("\u{4e2d}\u{6587} b"));
+        t.rich = Some((4, 4));
+        assert_eq!(t.copy_text(), None);
     }
 
     #[test]

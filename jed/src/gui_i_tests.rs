@@ -663,3 +663,136 @@ mod hex {
         assert_eq!(run_at(&r, 0, l.ascii_col(3)).style.bg, find);
     }
 }
+
+// gui-i4: Markdown preview tabs, jed's half. `markdown::parse` gives the width-independent
+// block model jed-gui typesets; the terminal's `render` is unchanged.
+mod markdown_blocks {
+    use crate::markdown::{self, Blocks};
+    use crate::markdown_blocks::{Align, Block, inline_text};
+    use crate::markdown_preview_tests::README;
+
+    fn parsed() -> Blocks {
+        markdown::parse(README)
+    }
+
+    #[test]
+    fn gui_i_blocks_hold_every_block_kind_of_the_readme() {
+        let b = parsed();
+        let kinds: Vec<String> = b
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Heading { level, inlines, .. } => format!("h{level} {}", inline_text(inlines)),
+                Block::Paragraph { .. } => "p".into(),
+                Block::Code { lang, .. } => format!("code {lang}"),
+                Block::Table { .. } => "table".into(),
+                Block::List { .. } => "list".into(),
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "h1 One",
+                "h2 Two",
+                "h3 Three",
+                "h4 Four",
+                "h5 Five",
+                "h6 Six",
+                "p",
+                "code rust",
+                "code ",
+                "table",
+                "list"
+            ]
+        );
+        // Source lines: the H1 is line 0, the paragraph line 12.
+        assert_eq!(b.blocks[0].line(), 0);
+        assert_eq!(b.blocks[6].line(), 12);
+        assert_eq!(b.block_at_line(13), 6);
+    }
+
+    #[test]
+    fn gui_i_blocks_carry_inline_flags_code_highlights_tables_and_tasks() {
+        let b = parsed();
+        let Block::Paragraph { inlines, .. } = &b.blocks[6] else {
+            panic!()
+        };
+        let em = inlines.iter().find(|i| i.text == "emphasis").unwrap();
+        assert!(em.style.italic && !em.style.bold);
+        let code = inlines.iter().find(|i| i.text == "code").unwrap();
+        assert_eq!(code.style.key, "markdown.code");
+        let Block::Code { lines, .. } = &b.blocks[7] else {
+            panic!()
+        };
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].iter().any(|s| s.style.key != "markdown.codeblock"),
+            "the Rust line is highlighted"
+        );
+        assert!(lines[0].iter().all(|s| s.style.block));
+        let Block::Table {
+            aligns, header, rows, ..
+        } = &b.blocks[9]
+        else {
+            panic!()
+        };
+        assert_eq!(aligns, &[Align::Left, Align::Right, Align::Center]);
+        assert_eq!(header.len(), 3);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(inline_text(&rows[0][2]), "\u{4e2d}\u{6587}");
+        let Block::List { start, items, .. } = &b.blocks[10] else {
+            panic!()
+        };
+        assert_eq!(*start, None);
+        assert_eq!(
+            items.iter().map(|i| i.task).collect::<Vec<_>>(),
+            [Some(true), Some(false)]
+        );
+    }
+
+    #[test]
+    fn gui_i_blocks_nest_quotes_lists_links_strikes_rules_and_front_matter() {
+        let b = markdown::parse(
+            "---\ntitle: x\n---\n\n> quoted **bold** ~~gone~~\n\n1. one\n   - nested [link](http://e.x/)\n2. two\n\n---\n\n<div>hi</div>\n",
+        );
+        assert!(matches!(&b.blocks[0], Block::FrontMatter { text, .. } if text == "title: x"));
+        let Block::Quote { blocks, .. } = &b.blocks[1] else {
+            panic!()
+        };
+        let Block::Paragraph { inlines, .. } = &blocks[0] else {
+            panic!()
+        };
+        assert!(inlines.iter().any(|i| i.text == "bold" && i.style.bold));
+        assert!(inlines.iter().any(|i| i.text == "gone" && i.style.strike));
+        let Block::List { start, items, .. } = &b.blocks[2] else {
+            panic!()
+        };
+        assert_eq!(*start, Some(1));
+        assert_eq!(items.len(), 2);
+        let Block::List { items: inner, .. } = &items[0].blocks[1] else {
+            panic!()
+        };
+        let Block::Paragraph { inlines, .. } = &inner[0].blocks[0] else {
+            panic!()
+        };
+        let link = inlines.iter().find(|i| i.text == "link").unwrap();
+        assert_eq!(link.url.as_deref(), Some("http://e.x/"));
+        assert_eq!(link.style.key, "markdown.link");
+        assert!(matches!(b.blocks[3], Block::Rule { .. }));
+        assert!(matches!(&b.blocks[4], Block::Html { text, .. } if text.contains("<div>")));
+    }
+
+    #[test]
+    fn gui_i_plain_text_is_every_leaf_and_the_terminal_render_is_unchanged() {
+        let b = parsed();
+        let plain = b.plain_text();
+        assert!(plain.starts_with("One\nTwo\nThree\n"));
+        assert!(plain.contains("fn main() {}\n"));
+        assert!(plain.contains("Some emphasis and code text.\n"));
+        // The terminal's cell layout still reads the same document.
+        let doc = markdown::render(README, 80);
+        assert!(doc.lines.iter().any(|l| l.text().contains("fn main() {}")));
+        assert_eq!(doc.lines[0].text(), "One");
+    }
+}

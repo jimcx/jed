@@ -15,6 +15,7 @@ mod font;
 mod gui_tests;
 mod input;
 mod keys;
+mod markdown;
 mod menu;
 mod overlay;
 mod popups;

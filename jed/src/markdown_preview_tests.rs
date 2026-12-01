@@ -30,7 +30,7 @@ use crate::milestone10_tests::dirs;
 use crate::workspace::Workspace;
 use crate::workspace::trust::TrustStore;
 
-const README: &str = "# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n\n\
+pub(crate) const README: &str = "# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n\n\
 Some *emphasis* and `code` text.\n\n```rust\nfn main() {}\n```\n\n    indented block\n\n\
 | Left | Right | Wide |\n|:-----|------:|:----:|\n| a | 1 | \u{4e2d}\u{6587} |\n| bb | 22 | x |\n\n\
 - [x] done\n- [ ] todo\n";

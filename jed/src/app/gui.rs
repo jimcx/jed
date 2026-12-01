@@ -79,6 +79,7 @@ impl App {
     /// Starts the background work (watching, the first listing, language servers): once, from
     /// inside the entered runtime.
     pub fn begin(&mut self) {
+        self.gui = true;
         self.start();
     }
 
@@ -227,6 +228,73 @@ impl App {
             overlay,
             Rect::new(0, 0, cols, rows),
         ))
+    }
+
+    /// What group `group`'s active Markdown preview shows: its blocks for the frontend to
+    /// typeset, its scroll in pixels and selection. Takes the scroll-to-source request (`follow`)
+    /// the tab holds. `None` when the active tab is not a preview.
+    pub fn group_markdown(&mut self, group: GroupId) -> Option<MarkdownView> {
+        let m = self.groups.get_mut(group)?.active_markdown_mut()?;
+        Some(MarkdownView {
+            tab: m.id,
+            revision: m.revision,
+            blocks: m.blocks.clone(),
+            scroll: m.scroll_px,
+            follow: m.gui_follow.take(),
+            selection: m.rich,
+        })
+    }
+
+    /// Group `group`'s preview's scroll in pixels.
+    pub fn markdown_scroll(&self, group: GroupId) -> Option<f32> {
+        self.groups.get(group)?.active_markdown().map(|m| m.scroll_px)
+    }
+
+    /// The frontend scrolled group `group`'s preview to `px` (clamped by it to its document).
+    pub fn markdown_set_scroll(&mut self, group: GroupId, px: f32) {
+        if let Some(m) = self.groups.get_mut(group).and_then(|g| g.active_markdown_mut())
+            && m.scroll_px != px
+        {
+            m.scroll_px = px;
+            self.needs_redraw = true;
+        }
+    }
+
+    /// The wheel scrolled group `group`'s preview by `px` (positive: down): it stops following
+    /// the source until the source scrolls again.
+    pub fn markdown_scroll_by(&mut self, group: GroupId, px: f32) {
+        if let Some(m) = self.groups.get_mut(group).and_then(|g| g.active_markdown_mut()) {
+            m.following = false;
+            m.gui_follow = None;
+            m.scroll_px = (m.scroll_px + px).max(0.);
+            self.needs_redraw = true;
+        }
+    }
+
+    /// A press in group `group`'s preview at text offset `at` (into the rendered text, `None`:
+    /// not over text): focuses the group and starts a selection there (`extend`: from the
+    /// current one's anchor); a press on no text drops the selection.
+    pub fn markdown_press(&mut self, group: GroupId, at: Option<usize>, extend: bool) {
+        self.focus_group(group);
+        if let Some(m) = self.groups.get_mut(group).and_then(|g| g.active_markdown_mut()) {
+            m.rich = match (at, m.rich) {
+                (Some(at), Some((anchor, _))) if extend => Some((anchor, at)),
+                (Some(at), _) => Some((at, at)),
+                (None, _) => None,
+            };
+        }
+        self.needs_redraw = true;
+    }
+
+    /// The pointer moved to text offset `at` with the selection started: its head follows.
+    pub fn markdown_extend(&mut self, group: GroupId, at: usize) {
+        if let Some(m) = self.groups.get_mut(group).and_then(|g| g.active_markdown_mut())
+            && let Some((_, head)) = &mut m.rich
+            && *head != at
+        {
+            *head = at;
+            self.needs_redraw = true;
+        }
     }
 
     /// Lays group `group`'s active diff tab out in `cols` x `rows` cells: what the TUI's
@@ -540,6 +608,21 @@ pub struct GroupFrame {
     pub blame_hash: Option<(Rect, String)>,
 }
 
+/// A Markdown preview as the frontend typesets it (`App::group_markdown`).
+#[derive(Debug, Clone)]
+pub struct MarkdownView {
+    /// `MarkdownTab::id` and the source revision rendered: a layout is good while both stand.
+    pub tab: u64,
+    pub revision: u64,
+    pub blocks: std::sync::Arc<crate::markdown::Blocks>,
+    /// The scroll in pixels.
+    pub scroll: f32,
+    /// A source line to scroll to (the source scrolled).
+    pub follow: Option<usize>,
+    /// The selection, (anchor, head) byte offsets into `blocks.plain_text()`.
+    pub selection: Option<(usize, usize)>,
+}
+
 /// What a group's editor area shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupContent {
@@ -551,7 +634,9 @@ pub enum GroupContent {
     Diff,
     /// A hex tab (`group_hex` gives its rows).
     Hex,
-    /// A Markdown or shell tab (not drawn by the GUI yet).
+    /// A Markdown preview (`group_markdown` gives its blocks; the frontend typesets them).
+    Markdown,
+    /// A shell tab (not drawn by the GUI yet).
     Other,
 }
 
@@ -631,6 +716,8 @@ impl App {
                     GroupContent::Diff
                 } else if group.active_hex().is_some() {
                     GroupContent::Hex
+                } else if group.active_markdown().is_some() {
+                    GroupContent::Markdown
                 } else {
                     GroupContent::Other
                 },
