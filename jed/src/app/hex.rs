@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use super::files::{FileEvent, Loaded, OpenRequest};
-use super::mouse::Drag;
+use super::mouse::{Drag, ScrollKey};
 use super::{App, AppEvent, Focus, Level};
 use crate::buffer::file::{self, LoadError};
 use crate::buffer::{Buffer, BufferId};
@@ -619,12 +619,17 @@ impl App {
         let ViewPoint::Hex(point) = &e.view else {
             return false;
         };
+        // The wheel's whole rows, from its fraction; taken before borrowing the tab.
+        let rows = match a.kind {
+            PointerKind::Wheel { y, .. } => self.wheel_frac.take(ScrollKey::Group(g), 0.0, y).1,
+            _ => 0,
+        };
         let order = self.hex_order();
         let Some(h) = self.groups.get_mut(g).and_then(|g| g.active_hex_mut()) else {
             return false;
         };
         match a.kind {
-            PointerKind::Wheel { y, .. } if y != 0.0 => h.scroll_by(y as isize),
+            PointerKind::Wheel { .. } => h.scroll_by(rows),
             PointerKind::Down(Button::Left) => {
                 // The data inspector: the header's byte order, a row (selected for Copy Value).
                 match point.part {

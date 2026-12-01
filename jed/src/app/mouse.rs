@@ -1,5 +1,6 @@
 //! Mouse: clicks, double/triple clicks, drags, wheel.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use crossterm::event::MouseEvent;
@@ -18,11 +19,12 @@ use crate::field::TextField;
 use crate::find::Field;
 use crate::group::{Tab, is_terminal_group};
 use crate::layout::{
-    Divider, MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, MIN_TERMINAL_HEIGHT, MergeButton, PanelTab, ScrollTarget, SidePanel,
+    Divider, GroupId, MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, MIN_TERMINAL_HEIGHT, MergeButton, PanelTab, ScrollTarget,
+    SidePanel,
 };
 use crate::mouse_target::{
     Button, DragPoint, MouseAction, MouseTarget, OverlayPart, PointerKind, ReviewPart, SIDE_STEP, SideHit, Special,
-    TermPoint, TextPoint, ViewPoint,
+    TermPoint, TextPoint, ViewPoint, WHEEL_LINES,
 };
 use crate::search_view::Input;
 use crate::selection::{Selection, Selections};
@@ -30,22 +32,77 @@ use crate::tasks::{Run, RunId, mouse, select};
 use crate::terminal::Pointer;
 use crate::view::View;
 
-/// A sideways wheel step in columns: a horizontal wheel, or the vertical wheel with Shift (VS
-/// Code); `None` for anything else.
-pub(super) fn wheel_columns(m: &MouseAction) -> Option<isize> {
-    let PointerKind::Wheel { x, y, .. } = m.kind else {
-        return None;
-    };
-    if x < 0.0 {
-        Some(-SIDE_STEP)
-    } else if x > 0.0 {
-        Some(SIDE_STEP)
-    } else if m.shift() && y < 0.0 {
-        Some(-SIDE_STEP)
-    } else if m.shift() && y > 0.0 {
-        Some(SIDE_STEP)
-    } else {
-        None
+/// A scroll surface the wheel's fraction belongs to: one entry per surface (`WheelFrac`). The
+/// popups map their own targets (they take the wheel before `scroll_by` does).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ScrollKey {
+    Group(GroupId),
+    Side,
+    History,
+    FileHistory,
+    Panel,
+    Palette,
+    Keys,
+    CheatSheet,
+    Completion,
+    CodeActions,
+    Hover,
+    TabBar(GroupId),
+}
+
+impl ScrollKey {
+    /// The surface `target` scrolls; `None` for a target the wheel doesn't scroll.
+    pub(super) fn of(target: &MouseTarget) -> Option<Self> {
+        use MouseTarget as T;
+        Some(match target {
+            T::Editor(e) => Self::Group(e.group),
+            T::ScrollBar(bar) => match bar.target {
+                ScrollTarget::Group(g) | ScrollTarget::Columns(g) => Self::Group(g),
+                ScrollTarget::Side(_) => Self::Side,
+                ScrollTarget::Panel(_) => Self::Panel,
+                ScrollTarget::History => Self::History,
+                ScrollTarget::FileHistory => Self::FileHistory,
+                ScrollTarget::CheatSheet => Self::CheatSheet,
+                ScrollTarget::Keys => Self::Keys,
+            },
+            T::ExplorerRow(_) | T::SidePanel(_) => Self::Side,
+            T::HistoryRow(_) | T::HistoryHeader => Self::History,
+            T::FileHistoryRow(_) | T::FileHistoryHeader => Self::FileHistory,
+            T::Tab(g, _) | T::TabClose(g, _) | T::TabArrow(g, _) | T::NewTab(g) | T::TabBar(g) => Self::TabBar(*g),
+            T::Panel(_) | T::PanelTab(_) | T::PanelTabClose(_) | T::PanelBorder => Self::Panel,
+            _ => return None,
+        })
+    }
+}
+
+/// A Shift + vertical wheel's columns: a vertical notch's `WHEEL_LINES` rows are a sideways
+/// step of `SIDE_STEP` columns (VS Code), scaled for a fractional wheel so the proportion
+/// holds. The multiply comes first so a whole notch is exact.
+pub(super) fn shift_columns(y: f32) -> f32 {
+    y * SIDE_STEP as f32 / WHEEL_LINES as f32
+}
+
+/// A wheel's leftover fraction of a line per scroll surface (`App::wheel_frac`): a frontend
+/// hands over its own fractional lines, the core adds them up and applies the whole rows and
+/// columns, so a trackpad's small deltas add up. `gui_smooth_scroll` can later move each view's
+/// fraction into the view itself, for a sub-row offset.
+#[derive(Debug, Default)]
+pub(super) struct WheelFrac {
+    left: HashMap<ScrollKey, [f32; 2]>,
+}
+
+impl WheelFrac {
+    /// Adds `dx` columns and `dy` rows to `key`'s fraction and takes the whole ones: `(columns,
+    /// rows)`, negative up / left.
+    pub(super) fn take(&mut self, key: ScrollKey, dx: f32, dy: f32) -> (isize, isize) {
+        let f = self.left.entry(key).or_default();
+        f[0] += dx;
+        f[1] += dy;
+        let cols = f[0].trunc();
+        let rows = f[1].trunc();
+        f[0] -= cols;
+        f[1] -= rows;
+        (cols as isize, rows as isize)
     }
 }
 
@@ -778,17 +835,16 @@ impl App {
         if self.terminal_select(&target, &a) {
             return;
         }
-        // Sideways: the text tab under the mouse, without focusing it or moving its cursor.
-        if let Some(delta) = wheel_columns(&a)
-            && let MouseTarget::Editor(e) = &target
-        {
-            if let Some(tab) = self.any_group_mut(e.group).and_then(|g| g.active_tab_mut()) {
-                tab.view.scroll_columns(delta);
-            }
+        // The wheel scrolls the surface under the pointer by its fractional columns / rows.
+        // Shift + the vertical wheel scrolls a text tab sideways (VS Code); every list keeps
+        // scrolling vertically.
+        if let PointerKind::Wheel { x, y, .. } = a.kind {
+            let sideways = x == 0.0 && a.shift() && matches!(target, MouseTarget::Editor(_));
+            let (dx, dy) = if sideways { (shift_columns(y), 0.0) } else { (x, y) };
+            self.scroll_by(&target, dx, dy);
             return;
         }
         match a.kind {
-            PointerKind::Wheel { y, .. } if y != 0.0 => self.wheel(&target, y as isize),
             PointerKind::Down(Button::Left) => {
                 // A press while a drag is already armed means the previous drag's release never
                 // arrived (the button went up outside the terminal, or a popup swallowed it): that
@@ -828,6 +884,48 @@ impl App {
         }
     }
 
+    /// Scrolls the surface under `target` by `dx` columns and `dy` rows in fractional lines. The
+    /// whole rows go through the whole-row dispatcher [`Self::wheel`]; a group's whole columns
+    /// to `scroll_group_columns`; the fraction waits for the next event (`WheelFrac`). A pixel
+    /// frontend hands over lines (it divides by its line height).
+    pub(super) fn scroll_by(&mut self, target: &MouseTarget, dx: f32, dy: f32) {
+        let Some(key) = ScrollKey::of(target) else {
+            return;
+        };
+        let (cols, rows) = self.wheel_frac.take(key, dx, dy);
+        if cols != 0 {
+            match target {
+                MouseTarget::Editor(e) => self.scroll_group_columns(e.group, cols),
+                // Both of a group's bars scroll the tab underneath, so a sideways wheel over
+                // either scrolls its columns, as over the editor.
+                MouseTarget::ScrollBar(bar) => match bar.target {
+                    ScrollTarget::Group(g) | ScrollTarget::Columns(g) => self.scroll_group_columns(g, cols),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        if rows != 0 {
+            self.wheel(target, rows);
+        }
+    }
+
+    /// Scrolls group `group`'s active tab sideways by `cols` columns: a text tab's
+    /// `View::scroll_columns`, a diff's / preview's own (a hex tab has none). Over the rows a
+    /// diff or preview takes the wheel through its own handler first.
+    fn scroll_group_columns(&mut self, group: GroupId, cols: isize) {
+        let Some(g) = self.any_group_mut(group) else {
+            return;
+        };
+        if let Some(tab) = g.active_tab_mut() {
+            tab.view.scroll_columns(cols);
+        } else if let Some(d) = g.active_diff_mut() {
+            d.scroll_columns(cols);
+        } else if let Some(m) = g.active_markdown_mut() {
+            m.scroll_cols(cols);
+        }
+    }
+
     /// The wheel (`delta` rows, negative up) over `target`.
     fn wheel(&mut self, target: &MouseTarget, delta: isize) {
         use MouseTarget as T;
@@ -855,15 +953,26 @@ impl App {
             T::Editor(e) => self.wheel_group(e.group, delta),
             T::ScrollBar(bar) => match bar.target {
                 ScrollTarget::Group(g) | ScrollTarget::Columns(g) => self.wheel_group(g, delta),
-                _ => {}
+                ScrollTarget::Side(SidePanel::Explorer) => self.explorer.scroll_by(delta),
+                ScrollTarget::Side(SidePanel::Search) => self.search_scroll(delta, None),
+                ScrollTarget::Side(SidePanel::SourceControl) => self.scm_scroll(delta),
+                ScrollTarget::Side(SidePanel::Review) => self.review_scroll(delta, false),
+                ScrollTarget::Side(SidePanel::Tools) => self.tools_scroll(delta),
+                ScrollTarget::Panel(PanelTab::Problems) => self.problems_scroll(delta),
+                ScrollTarget::Panel(PanelTab::Locations) => self.locations_scroll(delta),
+                ScrollTarget::Panel(PanelTab::Task(_)) => self.task_scroll(delta),
+                ScrollTarget::History => self.side_history().scroll_by(delta),
+                ScrollTarget::FileHistory => self.file_history_view.scroll_by(delta),
+                ScrollTarget::CheatSheet | ScrollTarget::Keys => {}
             },
             _ => {}
         }
     }
 
     /// The wheel over group `group` (`delta` rows, negative up): a shell tab scrolls its
-    /// scrollback, a text tab its lines, a diff its rows, a hex tab its byte rows. (Over a bar
-    /// this replaces the views' own wheel handling, which only sees their cells.)
+    /// scrollback, a text tab its lines, a diff its rows, a hex tab its byte rows, a preview its
+    /// blocks. (Over a bar this replaces the views' own wheel handling, which only sees their
+    /// cells.)
     fn wheel_group(&mut self, group: crate::layout::GroupId, delta: isize) {
         if let Some(shell) = self.any_group(group).and_then(|g| g.active_shell()) {
             shell.run.scroll(delta);
@@ -885,6 +994,8 @@ impl App {
             d.scroll_by(delta);
         } else if let Some(h) = group.active_hex_mut() {
             h.scroll_by(delta);
+        } else if let Some(m) = group.active_markdown_mut() {
+            m.scroll_by(delta);
         }
     }
 
@@ -1406,5 +1517,35 @@ mod tests {
         assert_eq!(round_word_drag(&rope, anchor, b(4)), anchor, "the anchor word's start");
         assert_eq!(round_word_drag(&rope, anchor, b(3)), (b(7), b(3)), "the space before");
         assert_eq!(round_word_drag(&rope, anchor, b(8)), (b(4), b(11)), "a word's start");
+    }
+
+    #[test]
+    fn wheel_fractions_add_up_to_the_rows_they_cross() {
+        let mut frac = WheelFrac::default();
+        let key = ScrollKey::Group(1);
+        assert_eq!(frac.take(key, 0.0, 0.4), (0, 0), "less than a row: nothing yet");
+        assert_eq!(frac.take(key, 0.0, 0.4), (0, 0));
+        assert_eq!(frac.take(key, 0.0, 0.4), (0, 1), "three of them cross one row");
+        assert_eq!(frac.take(key, 0.0, 0.0), (0, 0), "the rest waits");
+    }
+
+    #[test]
+    fn wheel_fractions_go_backwards_and_keep_their_sign() {
+        let mut frac = WheelFrac::default();
+        let key = ScrollKey::Group(1);
+        assert_eq!(frac.take(key, 0.0, -0.5), (0, 0));
+        assert_eq!(frac.take(key, 0.0, -0.6), (0, -1), "one row up");
+        assert_eq!(frac.take(key, 0.0, -0.2), (0, 0), "the 0.1 left over isn't a row");
+        assert_eq!(frac.take(key, 0.0, -0.9), (0, -1), "-1.0 total");
+    }
+
+    #[test]
+    fn wheel_fractions_are_per_surface_and_per_axis() {
+        let mut frac = WheelFrac::default();
+        assert_eq!(frac.take(ScrollKey::Group(1), 0.0, 0.7), (0, 0));
+        assert_eq!(frac.take(ScrollKey::Group(2), 0.0, 0.7), (0, 0), "another surface");
+        assert_eq!(frac.take(ScrollKey::Side, 0.7, 0.0), (0, 0), "columns, not rows");
+        assert_eq!(frac.take(ScrollKey::Group(1), 0.0, 0.4), (0, 1));
+        assert_eq!(frac.take(ScrollKey::Side, 0.4, 0.0), (1, 0), "half a column twice");
     }
 }

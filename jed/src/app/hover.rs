@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use super::App;
 use super::lsp::{Pending, Request};
+use super::mouse::ScrollKey;
 use crate::buffer::BufferId;
 use crate::buffer::pos::{self, ByteIdx, DisplayCol};
 use crate::diagnostics::{self, Diagnostic};
@@ -269,8 +270,9 @@ impl App {
                 true
             }
             PointerKind::Wheel { y, .. } if over && y != 0.0 => {
+                let delta = self.wheel_frac.take(ScrollKey::Hover, 0.0, y).1;
                 if let Some(p) = &mut self.hover.popup {
-                    p.scroll_by(y as isize);
+                    p.scroll_by(delta);
                 }
                 true
             }

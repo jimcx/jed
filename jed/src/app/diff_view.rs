@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::files::Goto;
-use super::mouse::{Drag, wheel_columns};
+use super::mouse::{Drag, ScrollKey, shift_columns};
 use super::quick_diff::{StageAt, What};
 use super::{App, AppEvent, Focus, Level, Prompt};
 use crate::buffer::BufferId;
@@ -1064,15 +1064,31 @@ impl App {
         let ViewPoint::Diff(point) = &e.view else {
             return false;
         };
+        // The wheel's fraction; Shift (or the sideways wheel) turns it into columns, as for a text
+        // tab. Taken before borrowing the diff below.
+        let frac = match a.kind {
+            PointerKind::Wheel { x, y, .. } => {
+                let sideways = if x != 0.0 {
+                    x
+                } else if a.shift() {
+                    shift_columns(y)
+                } else {
+                    0.0
+                };
+                let (dx, dy) = if sideways != 0.0 { (sideways, 0.0) } else { (0.0, y) };
+                Some(self.wheel_frac.take(ScrollKey::Group(g), dx, dy))
+            }
+            _ => None,
+        };
         let Some(d) = self.groups.get_mut(g).and_then(|g| g.active_diff_mut()) else {
             return false;
         };
-        if let Some(delta) = wheel_columns(a) {
-            d.scroll_columns(delta);
+        if let Some((cols, rows)) = frac {
+            d.scroll_columns(cols);
+            d.scroll_by(rows);
             return true;
         }
         match a.kind {
-            PointerKind::Wheel { y, .. } if y != 0.0 => d.scroll_by(y as isize),
             PointerKind::Down(Button::Left) => {
                 if point.part == DiffPart::OpenFile {
                     self.focus_group(g);

@@ -11,7 +11,7 @@ use crossterm::event::KeyEvent;
 
 use super::config::ConfigEvent;
 use super::files::FileEvent;
-use super::mouse::{Drag, FieldTarget};
+use super::mouse::{Drag, FieldTarget, ScrollKey};
 use super::{App, AppEvent, Focus, Level};
 use crate::buffer::{Buffer, pos};
 use crate::command::{Command, PaletteCommand as P};
@@ -527,8 +527,9 @@ impl App {
         }
         match a.kind {
             PointerKind::Wheel { y, .. } if y != 0.0 => {
+                let delta = self.wheel_frac.take(ScrollKey::Palette, 0.0, y).1;
                 if let Some(p) = &mut self.palette {
-                    p.scroll_by(y as isize);
+                    p.scroll_by(delta);
                 }
             }
             PointerKind::Down(Button::Left) if let PalettePart::Input(at) = part => {

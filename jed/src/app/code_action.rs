@@ -24,6 +24,7 @@ use lsp_types::{CodeActionProviderCapability, ServerCapabilities};
 use serde_json::{Value, json};
 
 use super::lsp::{Pending, Request};
+use super::mouse::ScrollKey;
 use super::{App, Focus, Level};
 use crate::buffer::BufferId;
 use crate::buffer::pos::{self, ByteIdx};
@@ -607,8 +608,9 @@ impl App {
         let over = matches!(target, MouseTarget::CodeActions { .. });
         match a.kind {
             PointerKind::Wheel { y, .. } if over && y != 0.0 => {
+                let delta = self.wheel_frac.take(ScrollKey::CodeActions, 0.0, y).1;
                 if let Some(p) = &mut self.code_actions.popup {
-                    p.scroll_by(y as isize);
+                    p.scroll_by(delta);
                 }
                 true
             }

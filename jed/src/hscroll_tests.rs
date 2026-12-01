@@ -179,7 +179,7 @@ async fn hscroll_reload_from_disk_resets_the_scroll_width() {
 
 /// A repository with `f.txt` committed, then changed on disk so one changed line (the second
 /// of its change) is `long` columns wide; the unstaged diff open and loaded.
-async fn diff_app(long: usize) -> (tempfile::TempDir, App) {
+pub(crate) async fn diff_app(long: usize) -> (tempfile::TempDir, App) {
     let (d, root, state) = dirs();
     init(&root);
     let old: String = (0..40).map(|i| format!("line {i}\n")).collect();

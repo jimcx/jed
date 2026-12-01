@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::mouse::Drag;
+use super::mouse::{Drag, ScrollKey, shift_columns};
 use super::{App, AppEvent, Level};
 use crate::buffer::BufferId;
 use crate::buffer::pos;
@@ -38,9 +38,6 @@ impl MarkdownState {
         self.deadline
     }
 }
-
-/// Columns a sideways wheel (or the wheel with Shift) scrolls a preview.
-const WHEEL_COLS: isize = 4;
 
 impl App {
     /// Keeps the previews in step with their sources, once per loop turn and after a frame:
@@ -291,25 +288,31 @@ impl App {
         let ViewPoint::Markdown(cell) = &e.view else {
             return false;
         };
+        let shift = a.shift();
+        // The wheel's fraction: the sideways wheel (or the vertical one with Shift) is columns.
+        // Taken before borrowing the tab below.
+        let frac = match a.kind {
+            PointerKind::Wheel { x, y, .. } => {
+                let sideways = if x != 0.0 {
+                    x
+                } else if shift {
+                    shift_columns(y)
+                } else {
+                    0.0
+                };
+                let (dx, dy) = if sideways != 0.0 { (sideways, 0.0) } else { (0.0, y) };
+                Some(self.wheel_frac.take(ScrollKey::Group(g), dx, dy))
+            }
+            _ => None,
+        };
         let Some(t) = self.groups.get_mut(g).and_then(|g| g.active_markdown_mut()) else {
             return false;
         };
-        let shift = a.shift();
         match a.kind {
-            PointerKind::Wheel { x, y, .. } => {
-                if x < 0.0 {
-                    t.scroll_cols(-WHEEL_COLS);
-                } else if x > 0.0 {
-                    t.scroll_cols(WHEEL_COLS);
-                } else if shift && y < 0.0 {
-                    t.scroll_cols(-WHEEL_COLS);
-                } else if shift && y > 0.0 {
-                    t.scroll_cols(WHEEL_COLS);
-                } else if y != 0.0 {
-                    t.scroll_by(y as isize);
-                } else {
-                    return false;
-                }
+            PointerKind::Wheel { .. } => {
+                let (cols, rows) = frac.unwrap_or_default();
+                t.scroll_cols(cols);
+                t.scroll_by(rows);
             }
             PointerKind::Down(Button::Left) => {
                 if let Some(cell) = cell {

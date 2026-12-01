@@ -329,6 +329,8 @@ pub struct App {
     /// the frontend's render (`ui::render` from `Frame::area`); geometry that needs the screen
     /// (clamping the mouse, planning a new terminal's size) reads it, not `hits`.
     pub screen: (u16, u16),
+    /// The wheel's leftover fraction of a line per scroll surface (`app/mouse.rs`).
+    wheel_frac: mouse::WheelFrac,
     /// The Explorer row being renamed in place (`app/inline_rename.rs`).
     pub inline_rename: Option<inline_rename::InlineRename>,
     /// The border layer's resolved cells, kept until the layout changes.
@@ -661,6 +663,7 @@ impl App {
             },
             hits: HitMap::default(),
             screen: (0, 0),
+            wheel_frac: mouse::WheelFrac::default(),
             inline_rename: None,
             borders: Default::default(),
             keymap: Keymap::default_for(Platform::current()),
