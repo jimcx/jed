@@ -18,7 +18,7 @@ use crate::search_view::Input;
 use crate::tasks::Run;
 use crate::terminal::Pointer;
 
-fn rel_cell(rect: Rect, x: u16, y: u16) -> Cell2 {
+pub(super) fn rel_cell(rect: Rect, x: u16, y: u16) -> Cell2 {
     Cell2 {
         row: y.saturating_sub(rect.y) as usize,
         col: x.saturating_sub(rect.x) as usize,
@@ -663,7 +663,7 @@ impl App {
                 None => DragPoint::None,
             },
             Drag::Hex(g) => match self.hits.group(g) {
-                Some(h) => DragPoint::Hex(hex_cell(h.text, x, y)),
+                Some(h) => DragPoint::Hex(rel_cell(h.text, x, y)),
                 None => DragPoint::None,
             },
             Drag::Markdown(g) => match self.hits.group(g) {
@@ -900,11 +900,6 @@ pub(super) fn hex_point_in(panel: Option<&crate::layout::HexHit>, text: Rect, x:
         offset: panel.map_or(0, |h| h.offset),
         cell: text.contains(p).then(|| rel_cell(text, x, y)),
     })
-}
-
-/// The byte-rows cell nearest (`x`, `y`) for a drag over a hex tab: counted from `text`'s corner.
-pub(super) fn hex_cell(text: Rect, x: u16, y: u16) -> Cell2 {
-    rel_cell(text, x, y)
 }
 
 /// A pointer cell in a diff view's rows (clamped into them vertically).

@@ -185,6 +185,19 @@ struct LaidGroup {
     /// The splash's pieces with their styles (a group with no tabs).
     splash: Vec<(u16, u16, String, Style)>,
     shade: Option<Bounds<Pixels>>,
+    /// The changed-on-disk banner over the editor (gui-i5), styles resolved.
+    banner: Option<LaidBanner>,
+}
+
+/// The banner's row of cells: its background, the icon, the message and the buttons.
+struct LaidBanner {
+    row: Rect,
+    base: Style,
+    icon: Style,
+    button: Style,
+    message: String,
+    /// Each button's start column in the row and its label (padded as in the TUI).
+    buttons: Vec<(u16, String)>,
 }
 
 /// A Markdown preview ready to paint.
@@ -347,6 +360,22 @@ impl Element for EditorElement {
                 } else {
                     Vec::new()
                 };
+                let banner = g.banner.as_ref().map(|b| {
+                    let base = theme.neutral("banner");
+                    LaidBanner {
+                        row: b.hit.row,
+                        base,
+                        icon: base.patch(theme.neutral("banner.icon")),
+                        button: base.patch(theme.neutral("banner.action")),
+                        message: clip_cells(&b.message, b.room),
+                        buttons: b
+                            .hit
+                            .actions
+                            .iter()
+                            .map(|(r, a)| (r.x, format!(" {} ", a.label())))
+                            .collect(),
+                    }
+                });
                 if g.active {
                     focused = Some((g.editor, g.grid, rows.as_ref().and_then(|r| r.cursor)));
                 }
@@ -359,6 +388,7 @@ impl Element for EditorElement {
                     bar,
                     splash,
                     shade: g.shade.map(|r| cell_bounds(origin, &metrics, r)),
+                    banner,
                 });
             }
             let dividers = layout
@@ -456,6 +486,31 @@ impl Element for EditorElement {
                         let at = (g.editor.origin.x, g.editor.origin.y + m.line_height * f32::from(*y));
                         paint_text(text, usize::from(*x), style, &laid.editor, at, m, window, cx);
                     }
+                }
+            }
+            if let Some(b) = &g.banner {
+                let at = (
+                    laid.frame.origin.x,
+                    laid.frame.origin.y + m.line_height * f32::from(b.row.y),
+                );
+                window.paint_quad(fill(
+                    cell_bounds(laid.frame.origin, m, b.row),
+                    colors(&b.base, &b.base).1.unwrap_or_default(),
+                ));
+                let none = Style::new();
+                paint_text("⚠", usize::from(b.row.x) + 1, &b.icon, &none, at, m, window, cx);
+                paint_text(
+                    &b.message,
+                    usize::from(b.row.x) + 3,
+                    &b.base,
+                    &b.base,
+                    at,
+                    m,
+                    window,
+                    cx,
+                );
+                for (x, label) in &b.buttons {
+                    paint_text(label, usize::from(*x), &b.button, &b.base, at, m, window, cx);
                 }
             }
             for (op, style) in &g.bar {

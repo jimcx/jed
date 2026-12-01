@@ -796,3 +796,72 @@ mod markdown_blocks {
         assert_eq!(doc.lines[0].text(), "One");
     }
 }
+
+/// gui-i5: the changed-on-disk banner as `workspace_frame` lays it out for jed-gui.
+mod banner {
+    use super::*;
+    use crate::command::Command;
+    use crate::disk::BannerAction;
+    use crate::milestone10_tests::{dirs, open_file_app};
+    use std::fs;
+
+    /// A dirty `a.txt` whose file changed on disk.
+    async fn conflict() -> (tempfile::TempDir, App) {
+        let (d, root, state) = dirs();
+        let path = root.join("a.txt");
+        fs::write(&path, "one\n").unwrap();
+        let mut app = open_file_app(&root, &state, "a.txt");
+        app.type_text("mine ");
+        fs::write(&path, "theirs\n").unwrap();
+        assert!(app.settle(|a| a.active_buffer().unwrap().disk_conflict.is_some()).await);
+        (d, app)
+    }
+
+    fn press(app: &mut App, f: &WorkspaceFrame, action: BannerAction) {
+        let b = f.groups[0].banner.as_ref().expect("banner");
+        let r = b.hit.actions.iter().find(|(_, a)| *a == action).unwrap().0;
+        mouse(app, f, MouseEventKind::Down(MouseButton::Left), (r.x + 1, r.y));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_i_banner_takes_the_editors_first_row_and_its_buttons_resolve_it() {
+        let (_d, mut app) = conflict().await;
+        let f = app.workspace_frame(100, 30);
+        let g = &f.groups[0];
+        let b = g.banner.as_ref().expect("banner over the editor");
+        assert_eq!(b.hit.row.y, g.editor.y - 1, "the editor starts below it");
+        assert!(b.message.starts_with("a.txt has changed on disk, and you have unsaved"));
+        assert_eq!(b.hit.actions.len(), 3);
+        // A press beside the buttons only focuses; on one, it runs.
+        let at = (b.hit.row.x + 4, b.hit.row.y);
+        assert_eq!(
+            app.workspace_target(&f, i32::from(at.0), i32::from(at.1)),
+            crate::mouse_target::MouseTarget::Banner(g.id, None)
+        );
+        press(&mut app, &f, BannerAction::ShowDiff);
+        assert!(app.group().active_diff().is_some());
+        assert!(app.settle(|a| a.diffs_settled()).await);
+        let f = app.workspace_frame(100, 30);
+        assert!(f.groups[0].banner.is_some(), "a diff tab of the file shows it too");
+        app.test_execute(Command::CloseTab);
+        let f = app.workspace_frame(100, 30);
+        press(&mut app, &f, BannerAction::KeepMine);
+        let buf = app.active_buffer().unwrap();
+        assert!(buf.disk_conflict.is_none() && buf.is_dirty());
+        assert!(app.workspace_frame(100, 30).groups[0].banner.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_i_banner_reload_takes_the_file_and_a_one_row_editor_has_none() {
+        let (_d, mut app) = conflict().await;
+        assert!(
+            app.workspace_frame(100, 2).groups[0].banner.is_none(),
+            "it leaves the editor a row"
+        );
+        assert!(app.workspace_frame(100, 3).groups[0].banner.is_some());
+        let f = app.workspace_frame(100, 30);
+        press(&mut app, &f, BannerAction::Reload);
+        assert!(app.settle(|a| a.active_buffer().unwrap().rope == "theirs\n").await);
+        assert!(app.workspace_frame(100, 30).groups[0].banner.is_none());
+    }
+}

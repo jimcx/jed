@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use ratatui::layout::{Position, Rect};
 
 use super::mouse::Drag;
-use super::mouse_hit::{diff_cell, diff_point_in, hex_cell, hex_point_in, text_point_at};
+use super::mouse_hit::{diff_cell, diff_point_in, hex_point_in, rel_cell, text_point_at};
 use super::tab_drag::{DropArea, drop_in_areas};
 use super::{App, AppEvent, Focus, Level, Timer};
 use crate::buffer::file::Eol;
@@ -81,6 +81,14 @@ impl App {
     pub fn begin(&mut self) {
         self.gui = true;
         self.start();
+    }
+
+    /// Checks every open file against disk now (what a file watcher's event does): for a test
+    /// of a scratch app, which has no watcher.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn check_files_now(&mut self) {
+        self.check_open_files(|_| true);
     }
 
     /// Turns off the watchers (the files, the config): for a scratch app in a test.
@@ -606,6 +614,9 @@ pub struct GroupFrame {
     /// The inline blame's hash cells (editor-local) and commit id, as the frontend laid them out
     /// (a diff's from `DiffHit::blame_hash`, a text tab's from `EditorRows::blame_hash`).
     pub blame_hash: Option<(Rect, String)>,
+    /// The changed-on-disk banner over the editor (its row is the editor's old first row; the
+    /// `editor` rect is already below it), as the TUI shows it.
+    pub banner: Option<crate::disk::BannerView>,
 }
 
 /// A Markdown preview as the frontend typesets it (`App::group_markdown`).
@@ -677,6 +688,18 @@ impl App {
         for (id, rect) in cells {
             let (bar, mut editor) = bar_and_rest(rect, metrics, self.settings.tabs_at_bottom);
             let active = id == self.groups.active;
+            // The changed-on-disk banner takes the editor's first row (leaving it one).
+            let mut banner = None;
+            if let Some(g) = self.groups.get(id)
+                && let Some(buf) = crate::disk::banner_buffer(g.tabs.get(g.active), &self.buffers)
+                && buf.disk_conflict.is_some()
+                && editor.height >= 2
+            {
+                let row = Rect { height: 1, ..editor };
+                banner = Some(crate::disk::banner_view(row, &buf.name(), buf.has_edits()));
+                editor.y += 1;
+                editor.height -= 1;
+            }
             if active && self.groups.get(id).is_some_and(|g| g.active_diff().is_some()) {
                 // Over a diff tab the widget covers its top rows (no pad, as in the TUI).
                 find = find_view(self, editor);
@@ -730,6 +753,7 @@ impl App {
                 diff: None,
                 hex: None,
                 blame_hash: None,
+                banner,
             });
         }
         WorkspaceFrame {
@@ -817,6 +841,10 @@ impl App {
                 }
                 return MouseTarget::TabBar(g.id);
             }
+            if let Some(b) = g.banner.as_ref().filter(|b| b.hit.row.contains(at)) {
+                let action = b.hit.actions.iter().find(|(r, _)| r.contains(at)).map(|(_, a)| *a);
+                return MouseTarget::Banner(g.id, action);
+            }
             if g.editor.contains(at) {
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
                 let mut target = self.group_editor_target(g, ex, ey);
@@ -869,7 +897,7 @@ impl App {
                         ex.clamp(0, i32::from(u16::MAX)) as u16,
                         ey.clamp(0, i32::from(u16::MAX)) as u16,
                     );
-                    DragPoint::Hex(hex_cell(*text, ex, ey))
+                    DragPoint::Hex(rel_cell(*text, ex, ey))
                 }
                 None => DragPoint::None,
             },

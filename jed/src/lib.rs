@@ -782,6 +782,7 @@ pub mod gui {
     pub use crate::context_menu::{MenuRowView, MenuView};
     pub use crate::dialog_rows::{DialogInput, DialogLine, DialogPiece, DialogView, Tone as DialogTone};
     pub use crate::diff_rows::DiffRows;
+    pub use crate::disk::{BannerAction, BannerView};
     pub use crate::edit::{CursorStyle, Settings};
     pub use crate::editor_rows::*;
     pub use crate::explorer_rows::{ExplorerRow, FieldText};

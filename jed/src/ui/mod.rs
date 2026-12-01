@@ -42,7 +42,6 @@ use crate::app::{App, Focus};
 use crate::diff_view::DiffTab;
 use crate::edit::WordWrap;
 use crate::git::HunkKind;
-use crate::group::Tab;
 use crate::layout::{self, GroupHit, HitMap, ScrollTarget, SplitDir};
 use crate::scrollbar::Scrollable;
 use crate::view::{TextScroll, View};
@@ -240,13 +239,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         // The changed-on-disk banner takes the editor's first row (leaving it at least one); a
         // diff tab of the file shows it too.
         let mut banner = None;
-        let file = match group.tabs.get(group.active) {
-            Some(Tab::Text(t)) => app.buffers.get(t.buffer),
-            Some(Tab::Diff(d)) if !d.pair.is_thread() => {
-                app.buffers.iter().find(|(_, b)| b.path == d.path).map(|(_, b)| b)
-            }
-            Some(Tab::Diff(_) | Tab::Hex(_) | Tab::Markdown(_) | Tab::Shell(_)) | None => None,
-        };
+        let file = crate::disk::banner_buffer(group.tabs.get(group.active), &app.buffers);
         if let Some(buf) = file
             && buf.disk_conflict.is_some()
             && editor_area.height >= 2

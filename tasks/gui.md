@@ -1,7 +1,7 @@
 ---
 id: gui
 name: Native GUI (gpui)
-summary: a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI (gui-a groundwork, gui-b fitting, gui-c mouse targets, gui-d theme / event loop, gui-e window / runtime / editor, gui-f tabs / groups, gui-g1–g4 activity bar / side panel and gui-h1–h4 popups and overlays, gui-i1–i4 diff tabs, review threads, hex tabs and the typeset Markdown preview done)
+summary: a jed-gui binary drawing jed natively with Zed's gpui, sharing App with the TUI (gui-a groundwork, gui-b fitting, gui-c mouse targets, gui-d theme / event loop, gui-e window / runtime / editor, gui-f tabs / groups, gui-g1–g4 activity bar / side panel and gui-h1–h4 popups and overlays, gui-i1–i5 diff, hex and typeset Markdown tabs, review threads and the changed-on-disk banner done)
 status: in-progress
 priority: 0
 dependencies: []
@@ -133,7 +133,10 @@ A second frontend, `jed-gui`, drawing jed in a native window with gpui (Zed's GP
       - For later subtasks: jed-gui test apps (`Loaded::scratch`) now have their own clipboard; tests may read it in parallel.
       - Deferred: the whole document is shaped on a width / font change (painting is culled; shaping only visible blocks would help very large documents); code blocks wrap instead of scrolling sideways; keyboard movement and the find widget on GUI previews; `MdLayout::offset_at` scans every box per pointer event (binary search by y for big documents); the `App.gui` flag (clearing `rich` on TUI motions would let Select All set it unconditionally).
       - Still to check by hand: the preview in a real window with real fonts (spacing, heading sizes, checkbox glyph fallback, selection quads over real text), tables wide and narrow, code highlighting against the TUI's colours, the wheel and Shift+wheel, drag-select + Copy, Select All, following the source while it scrolls and while typing.
-    - gui-i5: the changed-on-disk banner (the row over an editor with `Buffer::disk_conflict`: message and `BannerAction` buttons, clickable); the done-when tests and gaps of gui-i1–i5.
+    - ✅ gui-i5: the changed-on-disk banner (the row over an editor with `Buffer::disk_conflict`: message and `BannerAction` buttons, clickable); the done-when tests and gaps of gui-i1–i5.
+      - Done: `disk::banner_buffer(tab, buffers)` (a text tab's buffer, or a non-thread diff tab's file) and `disk::banner_view(row, name, edits) -> BannerView` (message, room, the buttons' `BannerHit`) are the banner's neutral model; `ui/banner.rs` paints it (TUI output unchanged). `workspace_frame` gives `GroupFrame::banner` the editor's first row when the file has `disk_conflict` and the editor has 2+ rows (before the find pad, as the TUI); a press there is `MouseTarget::Banner(group, Some(action) | None)`. jed-gui `editor.rs` paints it as cells (`LaidBanner`). `App::check_files_now()` (test hook) runs the file check a watcher event would. Gaps closed: jed-gui tests of a narrow (inline) diff with Revert, find over a hex tab, a diff group beside a text group, the banner over a file's diff tab; `mouse_hit::hex_cell` inlined (`rel_cell`). Every gui-i part has a jed-gui test. Tests: `gui_i_tests::banner`, `disk::tests::banner_view_*`, jed-gui `gui_i_banner_*` and the gap tests.
+      - Deferred: no test reads the banner's painted cells (`LaidBanner`; `gui_native_chrome` redoes the banner in the UI font); `disable_file_watching` is an ungated public test aid (gate it like `check_files_now`).
+      - Still to check by hand: the banner over a text tab and over the file's diff tab (colours, the ⚠ icon, clipping in a narrow group), each of Reload / Keep Mine / Show Diff in a real window.
     - gui-j: terminals and the bottom panel. A grid element paints `jterm` `Run::screen()`. It covers colours, cursor, selection, search matches and links, resizes through `fit_terminal`, and sends keys through `jterm::keys::encode`. Shell and task tabs, the terminal area and the bottom panel (Problems, Locations).
     - gui-k: polish, gaps and docs.
       - Status bar, window title, cursor blink and pointer shapes.

@@ -122,6 +122,63 @@ fn line_starts(text: &str) -> Vec<usize> {
         .collect()
 }
 
+/// The banner as laid out on one row of cells: both frontends paint from it (the icon at
+/// `row.x + 1`, the message at `row.x + 3` cut to `room` cells, the buttons at `hit`).
+#[derive(Debug, Clone)]
+pub struct BannerView {
+    pub hit: crate::layout::BannerHit,
+    pub message: String,
+    pub room: usize,
+}
+
+/// The buffer whose changed-on-disk banner shows over `tab`: a text tab's, or a (non-thread)
+/// diff tab's file's.
+pub fn banner_buffer<'a>(
+    tab: Option<&crate::group::Tab>,
+    buffers: &'a crate::buffer::Buffers,
+) -> Option<&'a crate::buffer::Buffer> {
+    use crate::group::Tab;
+    match tab {
+        Some(Tab::Text(t)) => buffers.get(t.buffer),
+        Some(Tab::Diff(d)) if !d.pair.is_thread() => buffers.iter().find(|(_, b)| b.path == d.path).map(|(_, b)| b),
+        Some(Tab::Diff(_) | Tab::Hex(_) | Tab::Markdown(_) | Tab::Shell(_)) | None => None,
+    }
+}
+
+/// Lays the banner for the file `name` out on `row` (`edits`: the buffer has unsaved edits, else
+/// the file wasn't reloaded because it's no longer text).
+pub fn banner_view(row: ratatui::layout::Rect, name: &str, edits: bool) -> BannerView {
+    use unicode_width::UnicodeWidthStr;
+    let right = row.x + row.width;
+    let labels: Vec<(String, BannerAction)> = BannerAction::ALL
+        .iter()
+        .map(|a| (format!(" {} ", a.label()), *a))
+        .collect();
+    let buttons: u16 = labels.iter().map(|(l, _)| l.width() as u16 + 1).sum();
+    let message = if edits {
+        format!("{name} has changed on disk, and you have unsaved changes.")
+    } else {
+        format!("{name} has changed on disk and wasn't reloaded.")
+    };
+    // The message gets what the buttons leave ("⚠ " first).
+    let room = row.width.saturating_sub(buttons + 4) as usize;
+    let end = row.x + 3 + (message.width().min(room) as u16);
+    let mut x = end + 1;
+    let mut hit = crate::layout::BannerHit {
+        row,
+        actions: Vec::new(),
+    };
+    for (label, action) in labels {
+        let w = label.width() as u16;
+        if x + w > right {
+            break;
+        }
+        hit.actions.push((ratatui::layout::Rect::new(x, row.y, w, 1), action));
+        x += w + 1;
+    }
+    BannerView { hit, message, room }
+}
+
 /// A button on the banner shown over a dirty buffer whose file changed on disk (and over a diff
 /// tab of that file).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +214,25 @@ impl BannerAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banner_view_drops_buttons_that_do_not_fit_and_clips_the_message() {
+        use ratatui::layout::Rect;
+        use unicode_width::UnicodeWidthStr;
+        let wide = banner_view(Rect::new(2, 5, 100, 1), "a.txt", true);
+        assert_eq!(wide.hit.actions.len(), 3);
+        assert!(wide.message.width() <= wide.room, "the message fits whole");
+        let row = Rect::new(2, 5, 30, 1);
+        let v = banner_view(row, "a.txt", true);
+        assert_eq!(v.hit.actions.len(), 2, "{:?}", v.hit.actions);
+        assert!(v.message.width() > v.room, "the message is cut to its room");
+        for (r, _) in &v.hit.actions {
+            assert!(
+                r.x >= row.x && r.x + r.width <= row.x + row.width,
+                "{r:?} outside {row:?}"
+            );
+        }
+    }
 
     fn apply(old: &str, new: &str) -> (String, ChangeSet) {
         let mut rope = Rope::from_str(old);

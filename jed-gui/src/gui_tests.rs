@@ -2528,6 +2528,22 @@ fn gui_i_typing_into_a_hex_tab_changes_nothing(cx: &mut TestAppContext) {
     assert!(root.read_with(&cx, |r, _| r.app.active_hex().is_some()));
 }
 
+/// The find widget over a hex tab: it is laid out, takes typed text, and the hex search counts.
+#[gpui::test]
+fn gui_i_the_find_widget_shows_over_a_hex_tab_and_takes_typed_text(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_hex(cx);
+    run(&root, &mut cx, Command::OpenFind);
+    cx.simulate_input("line");
+    cx.run_until_parked();
+    let f = layout(&root, &cx);
+    assert!(f.find.is_some(), "the widget is laid out over the hex tab");
+    assert_eq!(f.groups[0].content, jed::gui::GroupContent::Hex);
+    assert_eq!(root.read_with(&cx, |r, _| r.app.find.query.text.clone()), "line");
+    assert!(root.read_with(&cx, |r, _| r.app.active_hex().is_some()));
+}
+
 // gui-i4: Markdown preview tabs. The group shows a `GroupContent::Markdown`: jed's block model
 // typeset with gpui text (`markdown::layout`), proportional body text, scaled headings, a table
 // grid, the wheel and a pointer selection that Copy turns into the rendered text.
@@ -2813,4 +2829,110 @@ fn gui_i_markdown_layouts_of_groups_not_showing_a_preview_are_dropped(cx: &mut T
     root.read_with(&cx, |r, _| {
         assert!(r.md.is_empty() && r.md_x.is_empty(), "{} {}", r.md.len(), r.md_x.len());
     });
+}
+
+// gui-i5: the changed-on-disk banner, and diff and text groups side by side.
+
+/// A window on `a.txt` with `mine ` typed and the file changed on disk: the banner shows.
+fn open_conflict(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let (root, mut cx, dir) = open_repo(cx);
+    cx.simulate_input("mine ");
+    std::fs::write(dir.path().join("a.txt"), "theirs\n").unwrap();
+    root.update(&mut cx, |r, _| r.app.check_files_now());
+    until(&root, &mut cx, |a| a.active_buffer().unwrap().disk_conflict.is_some());
+    cx.run_until_parked();
+    (root, cx, dir)
+}
+
+fn banner_button(root: &Entity<Root>, cx: &VisualTestContext, action: jed::gui::BannerAction) -> Point<Pixels> {
+    let f = layout(root, cx);
+    let b = f.groups[0].banner.as_ref().expect("the banner is in the frame");
+    let r = b.hit.actions.iter().find(|(_, a)| *a == action).unwrap().0;
+    workspace_cell(root, cx, r.x + 1, r.y)
+}
+
+/// The banner takes the editor's first row; Keep Mine clears it and keeps the edits.
+#[gpui::test]
+fn gui_i_banner_shows_over_a_conflicted_text_tab_and_keep_mine_resolves_it(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_conflict(cx);
+    let f = layout(&root, &cx);
+    let (g, b) = (&f.groups[0], f.groups[0].banner.as_ref().unwrap());
+    assert_eq!(b.hit.row.y + 1, g.editor.y);
+    assert_eq!(b.hit.actions.len(), 3);
+    let at = banner_button(&root, &cx, jed::gui::BannerAction::KeepMine);
+    click_at(&mut cx, at);
+    root.read_with(&cx, |r, _| {
+        let buf = r.app.active_buffer().unwrap();
+        assert!(buf.disk_conflict.is_none() && buf.is_dirty());
+    });
+    assert!(layout(&root, &cx).groups[0].banner.is_none());
+}
+
+/// Reload takes the file's text; Show Diff opens the on-disk diff.
+#[gpui::test]
+fn gui_i_banner_reload_and_show_diff_buttons_run_their_commands(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_conflict(cx);
+    let at = banner_button(&root, &cx, jed::gui::BannerAction::ShowDiff);
+    click_at(&mut cx, at);
+    assert!(root.read_with(&cx, |r, _| r.app.group().active_diff().is_some()));
+    cx.run_until_parked();
+    assert!(
+        layout(&root, &cx).groups[0].banner.is_some(),
+        "the diff tab of the file shows it too"
+    );
+    run(&root, &mut cx, Command::CloseTab);
+    let at = banner_button(&root, &cx, jed::gui::BannerAction::Reload);
+    click_at(&mut cx, at);
+    until(&root, &mut cx, |a| a.active_buffer().unwrap().rope == "theirs\n");
+    assert!(layout(&root, &cx).groups[0].banner.is_none());
+}
+
+/// A diff group beside a text group: both are laid out and only the focused one has the caret.
+#[gpui::test]
+fn gui_i_a_diff_group_and_a_text_group_side_by_side(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_diff(cx);
+    run(&root, &mut cx, Command::SplitRight);
+    // The new group is focused and shows the diff too: its "open file" link makes it text.
+    let f = layout(&root, &cx);
+    let (g, open) = (&f.groups[1], f.groups[1].diff.as_ref().unwrap().open_file.unwrap());
+    let at = workspace_cell(&root, &cx, g.editor.x + open.x + 1, g.editor.y + open.y);
+    click_at(&mut cx, at);
+    let l = layout(&root, &cx);
+    let kinds: Vec<_> = l.groups.iter().map(|g| g.content).collect();
+    assert_eq!(
+        kinds,
+        vec![jed::gui::GroupContent::Diff, jed::gui::GroupContent::Text],
+        "{kinds:?}"
+    );
+    root.read_with(&cx, |r, _| {
+        let frame = r.frame.as_ref().unwrap();
+        assert!(frame.layout.groups.iter().filter(|g| g.active).count() == 1);
+        assert_eq!(frame.cursor.is_some(), r.app.active_buffer().is_some());
+    });
+}
+
+/// A narrow window lays a diff out inline (one text column), and the Revert button puts the
+/// index's text back into the file's buffer.
+#[gpui::test]
+fn gui_i_a_narrow_diff_is_inline_and_the_revert_button_reverts_the_change(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_diff(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(500.)));
+    cx.run_until_parked();
+    let (editor, hit) = diff_hit(&root, &cx);
+    assert!(editor.width < 90, "narrow: {editor:?}");
+    assert_eq!(hit.divider, None);
+    assert_eq!(hit.text_x[0], hit.text_x[1], "one text column");
+    let (rect, _) = hit.reverts[0];
+    assert!(rect.x < hit.buttons[0].0.x, "Revert sits left of Stage");
+    let at = workspace_cell(&root, &cx, editor.x + rect.x + 1, editor.y + rect.y);
+    click_at(&mut cx, at);
+    until(&root, &mut cx, |a| a.buffers.iter().any(|(_, b)| b.rope == "one\n"));
 }
