@@ -2441,3 +2441,89 @@ fn gui_i_a_review_diffs_blame_hash_is_stored_in_the_frame(cx: &mut TestAppContex
         .expect("the hash's cells are in the frame");
     assert!(!id.is_empty() && rect.width > 0);
 }
+
+// gui-i3: hex tabs. The group shows a `GroupContent::Hex` laid out from jed's `hex_rows`
+// (runs of styled cells in the editor font); its bytes and the inspector take the pointer through
+// the rect and `HexHit` stored in the frame.
+
+/// A window with a long text file reopened as hex and settled.
+fn open_hex(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let text = (0..200).map(|i| format!("line number {i}\n")).collect::<String>();
+    let (root, mut cx, dir) = open(cx, &text);
+    run(&root, &mut cx, Command::ReopenAsHex);
+    until(&root, &mut cx, |a| a.active_hex().is_some());
+    cx.run_until_parked();
+    (root, cx, dir)
+}
+
+fn hex_hit(root: &Entity<Root>, cx: &VisualTestContext) -> (jed::gui::Rect, jed::gui::Rect, Option<jed::gui::HexHit>) {
+    let f = layout(root, cx);
+    let g = &f.groups[0];
+    assert_eq!(g.content, jed::gui::GroupContent::Hex);
+    let (text, hit) = g.hex.clone().expect("the frame holds the hex tab's rects");
+    (g.editor, text, hit)
+}
+
+/// A hex tab is laid out (its rect comes from the rows); a click on a byte moves the cursor, a
+/// drag selects, the wheel scrolls and the inspector's header press flips the byte order.
+#[gpui::test]
+fn gui_i_a_hex_tab_takes_clicks_drags_the_wheel_and_the_inspector_toggle(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_hex(cx);
+    if !root.read_with(&cx, |r, _| r.app.hex_inspector) {
+        run(&root, &mut cx, Command::HexToggleInspector);
+    }
+    let (editor, text, hit) = hex_hit(&root, &cx);
+    assert!(text.height > 0);
+    let layout_ = root.read_with(&cx, |r, _| r.app.active_hex().unwrap().layout);
+    let n = layout_.bytes_per_row();
+    // The hex cell of byte 3 on row 1.
+    let cell = |cx: &VisualTestContext, col: usize, row: u16| {
+        workspace_cell(&root, cx, editor.x + text.x + col as u16, editor.y + text.y + row)
+    };
+    let at = cell(&cx, layout_.hex_col(3), 1);
+    click_at(&mut cx, at);
+    assert_eq!(root.read_with(&cx, |r, _| r.app.active_hex().unwrap().cursor), n + 3);
+    // A drag to the ascii cell of byte 1 on row 2 selects up to it.
+    let from = cell(&cx, layout_.hex_col(3), 1);
+    let to = cell(&cx, layout_.ascii_col(1), 2);
+    press(&mut cx, from, 1);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.active_hex().unwrap().selection()),
+        Some(n + 3..2 * n + 2)
+    );
+    // The wheel scrolls the rows.
+    let top = root.read_with(&cx, |r, _| r.app.active_hex().unwrap().top);
+    let at = cell(&cx, layout_.hex_col(0), 3);
+    wheel_at(&mut cx, at, true);
+    assert!(root.read_with(&cx, |r, _| r.app.active_hex().unwrap().top) > top);
+    // The inspector's header: a press flips the byte order.
+    let toggle = hit.expect("the inspector is drawn").toggle;
+    let before = root.read_with(&cx, |r, _| r.app.hex_order());
+    let at = workspace_cell(&root, &cx, editor.x + toggle.x + 1, editor.y + toggle.y);
+    click_at(&mut cx, at);
+    assert_ne!(root.read_with(&cx, |r, _| r.app.hex_order()), before);
+}
+
+/// Hex tabs are read-only: text typed through the input method (the GUI's typing path) leaves
+/// the bytes and the cursor alone.
+#[gpui::test]
+fn gui_i_typing_into_a_hex_tab_changes_nothing(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_hex(cx);
+    let state = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            let h = r.app.active_hex().unwrap();
+            (h.len(), h.cursor, h.doc.window(0..16).get(0))
+        })
+    };
+    let before = state(&root, &cx);
+    type_in(&root, &mut cx, "41ab");
+    assert_eq!(state(&root, &cx), before);
+    assert!(root.read_with(&cx, |r, _| r.app.active_hex().is_some()));
+}

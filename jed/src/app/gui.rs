@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use ratatui::layout::{Position, Rect};
 
 use super::mouse::Drag;
-use super::mouse_hit::{diff_cell, diff_point_in, text_point_at};
+use super::mouse_hit::{diff_cell, diff_point_in, hex_cell, hex_point_in, text_point_at};
 use super::tab_drag::{DropArea, drop_in_areas};
 use super::{App, AppEvent, Focus, Level, Timer};
 use crate::buffer::file::Eol;
@@ -25,9 +25,10 @@ use crate::editor_rows::{EditorRows, Overlay, editor_rows};
 use crate::explorer_rows::{ExplorerRow, explorer_rows};
 use crate::find::Field as FindField;
 use crate::find_rows::{self, FindView, find_view};
+use crate::hex_rows::{HexRows, Overlay as HexOverlay, hex_rows};
 use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
-use crate::layout::{DiffHit, GroupId, ScrollTarget, SidePanel, bar_and_rest};
+use crate::layout::{DiffHit, GroupId, HexHit, ScrollTarget, SidePanel, bar_and_rest};
 use crate::mouse_target::{DragPoint, EditorHit, FindPart, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
 use crate::review_rows::{ReviewEnv, SideReview, side_review};
 use crate::scm_rows::{self, ScmRow, scm_rows};
@@ -199,6 +200,35 @@ impl App {
         ))
     }
 
+    /// Lays group `group`'s active hex tab out in `cols` x `rows` cells: what the TUI's `ui::hex`
+    /// paints, from the same `hex_rows`. Fits the tab to the size; the find widget's matches show
+    /// on the active group's hex tab it searched, and only the focused group shows the caret
+    /// cell. `None` when the active tab is not a hex view. The frontend stores `HexRows::text`
+    /// and `HexRows::hit` in `GroupFrame::hex` for the mouse.
+    pub fn group_hex(&mut self, group: GroupId, cols: u16, rows: u16) -> Option<HexRows> {
+        let focused = self.editor_takes_input() && group == self.groups.active;
+        let active = group == self.groups.active;
+        let h = self.groups.get_mut(group)?.active_hex_mut()?;
+        let find = (active && self.find.visible && self.find.hex.tab() == Some(h.id))
+            .then(|| self.find.hex.query())
+            .flatten();
+        let overlay = HexOverlay::new(
+            focused,
+            find,
+            self.hex_inspector,
+            self.hex_byte_order,
+            self.hex_group,
+            &self.settings,
+        );
+        Some(hex_rows(
+            h,
+            &self.theme,
+            self.settings.hex_bytes_per_line,
+            overlay,
+            Rect::new(0, 0, cols, rows),
+        ))
+    }
+
     /// Lays group `group`'s active diff tab out in `cols` x `rows` cells: what the TUI's
     /// `ui::diff` paints, from the same `diff_rows`. Fits the tab to the size; the find
     /// widget's matches show on the active group's diff it searched, inline blame on a review
@@ -290,15 +320,9 @@ impl App {
         text_point_at(&buf.rope, &mut tab.view, text, x, y, clamp, tab_width)
     }
 
-    fn group_editor_target(
-        &mut self,
-        group: GroupId,
-        grid: EditorGrid,
-        diff: Option<&DiffHit>,
-        blame: Option<&(Rect, String)>,
-        x: i32,
-        y: i32,
-    ) -> MouseTarget {
+    fn group_editor_target(&mut self, g: &GroupFrame, x: i32, y: i32) -> MouseTarget {
+        let (group, grid) = (g.id, g.grid);
+        let (diff, hex, blame) = (g.diff.as_ref(), g.hex.as_ref(), g.blame_hash.as_ref());
         if self.prompt.is_some() {
             return MouseTarget::Nothing;
         }
@@ -326,6 +350,19 @@ impl App {
             return MouseTarget::Editor(EditorHit {
                 group,
                 view: diff_point_in(h, x, y),
+                special,
+            });
+        }
+        if let Some((text, panel)) = hex
+            && self.groups.get(group).is_some_and(|g| g.active_hex().is_some())
+        {
+            let (x, y) = (
+                x.clamp(0, i32::from(u16::MAX)) as u16,
+                y.clamp(0, i32::from(u16::MAX)) as u16,
+            );
+            return MouseTarget::Editor(EditorHit {
+                group,
+                view: hex_point_in(panel.as_ref(), *text, x, y),
                 special,
             });
         }
@@ -494,6 +531,10 @@ pub struct GroupFrame {
     /// The diff tab's buttons and columns as `group_diff` laid them out (the frontend stores
     /// them here after calling it); the mouse over a `GroupContent::Diff` reads them.
     pub diff: Option<DiffHit>,
+    /// The hex tab's byte rows' rect and inspector hit data as `group_hex` laid them out (editor
+    /// cells; the frontend stores them here after calling it); the mouse over a
+    /// `GroupContent::Hex` reads them.
+    pub hex: Option<(Rect, Option<HexHit>)>,
     /// The inline blame's hash cells (editor-local) and commit id, as the frontend laid them out
     /// (a diff's from `DiffHit::blame_hash`, a text tab's from `EditorRows::blame_hash`).
     pub blame_hash: Option<(Rect, String)>,
@@ -508,7 +549,9 @@ pub enum GroupContent {
     Text,
     /// A diff tab (`group_diff` gives its rows).
     Diff,
-    /// A hex, Markdown or shell tab (not drawn by the GUI yet).
+    /// A hex tab (`group_hex` gives its rows).
+    Hex,
+    /// A Markdown or shell tab (not drawn by the GUI yet).
     Other,
 }
 
@@ -552,7 +595,12 @@ impl App {
             if active && self.groups.get(id).is_some_and(|g| g.active_diff().is_some()) {
                 // Over a diff tab the widget covers its top rows (no pad, as in the TUI).
                 find = find_view(self, editor);
-            } else if active && self.groups.get(id).is_some_and(|g| g.active_tab().is_some()) {
+            } else if active
+                && self
+                    .groups
+                    .get(id)
+                    .is_some_and(|g| g.active_tab().is_some() || g.active_hex().is_some())
+            {
                 // The widget over the editor's top rows: the text starts under it.
                 find = find_view(self, editor);
                 let pad = find_rows::pad(self, editor).min(editor.height.saturating_sub(1));
@@ -581,6 +629,8 @@ impl App {
                     GroupContent::Text
                 } else if group.active_diff().is_some() {
                     GroupContent::Diff
+                } else if group.active_hex().is_some() {
+                    GroupContent::Hex
                 } else {
                     GroupContent::Other
                 },
@@ -591,6 +641,7 @@ impl App {
                     rows: usize::from(editor.height),
                 },
                 diff: None,
+                hex: None,
                 blame_hash: None,
             });
         }
@@ -681,7 +732,7 @@ impl App {
             }
             if g.editor.contains(at) {
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
-                let mut target = self.group_editor_target(g.id, g.grid, g.diff.as_ref(), g.blame_hash.as_ref(), ex, ey);
+                let mut target = self.group_editor_target(g, ex, ey);
                 if let (MouseTarget::Editor(hit), Some(group)) = (&mut target, self.bulb_at(frame, px, py)) {
                     hit.special = Special::Bulb(group);
                 }
@@ -721,6 +772,17 @@ impl App {
                         ey.clamp(0, i32::from(u16::MAX)) as u16,
                     );
                     DragPoint::Diff(diff_cell(h, ex, ey))
+                }
+                None => DragPoint::None,
+            },
+            Some(Drag::Hex(id)) => match frame.group(id).and_then(|g| g.hex.as_ref().map(|h| (g, h))) {
+                Some((g, (text, _))) => {
+                    let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
+                    let (ex, ey) = (
+                        ex.clamp(0, i32::from(u16::MAX)) as u16,
+                        ey.clamp(0, i32::from(u16::MAX)) as u16,
+                    );
+                    DragPoint::Hex(hex_cell(*text, ex, ey))
                 }
                 None => DragPoint::None,
             },

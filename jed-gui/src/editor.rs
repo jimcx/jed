@@ -11,7 +11,8 @@ use gpui::{
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
 use jed::gui::{
-    CursorStyle, DiffRows, EditorGrid, EditorRows, GroupContent, Rect, Run, TabOp, WorkspaceFrame, splash_items,
+    CursorStyle, DiffRows, EditorGrid, EditorRows, GroupContent, HexRows, Rect, Run, TabOp, WorkspaceFrame,
+    splash_items,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -175,6 +176,8 @@ struct LaidGroup {
     rows: Option<EditorRows>,
     /// A diff tab's rows (gui-i1), the cells' runs in the editor font.
     diff: Option<DiffRows>,
+    /// A hex tab's rows (gui-i3), likewise.
+    hex: Option<HexRows>,
     /// The tab bar's operations with their styles resolved.
     bar: Vec<(TabOp, Style)>,
     /// The splash's pieces with their styles (a group with no tabs).
@@ -272,6 +275,14 @@ impl Element for EditorElement {
                 } else {
                     None
                 };
+                let hex = if g.content == GroupContent::Hex {
+                    let (w, h) = (g.editor.width, g.editor.height);
+                    let r = root.app.group_hex(g.id, w, h);
+                    g.hex = r.as_ref().map(|r| (r.text, r.hit.clone()));
+                    r
+                } else {
+                    None
+                };
                 let rows = if g.content == GroupContent::Text {
                     root.app
                         .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
@@ -318,6 +329,7 @@ impl Element for EditorElement {
                     editor: cell_bounds(origin, &metrics, g.editor),
                     rows,
                     diff,
+                    hex,
                     bar,
                     splash,
                     shade: g.shade.map(|r| cell_bounds(origin, &metrics, r)),
@@ -400,11 +412,14 @@ impl Element for EditorElement {
         let m = &laid.frame.metrics;
         let editor_bg = laid.editor.bg.map_or_else(Hsla::default, hsla);
         for g in &laid.groups {
-            match (&g.rows, &g.diff) {
-                (Some(rows), _) => paint_rows(rows, g.editor, m, laid, window, cx),
-                (None, Some(diff)) => paint_diff(diff, g.editor, m, laid, window, cx),
+            match (&g.rows, &g.diff, &g.hex) {
+                (Some(rows), ..) => paint_rows(rows, g.editor, m, laid, window, cx),
+                (None, Some(diff), _) => {
+                    paint_cells(&diff.base, &diff.rows, diff.cursor, g.editor, m, laid, window, cx)
+                }
+                (None, None, Some(hex)) => paint_cells(&hex.base, &hex.rows, hex.cursor, g.editor, m, laid, window, cx),
                 // No text: the splash for an empty group; the other tab kinds are later subtasks.
-                (None, None) => {
+                (None, None, None) => {
                     window.paint_quad(fill(g.editor, editor_bg));
                     for (x, y, text, style) in &g.splash {
                         let at = (g.editor.origin.x, g.editor.origin.y + m.line_height * f32::from(*y));
@@ -685,18 +700,29 @@ fn paint_rows(rows: &EditorRows, area: Bounds<Pixels>, m: &Metrics, laid: &Laid,
     }
 }
 
-/// Paints a diff tab: its base fill, then each row's runs (the header, line numbers, highlights,
-/// buttons are all runs of the model), then the caret.
-fn paint_diff(diff: &DiffRows, area: Bounds<Pixels>, m: &Metrics, laid: &Laid, window: &mut Window, cx: &mut App) {
+/// Paints a diff or hex tab's neutral rows: the base fill, then each row's runs (a diff's header,
+/// line numbers, highlights and buttons, a hex tab's offsets, bytes and inspector are all runs of
+/// the model), then the caret.
+#[allow(clippy::too_many_arguments)]
+fn paint_cells(
+    base: &Style,
+    rows: &[Vec<Run>],
+    cursor: Option<(u16, u16)>,
+    area: Bounds<Pixels>,
+    m: &Metrics,
+    laid: &Laid,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let origin = area.origin;
-    window.paint_quad(fill(area, diff.base.bg.map_or_else(Hsla::default, hsla)));
-    for (i, row) in diff.rows.iter().enumerate() {
+    window.paint_quad(fill(area, base.bg.map_or_else(Hsla::default, hsla)));
+    for (i, row) in rows.iter().enumerate() {
         let y = origin.y + m.line_height * i as f32;
         for run in row {
-            paint_text(&run.text, run.col, &run.style, &diff.base, (origin.x, y), m, window, cx);
+            paint_text(&run.text, run.col, &run.style, base, (origin.x, y), m, window, cx);
         }
     }
-    if let Some((col, row)) = diff.cursor {
+    if let Some((col, row)) = cursor {
         let at = point(
             origin.x + m.advance * f32::from(col),
             origin.y + m.line_height * f32::from(row),

@@ -8,7 +8,6 @@ use ratatui::layout::{Position, Rect};
 
 use super::App;
 use super::gui::{GroupContent, WorkspaceFrame};
-use crate::buffer::pos::ByteIdx;
 use crate::layout::GroupId;
 use crate::mouse_target::{MouseTarget, PeekPart};
 use crate::popup_place::{BulbSpot, bulb_rect, cell_of, tip_rect};
@@ -192,6 +191,7 @@ impl App {
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn demo_hover(&mut self, rows: usize) {
+        use crate::buffer::pos::ByteIdx;
         use crate::hover::{Kind, Line, Popup};
         let group = self.groups.active;
         // A text tab's cursor, or the start of a review diff's file.

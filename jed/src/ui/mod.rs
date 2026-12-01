@@ -387,18 +387,14 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 .then(|| app.find.hex.query())
                 .flatten();
             // (Not `app.hex_order()`: `group` borrows part of `app` mutably here.)
-            let inspector = app
-                .hex_inspector
-                .then_some(app.hex_byte_order.unwrap_or(app.settings.hex_byte_order));
-            let overlay = hex::Overlay {
+            let overlay = crate::hex_rows::Overlay::new(
                 focused,
                 find,
-                inspector,
-                grouping: crate::hex::Grouping::new(
-                    app.hex_group.unwrap_or(app.settings.hex_group_bytes),
-                    app.hex_byte_order.unwrap_or(app.settings.hex_byte_order),
-                ),
-            };
+                app.hex_inspector,
+                app.hex_byte_order,
+                app.hex_group,
+                &app.settings,
+            );
             (text, hex_hit) = hex::render(f, editor_area, h, &app.theme, app.settings.hex_bytes_per_line, overlay);
             if let Some(bar) = bar {
                 scroll_hit = Some(scrollbar::render(

@@ -15,6 +15,7 @@ mod blame_stream_tests;
 mod brackets;
 mod buffer;
 mod bundle;
+mod canvas;
 mod cheatsheet;
 mod claude;
 #[cfg(test)]
@@ -99,6 +100,7 @@ mod gui_i_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
+mod hex_rows;
 #[cfg(test)]
 mod hex_tests;
 #[cfg(test)]
@@ -777,8 +779,11 @@ pub mod gui {
     pub use crate::find::Field as FindField;
     pub use crate::find_rows::{FindToggle, FindView};
     pub use crate::grouped::RowKey as SearchRowKey;
+    pub use crate::hex_rows::HexRows;
     pub use crate::history_rows::{CommitParts, CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
-    pub use crate::layout::{ACTIVITY_WIDTH, DiffHit, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, ScrollTarget, SidePanel};
+    pub use crate::layout::{
+        ACTIVITY_WIDTH, DiffHit, HexHit, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, ScrollTarget, SidePanel,
+    };
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
     pub use crate::overlay_rows::{

@@ -566,28 +566,7 @@ impl App {
             self.diff_point(g, x, y)
         } else if kind_hex {
             match hit {
-                Some(h) => {
-                    let panel = h.hex.as_ref();
-                    let part = match panel {
-                        Some(panel) => {
-                            if let Some((_, kind)) = panel.follow.iter().find(|(r, _)| r.contains(p)) {
-                                HexPart::Follow(*kind)
-                            } else if panel.toggle.contains(p) {
-                                HexPart::Toggle
-                            } else if let Some((_, kind)) = panel.rows.iter().find(|(r, _)| r.contains(p)) {
-                                HexPart::Row(*kind)
-                            } else {
-                                HexPart::None
-                            }
-                        }
-                        None => HexPart::None,
-                    };
-                    ViewPoint::Hex(HexPoint {
-                        part,
-                        offset: panel.map_or(0, |h| h.offset),
-                        cell: h.text.contains(p).then(|| rel_cell(h.text, x, y)),
-                    })
-                }
+                Some(h) => hex_point_in(h.hex.as_ref(), h.text, x, y),
                 None => ViewPoint::None,
             }
         } else if kind_md {
@@ -684,7 +663,7 @@ impl App {
                 None => DragPoint::None,
             },
             Drag::Hex(g) => match self.hits.group(g) {
-                Some(h) => DragPoint::Hex(rel_cell(h.text, x, y)),
+                Some(h) => DragPoint::Hex(hex_cell(h.text, x, y)),
                 None => DragPoint::None,
             },
             Drag::Markdown(g) => match self.hits.group(g) {
@@ -896,6 +875,36 @@ pub(super) fn diff_point_in(h: &crate::layout::DiffHit, x: u16, y: u16) -> ViewP
             .map(|(_, k, right)| (*k, *right)),
         cell: h.rows.contains(p).then(|| diff_cell(h, x, y)),
     })
+}
+
+/// The part of a hex tab under cell (`x`, `y`): `panel` is the inspector's hit data and `text`
+/// the byte rows' rect, in one coordinate space with the point.
+pub(super) fn hex_point_in(panel: Option<&crate::layout::HexHit>, text: Rect, x: u16, y: u16) -> ViewPoint {
+    let p = Position { x, y };
+    let part = match panel {
+        Some(panel) => {
+            if let Some((_, kind)) = panel.follow.iter().find(|(r, _)| r.contains(p)) {
+                HexPart::Follow(*kind)
+            } else if panel.toggle.contains(p) {
+                HexPart::Toggle
+            } else if let Some((_, kind)) = panel.rows.iter().find(|(r, _)| r.contains(p)) {
+                HexPart::Row(*kind)
+            } else {
+                HexPart::None
+            }
+        }
+        None => HexPart::None,
+    };
+    ViewPoint::Hex(HexPoint {
+        part,
+        offset: panel.map_or(0, |h| h.offset),
+        cell: text.contains(p).then(|| rel_cell(text, x, y)),
+    })
+}
+
+/// The byte-rows cell nearest (`x`, `y`) for a drag over a hex tab: counted from `text`'s corner.
+pub(super) fn hex_cell(text: Rect, x: u16, y: u16) -> Cell2 {
+    rel_cell(text, x, y)
 }
 
 /// A pointer cell in a diff view's rows (clamped into them vertically).

@@ -474,3 +474,192 @@ async fn gui_i_a_diff_anchor_cell_is_in_the_right_sides_text_column() {
     let (_, row) = find(&d, "m3");
     assert_eq!(y, row);
 }
+
+// ---- gui-i3: hex tabs ----
+
+mod hex {
+    use super::*;
+    use crate::command::Command;
+    use crate::editor_rows::Run;
+    use crate::hex::{self, ByteOrder, Column};
+    use crate::hex_rows::HexRows;
+    use crate::hex_tests::{hex_app, quick_open, settle_count};
+
+    /// The workspace in `w` x `h` cells as jed-gui lays it out: each hex group's rows, its rect
+    /// and inspector hit stored in the frame.
+    fn frame(app: &mut App, w: u16, h: u16) -> (WorkspaceFrame, HexRows) {
+        let mut f = app.workspace_frame(w, h);
+        let mut rows = None;
+        for g in &mut f.groups {
+            if g.content == GroupContent::Hex {
+                let r = app.group_hex(g.id, g.editor.width, g.editor.height).expect("a hex tab");
+                g.hex = Some((r.text, r.hit.clone()));
+                rows = Some(r);
+            }
+        }
+        (f, rows.expect("a group showing a hex tab"))
+    }
+
+    async fn open() -> (tempfile::TempDir, App) {
+        let (d, _root, mut app) = hex_app().await;
+        quick_open(&mut app, "bin.dat").await;
+        assert!(app.active_hex().is_some());
+        (d, app)
+    }
+
+    fn text(r: &HexRows) -> Vec<String> {
+        r.rows.iter().map(|row| row_text(row)).collect()
+    }
+
+    fn origin(f: &WorkspaceFrame) -> (u16, u16) {
+        let g = f.groups.iter().find(|g| g.content == GroupContent::Hex).unwrap();
+        (g.editor.x, g.editor.y)
+    }
+
+    fn hex_tab(app: &App) -> &hex::HexTab {
+        app.active_hex().expect("a hex tab")
+    }
+
+    fn run_at(r: &HexRows, row: usize, col: usize) -> &Run {
+        r.rows[row]
+            .iter()
+            .find(|run| run.col <= col && col < run.col + run.text.width())
+            .unwrap_or_else(|| panic!("no run at {row},{col}"))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_i_hex_rows_have_offsets_hex_and_ascii_in_theme_styles() {
+        let (_d, mut app) = open().await;
+        let (f, r) = frame(&mut app, 120, 24);
+        assert_eq!(f.groups[0].content, GroupContent::Hex);
+        assert_eq!(r.rows.len(), usize::from(f.groups[0].editor.height));
+        assert_eq!(r.text.width, r.area.width, "no inspector: the rows take the area");
+        let t = text(&r);
+        assert!(t[0].starts_with("00000000"), "{}", t[0]);
+        assert!(t[0].contains("7f 45 4c 46"), "{}", t[0]);
+        assert!(t[0].contains("|.ELF"), "{}", t[0]);
+        let theme = &app.theme;
+        assert_eq!(run_at(&r, 0, 0).style.fg, theme.neutral("hexEditor.offset").fg);
+        // The DEL byte is not printable: its hex digits are dimmed.
+        let dim = theme.neutral("hexEditor.nonPrintable").fg;
+        assert_eq!(
+            run_at(&r, 0, r.text.x as usize + hex_tab(&app).layout.hex_col(0))
+                .style
+                .fg,
+            dim
+        );
+        // The border bars.
+        let bar = hex_tab(&app).layout.bar_col();
+        assert_eq!(run_at(&r, 0, bar).style.fg, theme.neutral("hexEditor.border").fg);
+        // The caret: one cell in the hex column (focused), the ascii column shows the other cursor.
+        let (cx, cy) = r.cursor.expect("focused caret");
+        assert_eq!((cx as usize, cy), (hex_tab(&app).layout.hex_col(0), 0));
+        let other = theme.neutral("editor.cursor.secondary").mods;
+        assert!(
+            run_at(&r, 0, hex_tab(&app).layout.ascii_col(0))
+                .style
+                .mods
+                .contains(other)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_i_hex_caret_only_when_focused_and_selection_runs() {
+        let (_d, mut app) = open().await;
+        app.test_execute(Command::OpenFind);
+        // (An open widget takes the keyboard: no caret.)
+        let (_f, r) = frame(&mut app, 120, 24);
+        assert!(r.cursor.is_none());
+        app.test_execute(Command::Find(crate::command::FindCommand::Close));
+        let (_f, r) = frame(&mut app, 120, 24);
+        assert!(r.cursor.is_some());
+        let h = app.groups.get_mut(app.groups.active).unwrap().active_hex_mut().unwrap();
+        h.move_to(2, false);
+        h.move_to(5, true);
+        let sel = h.selection().expect("a selection");
+        assert_eq!(sel, 2..6);
+        let (_f, r) = frame(&mut app, 120, 24);
+        let selection = app.theme.neutral("editor.selection").bg;
+        let l = hex_tab(&app).layout;
+        for i in 2..6 {
+            assert_eq!(run_at(&r, 0, l.hex_col(i)).style.bg, selection, "hex {i}");
+            assert_eq!(run_at(&r, 0, l.ascii_col(i)).style.bg, selection, "ascii {i}");
+        }
+        // The gap between two selected bytes' hex is selected too; outside it isn't.
+        assert_eq!(run_at(&r, 0, l.hex_col(2) + 2).style.bg, selection);
+        assert_ne!(run_at(&r, 0, l.ascii_col(7)).style.bg, selection);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_i_hex_inspector_panel_and_its_toggle_through_the_mouse() {
+        let (_d, mut app) = open().await;
+        app.test_execute(Command::HexToggleInspector);
+        let (f, r) = frame(&mut app, 120, 30);
+        let hit = r.hit.clone().expect("the inspector's hit data");
+        assert!(r.text.width < r.area.width, "the rows leave room for the panel");
+        assert!(text(&r)[0].contains("Data Inspector"));
+        assert!(!hit.rows.is_empty() && hit.toggle.width > 0);
+        assert_eq!(app.hex_order(), ByteOrder::Little);
+        let (ox, oy) = origin(&f);
+        let at = (ox + hit.toggle.x + 1, oy + hit.toggle.y);
+        mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
+        mouse(&mut app, &f, MouseEventKind::Up(MouseButton::Left), at);
+        assert_eq!(app.hex_order(), ByteOrder::Big);
+        // A click on a row selects it (Copy Value's source).
+        let (rect, kind) = hit.rows[1];
+        let at = (ox + rect.x + 2, oy + rect.y);
+        mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
+        mouse(&mut app, &f, MouseEventKind::Up(MouseButton::Left), at);
+        assert_eq!(hex_tab(&app).inspected_row.map(|(k, _)| k), Some(kind));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_i_hex_click_drag_and_wheel() {
+        let (_d, mut app) = open().await;
+        let (f, r) = frame(&mut app, 120, 24);
+        let l = hex_tab(&app).layout;
+        let n = l.bytes_per_row();
+        let (ox, oy) = origin(&f);
+        // A click on byte 5's hex cell, in row 1: the cursor and the hex column.
+        let at = (ox + l.hex_col(5) as u16, oy + 1);
+        mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
+        assert_eq!(hex_tab(&app).cursor, n + 5);
+        assert_eq!(hex_tab(&app).column, Column::Hex);
+        // A drag onto the ascii cell of byte 2 in row 2 selects up to it, wherever the pointer is.
+        let to = (ox + l.ascii_col(2) as u16, oy + 2);
+        mouse(&mut app, &f, MouseEventKind::Drag(MouseButton::Left), to);
+        mouse(&mut app, &f, MouseEventKind::Up(MouseButton::Left), to);
+        assert_eq!(hex_tab(&app).selection(), Some(n + 5..2 * n + 3));
+        // The wheel scrolls without moving the cursor.
+        let top = hex_tab(&app).top;
+        let cursor = hex_tab(&app).cursor;
+        mouse(&mut app, &f, MouseEventKind::ScrollDown, at);
+        assert!(hex_tab(&app).top > top);
+        assert_eq!(hex_tab(&app).cursor, cursor);
+        let _ = r;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_i_hex_find_widget_pads_the_rows_and_marks_the_match() {
+        let (_d, mut app) = open().await;
+        let (f0, _) = frame(&mut app, 120, 24);
+        let plain = f0.groups[0].editor;
+        app.test_execute(Command::OpenFind);
+        app.type_text("ELF");
+        settle_count(&mut app).await;
+        let (f, r) = frame(&mut app, 120, 24);
+        assert!(f.find.is_some(), "the widget is laid out over the hex tab");
+        let e = f.groups[0].editor;
+        assert_eq!(
+            (e.y, e.height),
+            (plain.y + 1, plain.height - 1),
+            "the rows start under it"
+        );
+        // The selected match (bytes 1..4) is in the find colour in both columns.
+        let l = hex_tab(&app).layout;
+        let find = app.theme.neutral("editor.findMatch").bg;
+        assert_eq!(hex_tab(&app).selection(), Some(1..4));
+        assert_eq!(run_at(&r, 0, l.hex_col(1)).style.bg, find);
+        assert_eq!(run_at(&r, 0, l.ascii_col(3)).style.bg, find);
+    }
+}
