@@ -109,7 +109,9 @@ impl App {
     }
 
     /// Turns the files' watcher on before `begin`, as a non-test start does: for a test (a
-    /// scratch app has it off) that exercises file-change detection.
+    /// scratch app has it off) that exercises file-change detection. Test builds leave it off
+    /// because the macOS FSEvents watcher is pathologically expensive: `notify` rebuilds its
+    /// stream on every `watch` and pegs `fseventsd`.
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn enable_file_watching(&mut self) {

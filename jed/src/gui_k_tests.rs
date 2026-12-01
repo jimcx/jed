@@ -777,3 +777,97 @@ async fn gui_k3_a_panel_task_screen_shows_its_programs_pointer() {
         "not the shown task's screen"
     );
 }
+
+/// The wheel over a diff tab's vertical bar scrolls its rows (the bar's cells are the target,
+/// not the diff's text, so `wheel_group` must scroll it itself).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k_the_wheel_over_a_diff_bar_scrolls_the_diff() {
+    use crate::git::test_repo::{commit_all, init};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace::normalize(dir.path());
+    init(&root);
+    let original: String = (0..80).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(root.join("a.txt"), &original).unwrap();
+    commit_all(&root, "one");
+    std::fs::write(
+        root.join("a.txt"),
+        original
+            .replace("line 2\n", "line two\n")
+            .replace("line 70\n", "line seventy\n"),
+    )
+    .unwrap();
+    let mut app = crate::Loaded::scratch(&root, Some(&root.join("a.txt")))
+        .unwrap()
+        .into_app(false);
+    app.begin();
+    assert!(
+        app.settle(|a| !a.git.running() && a.git.status.is_some()).await,
+        "the status loaded"
+    );
+    app.open_diff(root.join("a.txt"), crate::diff_view::Pair::UNSTAGED);
+    assert!(
+        app.settle(|a| {
+            a.group()
+                .active_diff()
+                .is_some_and(|d| d.doc.is_some() && d.visual_len() > 20)
+        })
+        .await,
+        "the diff loaded"
+    );
+    let id = app.groups.active;
+    let area = Rect::new(0, 0, 60, 12);
+    let bars = app.group_bar_geometry(id, area).expect("the diff's bars");
+    let _rows = app
+        .group_diff(id, bars.content.width, bars.content.height)
+        .expect("the diff's rows");
+    let views = app.group_bar_views(id, &bars, None);
+    let bar = views.vertical.expect("a bar");
+    assert!(bar.hit.thumb.is_some(), "more rows than the view");
+    let before = app.group().active_diff().unwrap().top;
+    app.mouse_on(
+        MouseTarget::ScrollBar(BarPoint {
+            target: bar.target,
+            along: 1,
+            len: bar.track.height,
+            thumb: Some(true),
+        }),
+        MouseAction::new(MouseEventKind::ScrollDown, (bar.track.x, bar.track.y + 1)),
+    );
+    let after = app.group().active_diff().unwrap().top;
+    assert!(
+        after > before,
+        "the wheel over the bar scrolled the diff: {before} -> {after}"
+    );
+}
+
+/// The wheel over a hex tab's bar scrolls its byte rows, as over its text.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k_the_wheel_over_a_hex_bar_scrolls_the_rows() {
+    let (_d, _root, mut app) = crate::hex_tests::hex_app().await;
+    crate::hex_tests::quick_open(&mut app, "bin.dat").await;
+    let id = app.groups.active;
+    let area = Rect::new(0, 0, 60, 12);
+    let bars = app.group_bar_geometry(id, area).expect("the hex tab's bars");
+    let _rows = app
+        .group_hex(id, bars.content.width, bars.content.height)
+        .expect("the hex rows");
+    let views = app.group_bar_views(id, &bars, None);
+    let bar = views.vertical.expect("a bar");
+    assert!(bar.hit.thumb.is_some(), "more rows than the view");
+    let before = app.active_hex().unwrap().top;
+    app.mouse_on(
+        MouseTarget::ScrollBar(BarPoint {
+            target: bar.target,
+            along: 1,
+            len: bar.track.height,
+            thumb: Some(true),
+        }),
+        MouseAction::new(MouseEventKind::ScrollDown, (bar.track.x, bar.track.y + 1)),
+    );
+    let after = app.active_hex().unwrap().top;
+    assert!(
+        after > before,
+        "the wheel over the bar scrolled the hex rows: {before} -> {after}"
+    );
+}

@@ -849,17 +849,29 @@ impl App {
     }
 
     /// The wheel over group `group` (`delta` rows, negative up): a shell tab scrolls its
-    /// scrollback, a text tab its lines.
+    /// scrollback, a text tab its lines, a diff its rows, a hex tab its byte rows. (Over a bar
+    /// this replaces the views' own wheel handling, which only sees their cells.)
     fn wheel_group(&mut self, group: crate::layout::GroupId, delta: isize) {
         if let Some(shell) = self.any_group(group).and_then(|g| g.active_shell()) {
             shell.run.scroll(delta);
             return;
         }
-        let tab = self.groups.get_mut(group).and_then(|g| g.active_tab_mut());
-        if let Some(tab) = tab
-            && let Some(buf) = self.buffers.get(tab.buffer)
-        {
-            tab.view.scroll_lines(&buf.rope, delta);
+        let groups = if is_terminal_group(group) {
+            &mut self.terminals
+        } else {
+            &mut self.groups
+        };
+        let Some(group) = groups.get_mut(group) else {
+            return;
+        };
+        if let Some(tab) = group.active_tab_mut() {
+            if let Some(buf) = self.buffers.get(tab.buffer) {
+                tab.view.scroll_lines(&buf.rope, delta);
+            }
+        } else if let Some(d) = group.active_diff_mut() {
+            d.scroll_by(delta);
+        } else if let Some(h) = group.active_hex_mut() {
+            h.scroll_by(delta);
         }
     }
 
