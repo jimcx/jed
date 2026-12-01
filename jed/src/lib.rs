@@ -97,6 +97,8 @@ mod gui_g_tests;
 mod gui_h_tests;
 #[cfg(test)]
 mod gui_i_tests;
+#[cfg(test)]
+mod gui_j_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
@@ -250,6 +252,7 @@ mod tasks;
 mod term_area_tests;
 #[cfg(test)]
 mod term_link_tests;
+mod term_rows;
 #[cfg(test)]
 mod term_search_tests;
 #[cfg(test)]
@@ -812,6 +815,7 @@ pub mod gui {
     pub use crate::search_view::Input as SearchInput;
     pub use crate::splash::{Item as SplashItem, items as splash_items};
     pub use crate::tab_bar::{Keys, Op as TabOp, TabBar};
+    pub use crate::term_rows::TermRows;
     pub use crate::theme::Theme;
     pub use crate::tools_rows::ToolRow;
     pub use crate::tools_view::RowKey as ToolsRowKey;

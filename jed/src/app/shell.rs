@@ -105,7 +105,7 @@ impl App {
 
     /// Opens a shell tab in the active editor group instead of the terminal area (a shell tab
     /// can live in either; the tests of editor-group shell tabs use this).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn new_shell_in_editor(&mut self) {
         self.open_shell(ShellRequest {
             in_terminal: false,

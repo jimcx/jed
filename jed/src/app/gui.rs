@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use ratatui::layout::{Position, Rect};
 
 use super::mouse::Drag;
-use super::mouse_hit::{diff_cell, diff_point_in, hex_point_in, rel_cell, text_point_at};
+use super::mouse_hit::{diff_cell, diff_point_in, hex_point_in, rel_cell, term_point, text_point_at};
 use super::tab_drag::{DropArea, drop_in_areas};
 use super::{App, AppEvent, Focus, Level, Timer};
 use crate::buffer::file::Eol;
@@ -36,6 +36,7 @@ use crate::search_rows::{self, SideSearch, field_text, result_rows};
 use crate::selection::{Selection, Selections};
 use crate::side_sections::split;
 use crate::tab_bar::{TabBar, tab_bar};
+use crate::term_rows::{TermRows, term_rows};
 use crate::tools_rows::{ToolRow, tool_rows};
 use jtui::split::Divider;
 
@@ -238,6 +239,25 @@ impl App {
         ))
     }
 
+    /// Lays group `group`'s active shell tab out in `cols` x `rows` cells: what the TUI's shell
+    /// path paints, from the same `term_rows`. Fits the run to the size; only the focused group
+    /// shows the terminal cursor, and the term search's bar shows over the run it stands on.
+    /// `None` when the active tab is not a shell.
+    pub fn group_shell(&mut self, group: GroupId, cols: u16, rows: u16) -> Option<TermRows> {
+        let focused = self.editor_takes_input() && group == self.groups.active;
+        let id = self.groups.get(group)?.active_shell()?.run.id;
+        self.fit_terminal(id, rows, cols);
+        let search = self.term_search.as_ref().filter(|s| s.run == id);
+        let shell = self.groups.get(group)?.active_shell()?;
+        Some(term_rows(
+            &shell.run,
+            &self.theme,
+            focused,
+            search,
+            Rect::new(0, 0, cols, rows),
+        ))
+    }
+
     /// What group `group`'s active Markdown preview shows: its blocks for the frontend to
     /// typeset, its scroll in pixels and selection. Takes the scroll-to-source request (`follow`)
     /// the tab holds. `None` when the active tab is not a preview.
@@ -361,6 +381,14 @@ impl App {
         self.review_open_file("a.txt");
     }
 
+    /// A shell tab in the active editor group, for jed-gui's tests (the command opens one in the
+    /// terminal area).
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn demo_shell(&mut self) {
+        self.new_shell_in_editor();
+    }
+
     /// Whether the keymap binds `key` in the current context (what `handle_event` would run): the
     /// frontend asks before it leaves a character-making key, macOS's Option, to the input method.
     pub fn binds(&self, key: &crossterm::event::KeyEvent) -> bool {
@@ -439,6 +467,19 @@ impl App {
             return MouseTarget::Editor(EditorHit {
                 group,
                 view: hex_point_in(panel.as_ref(), *text, x, y),
+                special,
+            });
+        }
+        if self.groups.get(group).is_some_and(|g| g.active_shell().is_some()) {
+            let (x, y) = (
+                x.clamp(0, i32::from(u16::MAX)) as u16,
+                y.clamp(0, i32::from(u16::MAX)) as u16,
+            );
+            return MouseTarget::Editor(EditorHit {
+                group,
+                // `x`, `y` are editor-local (`workspace_target_under` subtracts the editor's
+                // origin), so the area is a zero-origin rect of the editor's size.
+                view: ViewPoint::Terminal(term_point(Rect::new(0, 0, g.editor.width, g.editor.height), x, y)),
                 special,
             });
         }
@@ -611,6 +652,9 @@ pub struct GroupFrame {
     /// cells; the frontend stores them here after calling it); the mouse over a
     /// `GroupContent::Hex` reads them.
     pub hex: Option<(Rect, Option<HexHit>)>,
+    /// The shell tab's rows as `group_shell` laid them out (the frontend stores them here after
+    /// calling it); the mouse over a `GroupContent::Shell` reads the cursor and screen.
+    pub shell: Option<TermRows>,
     /// The inline blame's hash cells (editor-local) and commit id, as the frontend laid them out
     /// (a diff's from `DiffHit::blame_hash`, a text tab's from `EditorRows::blame_hash`).
     pub blame_hash: Option<(Rect, String)>,
@@ -647,8 +691,8 @@ pub enum GroupContent {
     Hex,
     /// A Markdown preview (`group_markdown` gives its blocks; the frontend typesets them).
     Markdown,
-    /// A shell tab (not drawn by the GUI yet).
-    Other,
+    /// A shell tab (`group_shell` gives its rows).
+    Shell,
 }
 
 /// Every group and divider of the editor area in cells (`App::workspace_frame`).
@@ -742,7 +786,7 @@ impl App {
                 } else if group.active_markdown().is_some() {
                     GroupContent::Markdown
                 } else {
-                    GroupContent::Other
+                    GroupContent::Shell
                 },
                 shade,
                 grid: EditorGrid {
@@ -752,6 +796,7 @@ impl App {
                 },
                 diff: None,
                 hex: None,
+                shell: None,
                 blame_hash: None,
                 banner,
             });
@@ -907,6 +952,23 @@ impl App {
                 };
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
                 DragPoint::Text(self.grid_point(g.id, g.grid, ex, ey, true))
+            }
+            Some(Drag::Terminal { run, .. } | Drag::Report { run }) => {
+                let Some(g) = frame.groups.iter().find(|g| {
+                    self.groups
+                        .get(g.id)
+                        .and_then(|g| g.active_shell())
+                        .is_some_and(|s| s.run.id == run)
+                }) else {
+                    return DragPoint::None;
+                };
+                let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
+                let (ex, ey) = (
+                    ex.clamp(0, i32::from(u16::MAX)) as u16,
+                    ey.clamp(0, i32::from(u16::MAX)) as u16,
+                );
+                // `ex`, `ey` are editor-local, so the area is a zero-origin rect of its size.
+                DragPoint::Terminal(term_point(Rect::new(0, 0, g.editor.width, g.editor.height), ex, ey))
             }
             _ => DragPoint::None,
         }

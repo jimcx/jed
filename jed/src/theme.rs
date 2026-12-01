@@ -4,14 +4,37 @@
 use ratatui::style::{Modifier, Style};
 
 use jtui::style::{Mods, Rgb, Style as Neutral};
+use jtui::theme::{ANSI_KEYS, rgb, rgb_of, squiggle, to_ansi256};
 pub use jtui::theme::{ANSI_RESET, terminal_has_truecolor};
-use jtui::theme::{rgb, squiggle};
 
 pub struct Theme {
     base: jtui::theme::Theme,
     /// `syntax::KEYS`' neutral styles in order, resolved once when the theme is built (indexed by
     /// a highlight's index; `editor_rows`); `get` would hash and look up every key every frame.
     token_neutral: Vec<Neutral>,
+    /// The terminal pane's neutral colours, resolved once when the theme is built
+    /// (`terminal_neutral` maps every screen cell every frame; `style` would hash and look up
+    /// each key every cell, as `token_neutral` avoids).
+    terminal: TerminalNeutral,
+}
+
+/// The terminal pane's neutral colours (`terminal_neutral`): the 16 `terminal.ansi*`
+/// foregrounds and the default foreground / background, `None` where a key has no such colour.
+struct TerminalNeutral {
+    ansi: [Option<Rgb>; 16],
+    fg: Option<Rgb>,
+    bg: Option<Rgb>,
+}
+
+impl TerminalNeutral {
+    /// Resolves the terminal keys' neutral colours from `base`.
+    fn of(base: &jtui::theme::Theme) -> Self {
+        Self {
+            ansi: std::array::from_fn(|i| base.style(ANSI_KEYS[i]).and_then(|s| s.fg)),
+            fg: base.style("terminal.foreground").and_then(|s| s.fg),
+            bg: base.style("terminal.background").and_then(|s| s.bg),
+        }
+    }
 }
 
 /// How many backgrounds `Theme::status_bar_auto` picks from: 30 hues × 4 saturation / lightness pairs.
@@ -35,6 +58,7 @@ impl Theme {
     pub fn with(mut self, key: &'static str, style: Neutral) -> Self {
         self.base = self.base.with(key, style);
         self.token_neutral = crate::syntax::KEYS.iter().map(|k| self.base.neutral(k)).collect();
+        self.terminal = TerminalNeutral::of(&self.base);
         self
     }
 
@@ -94,7 +118,70 @@ impl Theme {
             truecolor,
         );
         let token_neutral = crate::syntax::KEYS.iter().map(|k| base.neutral(k)).collect();
-        Self { base, token_neutral }
+        let terminal = TerminalNeutral::of(&base);
+        Self {
+            base,
+            token_neutral,
+            terminal,
+        }
+    }
+
+    /// A terminal cell's neutral style, what `jtui::theme::Theme::terminal_cell` maps without a
+    /// ratatui cell in between: the defaults to `terminal.foreground` / `.background`, ANSI 0–15
+    /// to `terminal.ansi*` (0–7 drawn bright when bold, VS Code's `drawBoldTextInBrightColors`),
+    /// the 256-colour palette to its RGB, and RGB to the nearest 256-colour index's RGB without
+    /// truecolor. The cell's own modifiers (bold / italic / underline / inverse / dim).
+    pub fn terminal_neutral(&self, cell: &vt100::Cell) -> Neutral {
+        let bold = cell.bold();
+        let mut mods = Mods::NONE;
+        for (on, m) in [
+            (cell.bold(), Mods::BOLD),
+            (cell.italic(), Mods::ITALIC),
+            (cell.underline(), Mods::UNDERLINED),
+            (cell.inverse(), Mods::REVERSED),
+            (cell.dim(), Mods::DIM),
+        ] {
+            if on {
+                mods = mods | m;
+            }
+        }
+        Neutral {
+            fg: self.terminal_color(cell.fgcolor(), true, bold),
+            bg: self.terminal_color(cell.bgcolor(), false, false),
+            underline: None,
+            mods,
+        }
+    }
+
+    /// The neutral style of a terminal cell the screen doesn't have: `terminal.foreground` on
+    /// `terminal.background` (what `draw_cells` leaves, after `terminal_cell`, for a default cell).
+    pub fn terminal_default(&self) -> Neutral {
+        Neutral {
+            fg: self.terminal.fg,
+            bg: self.terminal.bg,
+            underline: None,
+            mods: Mods::NONE,
+        }
+    }
+
+    /// A terminal colour as the neutral `Rgb` it becomes (`terminal_cell`'s mapping).
+    fn terminal_color(&self, color: vt100::Color, fg: bool, bold: bool) -> Option<Rgb> {
+        match color {
+            vt100::Color::Default => {
+                if fg {
+                    self.terminal.fg
+                } else {
+                    self.terminal.bg
+                }
+            }
+            vt100::Color::Idx(i) if i < 8 && fg && bold => self.terminal.ansi[i as usize + 8],
+            vt100::Color::Idx(i) if i < 16 => self.terminal.ansi[i as usize],
+            vt100::Color::Idx(i) => rgb_of(ratatui::style::Color::Indexed(i)).map(|(r, g, b)| Rgb(r, g, b)),
+            vt100::Color::Rgb(r, g, b) if !self.truecolor() => {
+                rgb_of(ratatui::style::Color::Indexed(to_ansi256(r, g, b))).map(|(r, g, b)| Rgb(r, g, b))
+            }
+            vt100::Color::Rgb(r, g, b) => Some(Rgb(r, g, b)),
+        }
     }
 }
 

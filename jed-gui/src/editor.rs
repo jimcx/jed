@@ -11,7 +11,7 @@ use gpui::{
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
 use jed::gui::{
-    CursorStyle, DiffRows, EditorGrid, EditorRows, GroupContent, HexRows, Rect, Run, TabOp, WorkspaceFrame,
+    CursorStyle, DiffRows, EditorGrid, EditorRows, GroupContent, HexRows, Rect, Run, TabOp, TermRows, WorkspaceFrame,
     splash_items,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -178,6 +178,8 @@ struct LaidGroup {
     diff: Option<DiffRows>,
     /// A hex tab's rows (gui-i3), likewise.
     hex: Option<HexRows>,
+    /// A shell tab's rows (gui-j1), likewise.
+    shell: Option<TermRows>,
     /// A Markdown preview typeset (gui-i4) with its scroll and selection.
     md: Option<LaidMarkdown>,
     /// The tab bar's operations with their styles resolved.
@@ -315,6 +317,14 @@ impl Element for EditorElement {
                 } else {
                     None
                 };
+                let shell = if g.content == GroupContent::Shell {
+                    let (w, h) = (g.editor.width, g.editor.height);
+                    let r = root.app.group_shell(g.id, w, h);
+                    g.shell = r.clone();
+                    r
+                } else {
+                    None
+                };
                 let md = if g.content == GroupContent::Markdown {
                     let area = cell_bounds(origin, &metrics, g.editor);
                     root.typeset_markdown(g.id, area, &ui_font, &metrics, &system)
@@ -384,6 +394,7 @@ impl Element for EditorElement {
                     rows,
                     diff,
                     hex,
+                    shell,
                     md,
                     bar,
                     splash,
@@ -468,19 +479,22 @@ impl Element for EditorElement {
         let m = &laid.frame.metrics;
         let editor_bg = laid.editor.bg.map_or_else(Hsla::default, hsla);
         for g in &laid.groups {
-            match (&g.md, &g.rows, &g.diff, &g.hex) {
+            match (&g.md, &g.rows, &g.diff, &g.hex, &g.shell) {
                 (Some(md), ..) => md
                     .layout
                     .paint(g.editor, md.sx, md.sy, md.selection, md.colors, window, cx),
                 (None, Some(rows), ..) => paint_rows(rows, g.editor, m, laid, window, cx),
-                (None, None, Some(diff), _) => {
+                (None, None, Some(diff), _, _) => {
                     paint_cells(&diff.base, &diff.rows, diff.cursor, g.editor, m, laid, window, cx)
                 }
-                (None, None, None, Some(hex)) => {
+                (None, None, None, Some(hex), _) => {
                     paint_cells(&hex.base, &hex.rows, hex.cursor, g.editor, m, laid, window, cx)
                 }
-                // No text: the splash for an empty group; a shell tab is a later subtask.
-                (None, None, None, None) => {
+                (None, None, None, None, Some(term)) => {
+                    paint_cells(&term.base, &term.rows, term.cursor, g.editor, m, laid, window, cx)
+                }
+                // No text: the splash for an empty group.
+                (None, None, None, None, None) => {
                     window.paint_quad(fill(g.editor, editor_bg));
                     for (x, y, text, style) in &g.splash {
                         let at = (g.editor.origin.x, g.editor.origin.y + m.line_height * f32::from(*y));

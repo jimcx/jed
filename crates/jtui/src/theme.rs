@@ -304,7 +304,7 @@ pub fn terminal_has_truecolor() -> bool {
 
 /// A colour's red, green and blue: exact for `Rgb`, xterm's for the 256-colour cube and grey
 /// ramp; `None` for the terminal's 16 palette colours and the default.
-fn rgb_of(color: Color) -> Option<(u8, u8, u8)> {
+pub fn rgb_of(color: Color) -> Option<(u8, u8, u8)> {
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
     match color {
         Color::Rgb(r, g, b) => Some((r, g, b)),

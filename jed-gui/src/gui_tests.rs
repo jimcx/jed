@@ -2989,3 +2989,38 @@ fn gui_i_markdown_obeys_prompts_and_context_menus(cx: &mut TestAppContext) {
     );
     assert_eq!(state(&root, &cx).0, before.0, "and starts no selection");
 }
+
+// gui-j1: a shell tab in an editor group paints its screen as a grid of cells.
+
+/// A window over a scratch app with a shell tab open in the editor group (its run settled).
+fn open_shell(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let (root, mut cx, dir) = open(cx, "hello");
+    root.update_in(&mut cx, |r, _, cx| {
+        // A deterministic program (not `$SHELL`): the test only needs the run to start.
+        r.app.tasks.shell = "/bin/sh".into();
+        r.app.demo_shell();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    until(&root, &mut cx, |a| {
+        a.group().active_shell().is_some_and(|s| s.run.status().is_running())
+    });
+    (root, cx, dir)
+}
+
+/// The group's content is `Shell` and its `TermRows` (the grid `paint_cells` draws) are stored in
+/// the frame.
+#[gpui::test]
+fn gui_j_a_shell_tab_paints_its_screen_as_a_grid(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, cx, _dir) = open_shell(cx);
+    let l = layout(&root, &cx);
+    assert_eq!(l.groups[0].content, jed::gui::GroupContent::Shell);
+    let term = l.groups[0].shell.as_ref().expect("the frame holds the shell's rows");
+    assert_eq!(
+        term.rows.len(),
+        usize::from(l.groups[0].editor.height),
+        "one row of runs per editor row"
+    );
+}

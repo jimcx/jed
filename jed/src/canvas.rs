@@ -63,6 +63,23 @@ impl Canvas {
         }
     }
 
+    /// Resets the cells of `rect` (the part inside the canvas) to blank with no style, as a
+    /// ratatui `Clear` before drawing over a region (the terminal search bar).
+    pub(crate) fn clear(&mut self, rect: Rect) {
+        let rect = rect.intersection(self.area);
+        for y in rect.top()..rect.bottom() {
+            for x in rect.left()..rect.right() {
+                if let Some(i) = self.index(x, y) {
+                    self.cells[i] = Cell {
+                        at: 0,
+                        len: BLANK,
+                        style: Style::new(),
+                    };
+                }
+            }
+        }
+    }
+
     /// Patches `style` over one cell.
     pub(crate) fn style_cell(&mut self, x: u16, y: u16, style: Style) {
         if let Some(i) = self.index(x, y) {

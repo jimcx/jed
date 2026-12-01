@@ -34,7 +34,7 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `diff.rs` — a diff tab (paints `diff_rows::diff_rows`' neutral rows, also jed-gui's; the layout is in `diff_rows.rs`): the caret's selection (`editor.selection`, over the diff backgrounds, under token colours) and terminal cursor, `DiffHit::text_x` / `divider` for the mouse, header, side by side or inline rows, Stage / Revert buttons, syntax colours
 - `borders.rs` — re-export of `jtui::borders`, the border layer: every `│` / `─` on screen is drawn here, never by a widget (widgets leave the border cells blank and `mod.rs` collects a `Segment` per border; a side section's divider row goes in `SideHits::rules`); junctions where lines meet
 - `panel.rs` — the bottom panel: border, tab strip with badges, Problems / Locations lists
-- `task.rs` — a task tab's frame (`Tasks::fit` to it) around the screen `jterm::draw` draws; `render_shell` (re-exported from `jterm::draw`) draws a shell tab's screen in the editor area
+- `task.rs` — a task tab's frame (`Tasks::fit` to it) and a shell tab's screen in the editor area, both painted from `term_rows::term_rows`' neutral rows (the same model jed-gui draws); `render_shell` returns the program's cursor shape when it placed the terminal cursor
 - `status.rs` — the status bar: Restricted badge, branch, file, merge conflict count, problem counts, progress, selection occurrences (find closed), position / language
 - `banner.rs` — the changed-on-disk banner and its buttons
 - `dialog.rs` — paints `dialog_rows::dialog_view` (also jed-gui's): the prompts

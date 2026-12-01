@@ -26,7 +26,7 @@ pub(super) fn rel_cell(rect: Rect, x: u16, y: u16) -> Cell2 {
 }
 
 /// A pointer cell in a terminal screen's `area`: counted from its corner, clamped into it.
-fn term_point(area: Rect, x: u16, y: u16) -> TermPoint {
+pub(super) fn term_point(area: Rect, x: u16, y: u16) -> TermPoint {
     TermPoint {
         col: x.saturating_sub(area.x).min(area.width.saturating_sub(1)),
         row: y.saturating_sub(area.y).min(area.height.saturating_sub(1)),
