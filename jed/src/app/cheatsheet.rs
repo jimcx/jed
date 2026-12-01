@@ -1,13 +1,12 @@
 //! The keyboard cheat sheet overlay (`app.cheat_sheet`, model in `crate::cheatsheet`): opening
 //! and closing it, and while it's open every key and mouse event (only a prompt comes first).
 
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent};
 
 use super::App;
-use super::mouse::WHEEL_LINES;
 use crate::cheatsheet::CheatSheet;
 use crate::command::Command;
-use crate::mouse_target::{MouseAction, MouseTarget, OverlayPart};
+use crate::mouse_target::{Button, MouseAction, MouseTarget, OverlayPart, PointerKind};
 use crate::scrollbar::Scrollable;
 use crate::terminal::Pointer;
 
@@ -54,19 +53,15 @@ impl App {
             return;
         }
         match a.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let delta = if a.kind == MouseEventKind::ScrollUp {
-                    -WHEEL_LINES
-                } else {
-                    WHEEL_LINES
-                };
+            PointerKind::Wheel { y, .. } if y != 0.0 => {
+                let delta = y as isize;
                 if let Some(sheet) = &mut self.cheat_sheet {
                     sheet.scroll_by(delta);
                 }
             }
-            MouseEventKind::Down(_) if *part == OverlayPart::Outside => self.cheat_sheet = None,
-            MouseEventKind::Down(MouseButton::Left) if let OverlayPart::Bar(bar) = part => self.scrollbar_click(bar),
-            MouseEventKind::Up(MouseButton::Left) => self.drag = None,
+            PointerKind::Down(_) if *part == OverlayPart::Outside => self.cheat_sheet = None,
+            PointerKind::Down(Button::Left) if let OverlayPart::Bar(bar) = part => self.scrollbar_click(bar),
+            PointerKind::Up(Button::Left) => self.drag = None,
             _ => {}
         }
         let over = match part {

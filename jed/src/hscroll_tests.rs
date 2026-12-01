@@ -24,7 +24,7 @@ use crate::git::test_repo::{commit_all, init};
 use crate::layout::GroupId;
 use crate::milestone10_tests::{dirs, open_file_app};
 
-/// The wheel's sideways step (`app::mouse::SIDE_STEP`, the diff view's).
+/// The wheel's sideways step (`mouse_target::SIDE_STEP`, the diff view's).
 const SIDE: usize = 4;
 
 fn draw(app: &mut App, w: u16, h: u16) -> Terminal<TestBackend> {

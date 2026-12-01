@@ -10,7 +10,7 @@ use super::App;
 use super::mouse::{Drag, FieldTarget};
 use crate::cheatsheet;
 use crate::layout::ScrollTarget;
-use crate::mouse_target::{DragPoint, MouseAction, MouseTarget};
+use crate::mouse_target::{Button, DragPoint, MouseAction, MouseTarget, PointerKind};
 use crate::overlay_rows::{self, CheatView, KeysPane, PaletteView};
 
 use super::gui::SidePoint;
@@ -101,11 +101,10 @@ impl App {
     /// drag's field offset or the scroll bar's pointer and length. A drag in progress takes its
     /// moves and release; everything else goes to `mouse_on`. Nothing while a prompt is up.
     pub fn overlay_pointer(&mut self, target: MouseTarget, at: SidePoint, action: MouseAction) {
-        use crossterm::event::{MouseButton, MouseEventKind};
         if self.prompt.is_some() {
             return;
         }
-        if action.kind != MouseEventKind::Moved {
+        if !action.is_move() {
             self.needs_redraw = true;
         }
         self.note_input();
@@ -119,10 +118,10 @@ impl App {
                 _ => DragPoint::None,
             };
             match action.kind {
-                MouseEventKind::Drag(MouseButton::Left) if app.overlay_dragging() => {
-                    app.drag_move(&target, point, action)
-                }
-                MouseEventKind::Up(MouseButton::Left) if app.overlay_dragging() => app.drag_end(&target, point, action),
+                PointerKind::Move {
+                    button: Some(Button::Left),
+                } if app.overlay_dragging() => app.drag_move(&target, point, action),
+                PointerKind::Up(Button::Left) if app.overlay_dragging() => app.drag_end(&target, point, action),
                 _ => app.mouse_on(target, action),
             }
         });

@@ -5,11 +5,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crossterm::event::MouseEventKind;
-
 use super::App;
 use crate::layout::GroupId;
-use crate::mouse_target::{MouseAction, MouseTarget};
+use crate::mouse_target::{MouseAction, MouseTarget, PointerKind};
 
 /// How long the pointer rests on a tab before the tooltip shows.
 pub const DELAY: Duration = Duration::from_millis(500);
@@ -90,7 +88,7 @@ impl App {
         let idle =
             self.context_menu.is_some() || self.prompt.is_some() || self.palette.is_some() || self.drag.is_some();
         match (a.kind, on) {
-            (MouseEventKind::Moved, Some((g, i))) if !idle => {
+            (PointerKind::Move { button: None }, Some((g, i))) if !idle => {
                 if self
                     .tab_tip
                     .shown

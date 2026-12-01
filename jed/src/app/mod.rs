@@ -120,7 +120,8 @@ use crate::workspace::trust::{Trust, TrustStore};
 use crate::{logging, search, ui};
 
 pub use inline_rename::InlineRename;
-pub use mouse::{ClickTracker, Drag};
+pub use mouse::Drag;
+pub use mouse_hit::ClickTracker;
 pub use prompt::{InputKind, Prompt};
 
 const SLOW_FRAME: Duration = Duration::from_millis(16);

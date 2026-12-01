@@ -24,7 +24,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::ServerCapabilities;
 use serde_json::{Value, json};
 
@@ -40,14 +39,11 @@ use crate::completion::{self, Anchor, Ask, Insertion, Popup, Quick, Trigger};
 use crate::config::complete;
 use crate::layout::GroupId;
 use crate::lsp::ServerId;
-use crate::mouse_target::{MouseAction, MouseTarget};
+use crate::mouse_target::{Button, MouseAction, MouseTarget, PointerKind};
 use crate::syntax::Scope;
 
 /// Lines scanned upward for a config file's table header.
 const HEADER_SCAN: usize = 500;
-
-/// Wheel rows per notch over the list.
-const WHEEL_ROWS: isize = 3;
 
 fn supports_completion(caps: &ServerCapabilities) -> bool {
     caps.completion_provider.is_some()
@@ -729,25 +725,24 @@ impl App {
         }
         let over = matches!(target, MouseTarget::Completion { .. });
         match a.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if over => {
-                let delta = if a.kind == MouseEventKind::ScrollUp {
-                    -WHEEL_ROWS
-                } else {
-                    WHEEL_ROWS
-                };
+            PointerKind::Wheel { y, .. } if over && y != 0.0 => {
                 if let Some(p) = &mut self.completion.popup {
-                    p.scroll_by(delta);
+                    p.scroll_by(y as isize);
                 }
                 true
             }
-            MouseEventKind::Down(MouseButton::Left) if over => {
+            PointerKind::Down(Button::Left) if over => {
                 if let MouseTarget::Completion { row: Some(row) } = target {
                     self.accept_completion(Some(*row));
                 }
                 true
             }
             _ if over => true,
-            MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            PointerKind::Down(_) => {
+                self.close_completion();
+                false
+            }
+            PointerKind::Wheel { y, .. } if y != 0.0 => {
                 self.close_completion();
                 false
             }

@@ -30,8 +30,8 @@ use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
 use crate::layout::{DiffHit, GroupId, HexHit, PanelTab, ScrollTarget, SidePanel, bar_and_rest, task_area};
 use crate::mouse_target::{
-    BarPoint, DragPoint, EditorHit, FindPart, HexPart, MouseAction, MouseTarget, OverlayPart, PalettePart, PanelHit,
-    PeekPart, ReviewPart, ScmPart, SearchPart, SideHit, Special, TextPoint, ViewPoint,
+    BarPoint, Button, DragPoint, EditorHit, FindPart, HexPart, MouseAction, MouseTarget, OverlayPart, PalettePart,
+    PanelHit, PeekPart, PointerKind, ReviewPart, ScmPart, SearchPart, SideHit, Special, TextPoint, ViewPoint,
 };
 use crate::panel_rows::{PanelInput, PanelView, panel_view};
 use crate::problems;
@@ -728,11 +728,10 @@ impl App {
     /// A pointer event over the status bar: a prompt or an overlay takes it (as over every other
     /// GUI surface); else `target` goes through `mouse_on` with the usual post-input steps.
     pub fn status_mouse(&mut self, target: MouseTarget, action: MouseAction) {
-        use crossterm::event::MouseEventKind;
         if self.mouse_taken() {
             return;
         }
-        if action.kind != MouseEventKind::Moved {
+        if !action.is_move() {
             self.needs_redraw = true;
         }
         self.note_input();
@@ -760,11 +759,10 @@ impl App {
     /// (the window row a drag of the border would resize to, the scroll bar track a thumb drag is
     /// on). A drag in progress takes its moves and release; everything else goes to `mouse_on`.
     pub fn panel_mouse(&mut self, target: MouseTarget, at: PanelPoint, action: MouseAction) {
-        use crossterm::event::{MouseButton, MouseEventKind};
         if self.mouse_taken() {
             return;
         }
-        if action.kind != MouseEventKind::Moved {
+        if !action.is_move() {
             self.needs_redraw = true;
         }
         self.note_input();
@@ -787,10 +785,10 @@ impl App {
                 _ => DragPoint::None,
             };
             match action.kind {
-                MouseEventKind::Drag(MouseButton::Left) if app.panel_dragging() => {
-                    app.drag_move(&target, point, action)
-                }
-                MouseEventKind::Up(MouseButton::Left) if app.panel_dragging() => app.drag_end(&target, point, action),
+                PointerKind::Move {
+                    button: Some(Button::Left),
+                } if app.panel_dragging() => app.drag_move(&target, point, action),
+                PointerKind::Up(Button::Left) if app.panel_dragging() => app.drag_end(&target, point, action),
                 _ => app.mouse_on(target, action),
             }
         });
@@ -1875,13 +1873,12 @@ impl App {
         y: i32,
         action: MouseAction,
     ) {
-        use crossterm::event::MouseEventKind;
         // A prompt or an overlay swallows the mouse (the prompt's own buttons and field have
         // `dialog_press`, the overlays' elements `overlay_pointer`).
         if self.mouse_taken() {
             return;
         }
-        if action.kind != MouseEventKind::Moved {
+        if !action.is_move() {
             self.needs_redraw = true;
         }
         self.note_input();
@@ -1897,7 +1894,6 @@ impl App {
         y: i32,
         action: MouseAction,
     ) {
-        use crossterm::event::{MouseButton, MouseEventKind};
         let dragging = self.drag.is_some();
         let target = if let Some(t) =
             terminal.filter(|t| y >= i32::from(terminal_y) && y < i32::from(terminal_y) + i32::from(t.size.1))
@@ -1907,17 +1903,19 @@ impl App {
             self.workspace_target(frame, x, y)
         };
         match action.kind {
-            MouseEventKind::Drag(MouseButton::Left) if dragging => {
+            PointerKind::Move {
+                button: Some(Button::Left),
+            } if dragging => {
                 let point = self.workspace_drag_point(frame, terminal, terminal_y, x, y);
                 self.drag_move(&target, point, action);
             }
-            MouseEventKind::Up(MouseButton::Left) if dragging => {
+            PointerKind::Up(Button::Left) if dragging => {
                 let point = self.workspace_drag_point(frame, terminal, terminal_y, x, y);
                 self.drag_end(&target, point, action);
             }
             _ => {
                 if matches!(target, MouseTarget::Nothing)
-                    && action.kind == MouseEventKind::Down(MouseButton::Left)
+                    && action.kind == PointerKind::Down(Button::Left)
                     && self.prompt.is_none()
                 {
                     let (px, py) = cell_u16(x, y);
@@ -2486,11 +2484,10 @@ impl App {
     /// rows a history divider drag needs). A drag in progress takes its moves and release;
     /// everything else goes to `mouse_on`.
     pub fn side_mouse(&mut self, target: MouseTarget, at: SidePoint, action: MouseAction) {
-        use crossterm::event::{MouseButton, MouseEventKind};
         if self.mouse_taken() {
             return;
         }
-        if action.kind != MouseEventKind::Moved {
+        if !action.is_move() {
             self.needs_redraw = true;
         }
         self.note_input();
@@ -2514,8 +2511,10 @@ impl App {
                 _ => DragPoint::None,
             };
             match action.kind {
-                MouseEventKind::Drag(MouseButton::Left) if app.side_dragging() => app.drag_move(&target, point, action),
-                MouseEventKind::Up(MouseButton::Left) if app.side_dragging() => app.drag_end(&target, point, action),
+                PointerKind::Move {
+                    button: Some(Button::Left),
+                } if app.side_dragging() => app.drag_move(&target, point, action),
+                PointerKind::Up(Button::Left) if app.side_dragging() => app.drag_end(&target, point, action),
                 _ => app.mouse_on(target, action),
             }
         });

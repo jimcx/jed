@@ -17,7 +17,6 @@
 
 use std::time::Instant;
 
-use crossterm::event::MouseEventKind;
 use lsp_types::{HoverProviderCapability, ServerCapabilities};
 use serde_json::Value;
 
@@ -28,13 +27,10 @@ use crate::buffer::pos::{self, ByteIdx, DisplayCol};
 use crate::diagnostics::{self, Diagnostic};
 use crate::hover::{self, Popup, Rest};
 use crate::layout::GroupId;
-use crate::mouse_target::{DiffPoint, MouseAction, MouseTarget, ViewPoint};
+use crate::mouse_target::{Button, DiffPoint, MouseAction, MouseTarget, PointerKind, ViewPoint};
 
 /// A server's hover, read: its lines and the range it's about (if it said).
 type Answer = (Vec<hover::Line>, Option<(ByteIdx, ByteIdx)>);
-
-/// Wheel rows per notch inside the popup.
-const POPUP_WHEEL: isize = 3;
 
 fn supports_hover(caps: &ServerCapabilities) -> bool {
     caps.hover_provider
@@ -232,7 +228,7 @@ impl App {
     pub(super) fn hover_mouse(&mut self, a: &MouseAction, hit: &MouseTarget) -> bool {
         let over = matches!(hit, MouseTarget::Hover { .. });
         match a.kind {
-            MouseEventKind::Moved => {
+            PointerKind::Move { button: None } => {
                 if over {
                     self.hover.rest = None;
                     return true;
@@ -268,20 +264,13 @@ impl App {
                 };
                 false
             }
-            MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                if matches!(hit, MouseTarget::Hover { link: true }) =>
-            {
+            PointerKind::Down(Button::Left) if matches!(hit, MouseTarget::Hover { link: true }) => {
                 self.open_hover_fixes();
                 true
             }
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if over => {
-                let delta = if a.kind == MouseEventKind::ScrollUp {
-                    -POPUP_WHEEL
-                } else {
-                    POPUP_WHEEL
-                };
+            PointerKind::Wheel { y, .. } if over && y != 0.0 => {
                 if let Some(p) = &mut self.hover.popup {
-                    p.scroll_by(delta);
+                    p.scroll_by(y as isize);
                 }
                 true
             }

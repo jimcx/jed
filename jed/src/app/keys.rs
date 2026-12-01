@@ -2,14 +2,13 @@
 //! search and selection while it's open, record-keys mode, Enter's `keybindings.toml` stub, and
 //! its mouse events.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::config::ConfigEvent;
-use super::mouse::WHEEL_LINES;
 use super::{App, AppEvent};
 use crate::config::keymap::KeyCombo;
 use crate::keys::KeysView;
-use crate::mouse_target::{MouseAction, MouseTarget, OverlayPart};
+use crate::mouse_target::{Button, MouseAction, MouseTarget, OverlayPart, PointerKind};
 use crate::terminal::Pointer;
 
 impl App {
@@ -120,26 +119,22 @@ impl App {
         self.pointer = Pointer::Default;
         if *part == OverlayPart::Undrawn {
             // Nothing drawn yet: every press is outside it.
-            if matches!(a.kind, MouseEventKind::Down(_)) {
+            if matches!(a.kind, PointerKind::Down(_)) {
                 self.keys = None;
             }
             return;
         }
         match a.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let delta = if a.kind == MouseEventKind::ScrollUp {
-                    -WHEEL_LINES
-                } else {
-                    WHEEL_LINES
-                };
+            PointerKind::Wheel { y, .. } if y != 0.0 => {
+                let delta = y as isize;
                 if let Some(view) = &mut self.keys {
                     view.scroll_by(delta);
                 }
             }
-            MouseEventKind::Down(_) if *part == OverlayPart::Outside => self.keys = None,
-            MouseEventKind::Down(MouseButton::Left) if let OverlayPart::Bar(bar) = part => self.scrollbar_click(bar),
-            MouseEventKind::Down(MouseButton::Left) if let OverlayPart::Row(index) = part => {
-                let count = self.clicks.click(std::time::Instant::now(), a.at.0, a.at.1);
+            PointerKind::Down(_) if *part == OverlayPart::Outside => self.keys = None,
+            PointerKind::Down(Button::Left) if let OverlayPart::Bar(bar) = part => self.scrollbar_click(bar),
+            PointerKind::Down(Button::Left) if let OverlayPart::Row(index) = part => {
+                let count = self.click_count(a);
                 let mut activate = false;
                 if let Some(view) = &mut self.keys
                     && *index < view.rows.len()
@@ -152,7 +147,7 @@ impl App {
                     self.open_keybinding_stub();
                 }
             }
-            MouseEventKind::Up(MouseButton::Left) => self.drag = None,
+            PointerKind::Up(Button::Left) => self.drag = None,
             _ => {}
         }
         let over = match part {

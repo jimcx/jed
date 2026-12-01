@@ -455,6 +455,9 @@ async fn gui_i_a_blame_hash_press_opens_the_commit() {
     );
 }
 
+// FLAKE: 2026-12-01, `app.buffers` had no file buffer once in a full workspace run (the setup
+// hadn't loaded the reviewed file yet); it passed on every re-run. The failing path below dumps
+// what was loaded so the next occurrence can be told apart from a real setup break.
 /// `popup_place::diff_cell_of` puts a diff's anchor in the right side's text column, on the row
 /// showing its line. A review diff is always inline (both columns coincide), so the hit's
 /// columns are set apart by hand.
@@ -467,7 +470,22 @@ async fn gui_i_a_diff_anchor_cell_is_in_the_right_sides_text_column() {
     let (f, d) = frame(&mut app, 120, 30);
     let mut hit = f.groups[0].diff.clone().unwrap();
     hit.text_x = [hit.text_x[0], hit.text_x[0] + 40];
-    let buf = app.buffers.iter().find(|(_, b)| b.has_file()).map(|(_, b)| b).unwrap();
+    let buf = app
+        .buffers
+        .iter()
+        .find(|(_, b)| b.has_file())
+        .map(|(_, b)| b)
+        .unwrap_or_else(|| {
+            eprintln!(
+                "FLAKE gui_i_a_diff_anchor_cell_is_in_the_right_sides_text_column: no file buffer; \
+                 loaded: {:?}",
+                app.buffers
+                    .iter()
+                    .map(|(id, b)| (id, b.path.display().to_string(), b.has_file()))
+                    .collect::<Vec<_>>()
+            );
+            panic!("no loaded file buffer")
+        });
     let at = crate::buffer::pos::line_start(&buf.rope, 2);
     let (x, y) = crate::popup_place::diff_cell_of(&buf.rope, diff(&app), &hit, at, 4).expect("the row is shown");
     assert_eq!(x, hit.text_x[1]);

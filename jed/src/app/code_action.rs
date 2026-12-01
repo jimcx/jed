@@ -20,7 +20,6 @@
 //!   quickfix`); if there are any, a "Quick Fix…" row ends the diagnostics section, and a click
 //!   on it opens the list with those fixes at the first diagnostic.
 
-use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::{CodeActionProviderCapability, ServerCapabilities};
 use serde_json::{Value, json};
 
@@ -34,11 +33,8 @@ use crate::diagnostics::{self, Mark};
 use crate::layout::GroupId;
 use crate::lsp::ServerId;
 use crate::lsp::rpc::{Id, METHOD_NOT_FOUND, RpcError};
-use crate::mouse_target::{MouseAction, MouseTarget};
+use crate::mouse_target::{Button, MouseAction, MouseTarget, PointerKind};
 use crate::rename;
-
-/// Wheel rows per notch over the list.
-const WHEEL_ROWS: isize = 3;
 
 pub(super) fn supports_code_actions(caps: &ServerCapabilities) -> bool {
     match &caps.code_action_provider {
@@ -610,25 +606,24 @@ impl App {
         }
         let over = matches!(target, MouseTarget::CodeActions { .. });
         match a.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if over => {
-                let delta = if a.kind == MouseEventKind::ScrollUp {
-                    -WHEEL_ROWS
-                } else {
-                    WHEEL_ROWS
-                };
+            PointerKind::Wheel { y, .. } if over && y != 0.0 => {
                 if let Some(p) = &mut self.code_actions.popup {
-                    p.scroll_by(delta);
+                    p.scroll_by(y as isize);
                 }
                 true
             }
-            MouseEventKind::Down(MouseButton::Left) if over => {
+            PointerKind::Down(Button::Left) if over => {
                 if let MouseTarget::CodeActions { row: Some(row) } = target {
                     self.accept_code_action(Some(*row));
                 }
                 true
             }
             _ if over => true,
-            MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            PointerKind::Down(_) => {
+                self.close_code_actions();
+                false
+            }
+            PointerKind::Wheel { y, .. } if y != 0.0 => {
                 self.close_code_actions();
                 false
             }

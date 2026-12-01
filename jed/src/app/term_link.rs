@@ -7,7 +7,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::layout::Rect;
 
 use super::files::Goto;
@@ -15,7 +14,7 @@ use super::{App, AppEvent, Focus, Level};
 use crate::command::Command;
 use crate::group::is_terminal_group;
 use crate::layout::{DropSide, GroupId};
-use crate::mouse_target::{MouseAction, MouseTarget};
+use crate::mouse_target::{Button, MouseAction, MouseTarget, PointerKind};
 use crate::palette::Picker;
 use crate::tasks::select;
 
@@ -23,7 +22,7 @@ impl App {
     /// A Cmd/Ctrl+left press on a link-like word of a shell or task tab: starts resolving it.
     /// False for any other event or cell, which then goes on as a normal click.
     pub(super) fn terminal_link_click(&mut self, target: &MouseTarget, a: &MouseAction) -> bool {
-        if a.kind != MouseEventKind::Down(MouseButton::Left) || !a.ctrl_or_cmd() {
+        if a.kind != PointerKind::Down(Button::Left) || !a.ctrl_or_cmd() {
             return false;
         }
         let Some((run, tp)) = self.terminal_run_for(target) else {

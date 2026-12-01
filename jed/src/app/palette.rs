@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyEvent, MouseButton, MouseEventKind};
+use crossterm::event::KeyEvent;
 
 use super::config::ConfigEvent;
 use super::files::FileEvent;
@@ -19,13 +19,11 @@ use crate::explorer;
 use crate::field::Outcome;
 use crate::hex;
 use crate::logging;
-use crate::mouse_target::{MouseAction, PalettePart};
+use crate::mouse_target::{Button, MouseAction, PalettePart, PointerKind};
 use crate::mru;
 use crate::palette::{self, Action, FileMatcher, Mode, Palette, Picker};
 use crate::paths;
 
-/// Mouse wheel steps through this many rows.
-const WHEEL_ROWS: isize = 3;
 /// How soon quick open ticks its matcher again while matching runs (nucleo suggests ~10 ms).
 const FILES_POLL: Duration = Duration::from_millis(10);
 
@@ -523,37 +521,32 @@ impl App {
         if self.palette.is_none() || *part == PalettePart::Undrawn {
             return;
         }
-        if matches!(a.kind, MouseEventKind::Down(_)) {
+        if matches!(a.kind, PointerKind::Down(_)) {
             // A press while a drag is armed means its release was lost (as `mouse::left_click`).
             self.drag = None;
         }
         match a.kind {
-            MouseEventKind::ScrollUp => {
+            PointerKind::Wheel { y, .. } if y != 0.0 => {
                 if let Some(p) = &mut self.palette {
-                    p.scroll_by(-WHEEL_ROWS);
+                    p.scroll_by(y as isize);
                 }
             }
-            MouseEventKind::ScrollDown => {
-                if let Some(p) = &mut self.palette {
-                    p.scroll_by(WHEEL_ROWS);
-                }
-            }
-            MouseEventKind::Down(MouseButton::Left) if let PalettePart::Input(at) = part => {
-                let count = self.clicks.click(Instant::now(), a.at.0, a.at.1);
+            PointerKind::Down(Button::Left) if let PalettePart::Input(at) = part => {
+                let count = self.click_count(a);
                 if let Some(p) = self.palette.as_mut() {
                     p.field.click(*at, count, a.shift());
                 }
                 self.drag_start(Drag::Field(FieldTarget::Palette));
             }
-            MouseEventKind::Down(MouseButton::Left) if let PalettePart::Row(index) = part => {
+            PointerKind::Down(Button::Left) if let PalettePart::Row(index) = part => {
                 let Some(p) = &mut self.palette else { return };
                 if *index < p.rows.len() {
                     p.select(*index);
                     self.accept_palette();
                 }
             }
-            MouseEventKind::Down(_) if *part == PalettePart::Outside => self.close_palette(),
-            MouseEventKind::Up(MouseButton::Left) => {
+            PointerKind::Down(_) if *part == PalettePart::Outside => self.close_palette(),
+            PointerKind::Up(Button::Left) => {
                 if matches!(self.drag, Some(Drag::Field(FieldTarget::Palette))) {
                     self.drag = None;
                 }

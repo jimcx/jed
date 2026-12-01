@@ -10,15 +10,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crossterm::event::{MouseButton, MouseEventKind};
-
 use super::{App, AppEvent, Level, Prompt};
 use crate::buffer::BufferId;
 use crate::buffer::change::{Assoc, ChangeSet};
 use crate::buffer::pos::{self, ByteIdx};
 use crate::git::{Change, Hunk, Repo, diff, stage};
 use crate::layout::GroupId;
-use crate::mouse_target::{MouseAction, MouseTarget, PeekPart, ViewPoint};
+use crate::mouse_target::{Button, MouseAction, MouseTarget, PeekPart, PointerKind, ViewPoint};
 use crate::quick_diff::{self, Computed, Job, Mark, Want};
 use crate::selection::{Selection, Selections};
 
@@ -763,7 +761,7 @@ impl App {
             return false;
         };
         let (group, lines) = (peek.group, peek.lines.clone());
-        let down = matches!(a.kind, MouseEventKind::Down(MouseButton::Left));
+        let down = matches!(a.kind, PointerKind::Down(Button::Left));
         if let MouseTarget::QuickDiff(part) = target {
             if down {
                 match part {
@@ -774,7 +772,7 @@ impl App {
             }
             return true;
         }
-        if matches!(a.kind, MouseEventKind::Down(_)) {
+        if matches!(a.kind, PointerKind::Down(_)) {
             let own = match target {
                 MouseTarget::Editor(e) => match &e.view {
                     ViewPoint::Text(Some(tp)) => {

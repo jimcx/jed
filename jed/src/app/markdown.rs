@@ -8,8 +8,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{MouseButton, MouseEventKind};
-
 use super::mouse::Drag;
 use super::{App, AppEvent, Level};
 use crate::buffer::BufferId;
@@ -20,7 +18,7 @@ use crate::group::Tab;
 use crate::layout::SplitDir;
 use crate::markdown::{self, Doc};
 use crate::markdown_tab::{MarkdownTab, SYNC_LIMIT};
-use crate::mouse_target::{DragPoint, MouseAction, MouseTarget, ViewPoint};
+use crate::mouse_target::{Button, DragPoint, MouseAction, MouseTarget, PointerKind, ViewPoint};
 use crate::syntax::Language;
 
 /// How long after the source's last edit its previews are rendered again.
@@ -41,8 +39,7 @@ impl MarkdownState {
     }
 }
 
-/// Rows the wheel scrolls; columns for a sideways wheel.
-const WHEEL_ROWS: isize = 3;
+/// Columns a sideways wheel (or the wheel with Shift) scrolls a preview.
 const WHEEL_COLS: isize = 4;
 
 impl App {
@@ -299,13 +296,22 @@ impl App {
         };
         let shift = a.shift();
         match a.kind {
-            MouseEventKind::ScrollUp if shift => t.scroll_cols(-WHEEL_COLS),
-            MouseEventKind::ScrollDown if shift => t.scroll_cols(WHEEL_COLS),
-            MouseEventKind::ScrollUp => t.scroll_by(-WHEEL_ROWS),
-            MouseEventKind::ScrollDown => t.scroll_by(WHEEL_ROWS),
-            MouseEventKind::ScrollLeft => t.scroll_cols(-WHEEL_COLS),
-            MouseEventKind::ScrollRight => t.scroll_cols(WHEEL_COLS),
-            MouseEventKind::Down(MouseButton::Left) => {
+            PointerKind::Wheel { x, y, .. } => {
+                if x < 0.0 {
+                    t.scroll_cols(-WHEEL_COLS);
+                } else if x > 0.0 {
+                    t.scroll_cols(WHEEL_COLS);
+                } else if shift && y < 0.0 {
+                    t.scroll_cols(-WHEEL_COLS);
+                } else if shift && y > 0.0 {
+                    t.scroll_cols(WHEEL_COLS);
+                } else if y != 0.0 {
+                    t.scroll_by(y as isize);
+                } else {
+                    return false;
+                }
+            }
+            PointerKind::Down(Button::Left) => {
                 if let Some(cell) = cell {
                     t.click(cell.row, cell.col, shift);
                     self.drag_start(Drag::Markdown(g));

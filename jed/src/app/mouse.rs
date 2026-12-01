@@ -2,12 +2,10 @@
 
 use std::time::Instant;
 
-use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::MouseEvent;
 use ratatui::layout::Rect;
 use ropey::Rope;
 use vt100::MouseProtocolMode;
-
-pub use jtui::clicks::ClickTracker;
 
 use super::tab_drag::TabDrag;
 use super::{App, Focus};
@@ -23,7 +21,8 @@ use crate::layout::{
     Divider, MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, MIN_TERMINAL_HEIGHT, MergeButton, PanelTab, ScrollTarget, SidePanel,
 };
 use crate::mouse_target::{
-    DragPoint, MouseAction, MouseTarget, OverlayPart, ReviewPart, SideHit, Special, TermPoint, TextPoint, ViewPoint,
+    Button, DragPoint, MouseAction, MouseTarget, OverlayPart, PointerKind, ReviewPart, SIDE_STEP, SideHit, Special,
+    TermPoint, TextPoint, ViewPoint,
 };
 use crate::search_view::Input;
 use crate::selection::{Selection, Selections};
@@ -31,20 +30,22 @@ use crate::tasks::{Run, RunId, mouse, select};
 use crate::terminal::Pointer;
 use crate::view::View;
 
-pub(super) const WHEEL_LINES: isize = 3;
-/// Columns text and diff views scroll sideways per wheel step (and a diff's Left / Right).
-pub(super) const SIDE_STEP: isize = 4;
-
-/// A sideways wheel step in columns: `ScrollLeft` / `ScrollRight`, or the vertical wheel with
-/// Shift (VS Code); `None` for anything else.
+/// A sideways wheel step in columns: a horizontal wheel, or the vertical wheel with Shift (VS
+/// Code); `None` for anything else.
 pub(super) fn wheel_columns(m: &MouseAction) -> Option<isize> {
-    let shift = m.modifiers.contains(KeyModifiers::SHIFT);
-    match m.kind {
-        MouseEventKind::ScrollLeft => Some(-SIDE_STEP),
-        MouseEventKind::ScrollRight => Some(SIDE_STEP),
-        MouseEventKind::ScrollUp if shift => Some(-SIDE_STEP),
-        MouseEventKind::ScrollDown if shift => Some(SIDE_STEP),
-        _ => None,
+    let PointerKind::Wheel { x, y, .. } = m.kind else {
+        return None;
+    };
+    if x < 0.0 {
+        Some(-SIDE_STEP)
+    } else if x > 0.0 {
+        Some(SIDE_STEP)
+    } else if m.shift() && y < 0.0 {
+        Some(-SIDE_STEP)
+    } else if m.shift() && y > 0.0 {
+        Some(SIDE_STEP)
+    } else {
+        None
     }
 }
 
@@ -132,10 +133,11 @@ pub enum Drag {
     Tab(TabDrag),
 }
 
-/// The terminal-screen cell a `TermPoint` names, as the mouse event `tasks::mouse::encode` takes.
+/// The terminal-screen cell a `TermPoint` names, as the mouse event `tasks::mouse::encode` takes
+/// (the terminal protocol's own crossterm kind, built here at that boundary).
 fn cell_event(tp: &TermPoint, a: &MouseAction) -> MouseEvent {
     MouseEvent {
-        kind: a.kind,
+        kind: a.kind.into(),
         column: tp.col,
         row: tp.row,
         modifiers: a.modifiers,
@@ -164,6 +166,16 @@ impl App {
     /// The status bar's row: the screen's last (0 before the first draw).
     pub(super) fn status_row(&self) -> u16 {
         self.screen.1.saturating_sub(1)
+    }
+
+    /// The press's click count: the frontend's when it counted (a pixel platform's own
+    /// double-click interval and distance), else counted here from the press's cell (an action
+    /// built without a count, as the GUI's and tests' are until `gui_pointer_input-d`).
+    pub(super) fn click_count(&mut self, a: &MouseAction) -> u8 {
+        if a.click_count != 0 {
+            return a.click_count;
+        }
+        self.clicks.click(Instant::now(), a.at.0, a.at.1)
     }
 
     /// `m` with its cell clamped to the last frame's screen. A terminal can report the pointer
@@ -217,17 +229,21 @@ impl App {
         if overlay {
             let point = self.drag_point(a.at.0, a.at.1);
             match a.kind {
-                MouseEventKind::Drag(MouseButton::Left) if self.drag.is_some() => self.drag_move(&target, point, a),
-                MouseEventKind::Up(MouseButton::Left) if self.drag.is_some() => self.drag_end(&target, point, a),
+                PointerKind::Move {
+                    button: Some(Button::Left),
+                } if self.drag.is_some() => self.drag_move(&target, point, a),
+                PointerKind::Up(Button::Left) if self.drag.is_some() => self.drag_end(&target, point, a),
                 _ => self.mouse_on_with(target, a, replay),
             }
             return;
         }
         let back_forward = matches!(
             a.kind,
-            MouseEventKind::Down(MouseButton::Back | MouseButton::Forward)
-                | MouseEventKind::Drag(MouseButton::Back | MouseButton::Forward)
-                | MouseEventKind::Up(MouseButton::Back | MouseButton::Forward)
+            PointerKind::Down(Button::Back | Button::Forward)
+                | PointerKind::Up(Button::Back | Button::Forward)
+                | PointerKind::Move {
+                    button: Some(Button::Back | Button::Forward)
+                }
         );
         if back_forward {
             return self.mouse_on_with(target, a, replay);
@@ -246,11 +262,13 @@ impl App {
             }
         }
         match a.kind {
-            MouseEventKind::Drag(MouseButton::Left) if self.drag.is_some() => {
+            PointerKind::Move {
+                button: Some(Button::Left),
+            } if self.drag.is_some() => {
                 let point = self.drag_point(a.at.0, a.at.1);
                 self.drag_move(&target, point, a);
             }
-            MouseEventKind::Up(MouseButton::Left) if self.drag.is_some() => {
+            PointerKind::Up(Button::Left) if self.drag.is_some() => {
                 let point = self.drag_point(a.at.0, a.at.1);
                 self.drag_end(&target, point, a);
             }
@@ -266,7 +284,8 @@ impl App {
     }
 
     /// An event over `target`, no drag armed (a press, the wheel, a move; a drag's moves and
-    /// release go to `drag_move` / `drag_end`). Click counting is shared (from `action.at`).
+    /// release go to `drag_move` / `drag_end`). Click counting is shared (`App::click_count`:
+    /// the frontend's count when it set one, else counted from `action.at`).
     pub fn mouse_on(&mut self, target: MouseTarget, action: MouseAction) {
         self.mouse_on_with(target, action, false)
     }
@@ -474,11 +493,11 @@ impl App {
             self.drag = None;
             return false;
         };
-        if matches!(a.kind, MouseEventKind::Down(_)) && !tp.inside {
+        if matches!(a.kind, PointerKind::Down(_)) && !tp.inside {
             self.drag = None;
             return false;
         }
-        if matches!(a.kind, MouseEventKind::Up(_)) {
+        if matches!(a.kind, PointerKind::Up(_)) {
             self.drag = None;
         }
         if let Some(run) = self.terminal_run_by_id(run)
@@ -490,7 +509,7 @@ impl App {
                 mouse::encode(&cell_event(tp, a), s.mouse_protocol_mode(), s.mouse_protocol_encoding())
             };
             if let Some(bytes) = bytes {
-                run.write_mouse(bytes, matches!(a.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)));
+                run.write_mouse(bytes, matches!(a.kind, PointerKind::Move { .. }));
             }
         }
         true
@@ -542,10 +561,11 @@ impl App {
             return false;
         }
         // A full-screen program without mouse reporting (less, man): the wheel sends cursor keys.
-        if matches!(a.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown)
+        if let PointerKind::Wheel { y, .. } = a.kind
+            && y != 0.0
             && let Some(app_cursor) = run.alternate_scroll()
         {
-            if let Some(bytes) = mouse::alternate_scroll(a.kind, app_cursor, WHEEL_LINES as usize) {
+            if let Some(bytes) = mouse::alternate_scroll(a.kind.into(), app_cursor, y.abs() as usize) {
                 run.write(&bytes);
             }
             return true;
@@ -565,14 +585,14 @@ impl App {
             )
         };
         if let Some(bytes) = bytes {
-            let motion = matches!(a.kind, MouseEventKind::Moved | MouseEventKind::Drag(_));
+            let motion = matches!(a.kind, PointerKind::Move { .. });
             run.write_mouse(bytes, motion);
         }
         let id = run.id;
-        if matches!(a.kind, MouseEventKind::Down(_)) {
+        if matches!(a.kind, PointerKind::Down(_)) {
             self.drag_start(Drag::Report { run: id });
         }
-        if a.kind == MouseEventKind::Down(MouseButton::Left) {
+        if a.kind == PointerKind::Down(Button::Left) {
             self.focus_terminal_target(target);
         }
         true
@@ -584,11 +604,9 @@ impl App {
     /// the space `tasks::select` copies from. False for other events (the wheel scrolls the
     /// scrollback), and while a program reports the mouse it keeps every event.
     fn terminal_select(&mut self, target: &MouseTarget, a: &MouseAction) -> bool {
-        if a.kind != MouseEventKind::Down(MouseButton::Left) {
+        if a.kind != PointerKind::Down(Button::Left) {
             return false;
         }
-        // Counted only once this press is the selection's: a press a program's mouse
-        // reporting keeps (scrolled back) falls through to `mouse_on`, which counts it.
         let reports = match self.terminal_run_for(target) {
             None => return false,
             Some((run, _)) => run.screen().screen().mouse_protocol_mode() != MouseProtocolMode::None,
@@ -596,7 +614,7 @@ impl App {
         if reports {
             return false;
         }
-        let count = self.clicks.click(Instant::now(), a.at.0, a.at.1);
+        let count = self.click_count(a);
         let Some((run, tp)) = self.terminal_run_for(target) else {
             return false;
         };
@@ -705,18 +723,18 @@ impl App {
         // is held and its release are consumed here too: the button is jed's, so a terminal
         // program must never see it.
         match a.kind {
-            MouseEventKind::Down(MouseButton::Back) => {
+            PointerKind::Down(Button::Back) => {
                 self.execute(Command::NavBack);
                 return;
             }
-            MouseEventKind::Down(MouseButton::Forward) => {
+            PointerKind::Down(Button::Forward) => {
                 self.execute(Command::NavForward);
                 return;
             }
-            MouseEventKind::Drag(MouseButton::Back)
-            | MouseEventKind::Drag(MouseButton::Forward)
-            | MouseEventKind::Up(MouseButton::Back)
-            | MouseEventKind::Up(MouseButton::Forward) => return,
+            PointerKind::Move {
+                button: Some(Button::Back | Button::Forward),
+            }
+            | PointerKind::Up(Button::Back | Button::Forward) => return,
             _ => {}
         }
         if !replay {
@@ -737,7 +755,7 @@ impl App {
         if !replay && self.touch_dismiss_side(&a) {
             return;
         }
-        let left_down = a.kind == MouseEventKind::Down(MouseButton::Left);
+        let left_down = a.kind == PointerKind::Down(Button::Left);
         if !replay && self.touch() && left_down && Self::is_view_hit(&target) {
             // A finger on a view or an Explorer row: a swipe, a tap or a hold, decided as it goes.
             self.drag = None;
@@ -769,15 +787,8 @@ impl App {
             return;
         }
         match a.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let delta = if a.kind == MouseEventKind::ScrollUp {
-                    -WHEEL_LINES
-                } else {
-                    WHEEL_LINES
-                };
-                self.wheel(&target, delta);
-            }
-            MouseEventKind::Down(MouseButton::Left) => {
+            PointerKind::Wheel { y, .. } if y != 0.0 => self.wheel(&target, y as isize),
+            PointerKind::Down(Button::Left) => {
                 // A press while a drag is already armed means the previous drag's release never
                 // arrived (the button went up outside the terminal, or a popup swallowed it): that
                 // drag is stale, and the marker / shade it left must go. `left_click` re-arms a
@@ -791,22 +802,22 @@ impl App {
                     self.touch_press(target, a);
                     return;
                 }
-                let count = self.clicks.click(Instant::now(), a.at.0, a.at.1);
+                let count = self.click_count(&a);
                 self.left_click(&target, &a, count);
             }
-            MouseEventKind::Down(MouseButton::Middle) => match target {
+            PointerKind::Down(Button::Middle) => match target {
                 MouseTarget::Tab(g, i) | MouseTarget::TabClose(g, i) => self.close_tab(g, i),
                 MouseTarget::PanelTab(PanelTab::Task(id)) | MouseTarget::PanelTabClose(id) => self.close_task(id),
                 _ => {}
             },
-            MouseEventKind::Down(MouseButton::Right) => self.right_click(&target, a.at),
+            PointerKind::Down(Button::Right) => self.right_click(&target, a.at),
             // The drag's moves and release arrive through `drag_move` / `drag_end` while one is
             // armed; without one a release only clears what a lost press left.
-            MouseEventKind::Up(MouseButton::Left) => {
+            PointerKind::Up(Button::Left) => {
                 self.drag = None;
                 self.scrollbar_hover(&target);
             }
-            MouseEventKind::Moved => {
+            PointerKind::Move { button: None } => {
                 self.scm_hover(&target);
                 self.search_hover(&target);
                 self.scrollbar_hover(&target);
@@ -1380,6 +1391,25 @@ mod tests {
             hit_at(&rope, &mut view, text, text.x + 4, text.y + 2, false, 4),
             Some((0, ByteIdx(8), DisplayCol(10)))
         );
+    }
+
+    #[test]
+    fn a_frontends_click_count_wins_over_counting_the_cell() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::milestone_tests::test_app(dir.path(), crate::buffer::Buffer::from_str(""));
+        // A frontend that counted the clicks itself (a platform's interval and distance) says so.
+        let mut counted = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (4, 5));
+        counted.click_count = 2;
+        assert_eq!(app.click_count(&counted), 2);
+        assert_eq!(app.click_count(&counted), 2, "not counted again here");
+        // An action without a count counts from its cell.
+        let uncounted = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (8, 9));
+        assert_eq!(app.click_count(&uncounted), 1);
+        assert_eq!(app.click_count(&uncounted), 2);
+        assert_eq!(app.click_count(&uncounted), 3);
+        assert_eq!(app.click_count(&uncounted), 1, "wraps after a triple click");
     }
 
     #[test]

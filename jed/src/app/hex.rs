@@ -6,8 +6,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{MouseButton, MouseEventKind};
-
 use super::files::{FileEvent, Loaded, OpenRequest};
 use super::mouse::Drag;
 use super::{App, AppEvent, Focus, Level};
@@ -18,12 +16,9 @@ use crate::command::Command;
 use crate::group::{Tab, TextTab};
 use crate::hex::{self, HexDoc, HexTab};
 use crate::indentation::Indentation;
-use crate::mouse_target::{DragPoint, HexPart, MouseAction, MouseTarget, ViewPoint};
+use crate::mouse_target::{Button, DragPoint, HexPart, MouseAction, MouseTarget, PointerKind, ViewPoint};
 use crate::palette::Picker;
 use crate::view::View;
-
-/// Rows the wheel scrolls.
-const WHEEL_ROWS: isize = 3;
 
 /// Reads `path` for a tab: a text file as a buffer, a binary one (or any file, `raw`: Reopen as
 /// Hex) as its bytes for a hex tab (a big one is opened, not read: its pages load as they are
@@ -629,9 +624,8 @@ impl App {
             return false;
         };
         match a.kind {
-            MouseEventKind::ScrollUp => h.scroll_by(-WHEEL_ROWS),
-            MouseEventKind::ScrollDown => h.scroll_by(WHEEL_ROWS),
-            MouseEventKind::Down(MouseButton::Left) => {
+            PointerKind::Wheel { y, .. } if y != 0.0 => h.scroll_by(y as isize),
+            PointerKind::Down(Button::Left) => {
                 // The data inspector: the header's byte order, a row (selected for Copy Value).
                 match point.part {
                     HexPart::Follow(kind) => {

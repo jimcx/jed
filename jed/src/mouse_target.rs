@@ -7,7 +7,7 @@
 //! row's key, a cell inside a view's own grid), never a screen rect: nothing here knows how
 //! anything is drawn. No app state, no drawing.
 
-use crossterm::event::{KeyModifiers, MouseEventKind};
+use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 
 use crate::app::tab_drag::TabDrop;
 use crate::buffer::pos::{ByteIdx, DisplayCol};
@@ -18,13 +18,133 @@ use crate::layout::{Divider, GroupId, MergeButton, PanelTab, ScrollTarget, SideP
 use crate::search_view::Input;
 use crate::tasks::RunId;
 
-/// One pointer event, as the frontend reports it besides what it is over.
+/// Terminal rows a wheel step scrolls (one wheel notch).
+pub(crate) const WHEEL_LINES: isize = 3;
+/// Columns a sideways wheel step scrolls (and a diff's Left / Right).
+pub(crate) const SIDE_STEP: isize = 4;
+
+/// A pointer button, the back / forward ones included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+    Back,
+    Forward,
+}
+
+/// What a wheel's `x` / `y` count: whole rows, or pixels a pixel frontend divides by its line
+/// height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelUnit {
+    Lines,
+    Pixels,
+}
+
+/// What a pointer event is, in both frontends' shared terms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointerKind {
+    Down(Button),
+    Up(Button),
+    /// Movement: `button` is the one held during a button-motion drag (`None`: any motion).
+    Move {
+        button: Option<Button>,
+    },
+    /// The wheel: `x` columns and `y` rows (negative: left / up), in `unit`.
+    Wheel {
+        x: f32,
+        y: f32,
+        unit: WheelUnit,
+    },
+}
+
+impl From<MouseButton> for Button {
+    fn from(button: MouseButton) -> Self {
+        match button {
+            MouseButton::Left => Button::Left,
+            MouseButton::Middle => Button::Middle,
+            MouseButton::Right => Button::Right,
+            MouseButton::Back => Button::Back,
+            MouseButton::Forward => Button::Forward,
+        }
+    }
+}
+
+impl From<Button> for MouseButton {
+    fn from(button: Button) -> Self {
+        match button {
+            Button::Left => MouseButton::Left,
+            Button::Middle => MouseButton::Middle,
+            Button::Right => MouseButton::Right,
+            Button::Back => MouseButton::Back,
+            Button::Forward => MouseButton::Forward,
+        }
+    }
+}
+
+/// A terminal event's kind as the shared kind, with a wheel notch's `WHEEL_LINES` rows (a
+/// sideways one's `SIDE_STEP` columns).
+impl From<MouseEventKind> for PointerKind {
+    fn from(kind: MouseEventKind) -> Self {
+        match kind {
+            MouseEventKind::Down(b) => PointerKind::Down(b.into()),
+            MouseEventKind::Up(b) => PointerKind::Up(b.into()),
+            MouseEventKind::Drag(b) => PointerKind::Move { button: Some(b.into()) },
+            MouseEventKind::Moved => PointerKind::Move { button: None },
+            MouseEventKind::ScrollUp => PointerKind::Wheel {
+                x: 0.0,
+                y: -(WHEEL_LINES as f32),
+                unit: WheelUnit::Lines,
+            },
+            MouseEventKind::ScrollDown => PointerKind::Wheel {
+                x: 0.0,
+                y: WHEEL_LINES as f32,
+                unit: WheelUnit::Lines,
+            },
+            MouseEventKind::ScrollLeft => PointerKind::Wheel {
+                x: -(SIDE_STEP as f32),
+                y: 0.0,
+                unit: WheelUnit::Lines,
+            },
+            MouseEventKind::ScrollRight => PointerKind::Wheel {
+                x: SIDE_STEP as f32,
+                y: 0.0,
+                unit: WheelUnit::Lines,
+            },
+        }
+    }
+}
+
+/// The crossterm kind for the terminal protocol (`tasks::mouse::encode`), which carries a wheel's
+/// direction only (a vertical wheel wins over a sideways one).
+impl From<PointerKind> for MouseEventKind {
+    fn from(kind: PointerKind) -> Self {
+        match kind {
+            PointerKind::Down(b) => MouseEventKind::Down(b.into()),
+            PointerKind::Up(b) => MouseEventKind::Up(b.into()),
+            PointerKind::Move { button: Some(b) } => MouseEventKind::Drag(b.into()),
+            PointerKind::Move { button: None } => MouseEventKind::Moved,
+            PointerKind::Wheel { x, y, .. } => match (y < 0.0, y > 0.0, x < 0.0, x > 0.0) {
+                (true, ..) => MouseEventKind::ScrollUp,
+                (_, true, ..) => MouseEventKind::ScrollDown,
+                (_, _, true, _) => MouseEventKind::ScrollLeft,
+                (_, _, _, true) => MouseEventKind::ScrollRight,
+                _ => MouseEventKind::ScrollDown,
+            },
+        }
+    }
+}
+
+/// One pointer event, as the frontend reports it besides what it is over.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MouseAction {
-    pub kind: MouseEventKind,
+    pub kind: PointerKind,
     pub modifiers: KeyModifiers,
-    /// Where the pointer is, in the frontend's cells: only for counting clicks (a second click
-    /// counts when it is on the same spot) and for anchoring popups and menus.
+    /// The press's click count when the frontend counts clicks itself (a pixel platform's double-
+    /// click interval and distance); 0 when it doesn't, and the core counts from `at`.
+    pub click_count: u8,
+    /// Where the pointer is, in the frontend's cells: the fallback for counting clicks (a second
+    /// click counts when it is on the same spot) and for anchoring popups and menus.
     pub at: (u16, u16),
     /// The touch layout's floating side panel is showing and the pointer is outside it, over
     /// the editor, the bottom panel or the terminal area (a press there hides it).
@@ -32,13 +152,21 @@ pub struct MouseAction {
 }
 
 impl MouseAction {
+    /// A terminal event's action. jed-gui builds its actions this way until it passes its own
+    /// pointer kinds (`gui_pointer_input-d`).
     pub fn new(kind: MouseEventKind, at: (u16, u16)) -> Self {
         MouseAction {
-            kind,
+            kind: kind.into(),
             modifiers: KeyModifiers::NONE,
+            click_count: 0,
             at,
             outside_side: false,
         }
+    }
+
+    /// A pointer move with no button held (what every frontend's any-motion event sends).
+    pub fn is_move(&self) -> bool {
+        matches!(self.kind, PointerKind::Move { button: None })
     }
 
     pub fn shift(&self) -> bool {
@@ -464,4 +592,83 @@ pub enum DragPoint {
         term: Option<TermPoint>,
         bar_width: Option<u16>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buttons() -> [(MouseButton, Button); 5] {
+        [
+            (MouseButton::Left, Button::Left),
+            (MouseButton::Middle, Button::Middle),
+            (MouseButton::Right, Button::Right),
+            (MouseButton::Back, Button::Back),
+            (MouseButton::Forward, Button::Forward),
+        ]
+    }
+
+    #[test]
+    fn every_terminal_kind_maps_to_a_pointer_kind() {
+        for (raw, want) in buttons() {
+            assert_eq!(PointerKind::from(MouseEventKind::Down(raw)), PointerKind::Down(want));
+            assert_eq!(PointerKind::from(MouseEventKind::Up(raw)), PointerKind::Up(want));
+            assert_eq!(
+                PointerKind::from(MouseEventKind::Drag(raw)),
+                PointerKind::Move { button: Some(want) }
+            );
+        }
+        assert_eq!(
+            PointerKind::from(MouseEventKind::Moved),
+            PointerKind::Move { button: None }
+        );
+        let wheel = |x, y| PointerKind::Wheel {
+            x,
+            y,
+            unit: WheelUnit::Lines,
+        };
+        assert_eq!(PointerKind::from(MouseEventKind::ScrollUp), wheel(0.0, -3.0));
+        assert_eq!(PointerKind::from(MouseEventKind::ScrollDown), wheel(0.0, 3.0));
+        assert_eq!(PointerKind::from(MouseEventKind::ScrollLeft), wheel(-4.0, 0.0));
+        assert_eq!(PointerKind::from(MouseEventKind::ScrollRight), wheel(4.0, 0.0));
+    }
+
+    #[test]
+    fn pointer_kinds_map_back_for_the_terminal_protocol() {
+        let mut kinds: Vec<MouseEventKind> = Vec::new();
+        for (raw, _) in buttons() {
+            kinds.extend([
+                MouseEventKind::Down(raw),
+                MouseEventKind::Up(raw),
+                MouseEventKind::Drag(raw),
+            ]);
+        }
+        kinds.extend([
+            MouseEventKind::Moved,
+            MouseEventKind::ScrollUp,
+            MouseEventKind::ScrollDown,
+            MouseEventKind::ScrollLeft,
+            MouseEventKind::ScrollRight,
+        ]);
+        for kind in kinds {
+            assert_eq!(MouseEventKind::from(PointerKind::from(kind)), kind);
+        }
+        // A wheel's magnitude is not in the terminal protocol: its direction survives.
+        let up = PointerKind::Wheel {
+            x: 0.0,
+            y: -1.5,
+            unit: WheelUnit::Pixels,
+        };
+        assert_eq!(MouseEventKind::from(up), MouseEventKind::ScrollUp);
+    }
+
+    #[test]
+    fn the_temporary_constructor_is_a_left_press_counting_no_clicks() {
+        let a = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (3, 4));
+        assert_eq!(a.kind, PointerKind::Down(Button::Left));
+        assert_eq!(a.click_count, 0);
+        assert_eq!(a.at, (3, 4));
+        assert_eq!(a.modifiers, KeyModifiers::NONE);
+        assert!(!a.outside_side);
+    }
 }

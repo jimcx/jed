@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use crossterm::event::{MouseButton, MouseEventKind};
+use crossterm::event::{KeyModifiers, MouseEventKind};
 use jtui::tabs::TabMetrics;
 use jtui::touch::{Gesture, HOLD, Press};
 
@@ -17,7 +17,7 @@ use super::tab_drag::TabDrag;
 use super::{App, Focus};
 use crate::group::{Tab, is_terminal_group};
 use crate::layout::GroupId;
-use crate::mouse_target::{DragPoint, MouseAction, MouseTarget, TermPoint, ViewPoint};
+use crate::mouse_target::{Button, DragPoint, MouseAction, MouseTarget, PointerKind, TermPoint, ViewPoint, WheelUnit};
 
 /// A touch hold in progress: where it began and whether the finger has moved since.
 #[derive(Debug, Clone)]
@@ -85,7 +85,7 @@ impl App {
     /// A left press in the editor, bottom panel or terminal area outside the floating side panel
     /// hides it and goes no further.
     pub(super) fn touch_dismiss_side(&mut self, a: &MouseAction) -> bool {
-        if !self.touch() || !self.ui.side_visible || a.kind != MouseEventKind::Down(MouseButton::Left) {
+        if !self.touch() || !self.ui.side_visible || a.kind != PointerKind::Down(Button::Left) {
             return false;
         }
         let outside = a.outside_side;
@@ -155,15 +155,17 @@ impl App {
     /// move) and opens the menu.
     pub(super) fn touch_hold_event(&mut self, a: &MouseAction) -> Option<TouchHold> {
         match a.kind {
-            MouseEventKind::Down(MouseButton::Left) => self.touch_hold = None,
-            MouseEventKind::Drag(MouseButton::Left) => {
+            PointerKind::Down(Button::Left) => self.touch_hold = None,
+            PointerKind::Move {
+                button: Some(Button::Left),
+            } => {
                 if let Some(h) = &mut self.touch_hold
                     && a.at != h.at
                 {
                     h.moved = true;
                 }
             }
-            MouseEventKind::Up(MouseButton::Left) => {
+            PointerKind::Up(Button::Left) => {
                 let h = self.touch_hold.take()?;
                 // A release in another cell is a drag even when the terminal sent no motion; a
                 // prompt that opened meanwhile has the release.
@@ -296,7 +298,17 @@ impl App {
             } else {
                 MouseEventKind::ScrollDown
             };
-            let wheel = MouseAction::new(kind, at);
+            let wheel = MouseAction {
+                kind: PointerKind::Wheel {
+                    x: 0.0,
+                    y: rows.signum() as f32,
+                    unit: WheelUnit::Lines,
+                },
+                modifiers: KeyModifiers::NONE,
+                click_count: 0,
+                at,
+                outside_side: false,
+            };
             // The wheel event goes to the shell where the finger is.
             let over = match term {
                 Some(tp) => MouseTarget::Editor(crate::mouse_target::EditorHit {
@@ -377,7 +389,7 @@ impl App {
             // A tap is the plain click (cursor, shell click, diff button, double / triple tap).
             self.route_mouse(target.clone(), event, true);
             let up = MouseAction {
-                kind: MouseEventKind::Up(MouseButton::Left),
+                kind: PointerKind::Up(Button::Left),
                 ..event
             };
             self.route_mouse(target, up, true);

@@ -53,7 +53,7 @@ fn point(app: &mut App, line: usize, col: usize) -> TextPoint {
     }
 }
 
-fn text_target(app: &mut App, line: usize, col: usize) -> MouseTarget {
+pub(crate) fn text_target(app: &mut App, line: usize, col: usize) -> MouseTarget {
     let group = app.groups.active;
     let tp = point(app, line, col);
     MouseTarget::Editor(EditorHit {
@@ -63,12 +63,12 @@ fn text_target(app: &mut App, line: usize, col: usize) -> MouseTarget {
     })
 }
 
-fn selection(app: &mut App) -> (usize, usize) {
+pub(crate) fn selection(app: &mut App) -> (usize, usize) {
     let s = app.active_mut().unwrap().1.selections.primary();
     (s.anchor.0, s.head.0)
 }
 
-fn text_app(text: &str) -> (tempfile::TempDir, App) {
+pub(crate) fn text_app(text: &str) -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
     let mut app = test_app(dir.path(), Buffer::from_str(text));
     app.test_start();

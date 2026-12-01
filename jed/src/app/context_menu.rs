@@ -13,12 +13,12 @@
 //!   (`Event::FocusLost`) and any command run by other means (`execute`) close it too. No hover
 //!   popup or tab tooltip starts while it is open.
 
-use crossterm::event::{KeyEvent, MouseButton, MouseEventKind};
+use crossterm::event::KeyEvent;
 
 use super::App;
 use crate::command::{Command, ContextMenuCommand};
 use crate::context_menu::{ContextMenu, MenuItem};
-use crate::mouse_target::{MouseAction, MouseTarget};
+use crate::mouse_target::{Button, MouseAction, MouseTarget, PointerKind};
 
 /// What a menu is opened on. `menu_for` is the only place that lists items: a new target adds a
 /// variant and an arm, a new item one line.
@@ -324,28 +324,25 @@ impl App {
             _ => None,
         };
         match a.kind {
-            MouseEventKind::Moved => {
+            PointerKind::Move { button: None } => {
                 if let Some(i) = item
                     && menu.select(i)
                 {
                     self.needs_redraw = true;
                 }
             }
-            MouseEventKind::Down(MouseButton::Left) if item.is_some() => {
+            PointerKind::Down(Button::Left) if item.is_some() => {
                 let cmd = item.and_then(|i| menu.command_at(i));
                 self.run_menu_command(cmd);
             }
             // A right press elsewhere closes the menu and acts as usual (a tab's right-click
             // opens its own menu in its place).
-            MouseEventKind::Down(MouseButton::Right) if !over => {
+            PointerKind::Down(Button::Right) if !over => {
                 self.close_context_menu();
                 return false;
             }
-            MouseEventKind::Down(_) if !over => self.close_context_menu(),
-            MouseEventKind::ScrollUp
-            | MouseEventKind::ScrollDown
-            | MouseEventKind::ScrollLeft
-            | MouseEventKind::ScrollRight => self.close_context_menu(),
+            PointerKind::Down(_) if !over => self.close_context_menu(),
+            PointerKind::Wheel { .. } => self.close_context_menu(),
             _ => {}
         }
         true

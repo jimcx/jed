@@ -3,8 +3,12 @@
 //! `pointer_at` (the pointer's shape) this is the only app code that reads `self.hits` for the
 //! mouse; a pixel frontend builds the same targets from its own geometry.
 
-use crossterm::event::{MouseEvent, MouseEventKind};
+use std::time::Instant;
+
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
+
+pub use jtui::clicks::ClickTracker;
 
 use super::App;
 use super::mouse::{Drag, FieldTarget, field_at};
@@ -37,8 +41,9 @@ pub(super) fn term_point(area: Rect, x: u16, y: u16) -> TermPoint {
 }
 
 impl App {
-    /// The `MouseAction` of a terminal mouse event.
-    pub(super) fn mouse_action(&self, m: &MouseEvent) -> MouseAction {
+    /// The `MouseAction` of a terminal mouse event, its kind in the shared vocabulary. A terminal
+    /// reports no click count, so a left press counts here (from its cell).
+    pub(super) fn mouse_action(&mut self, m: &MouseEvent) -> MouseAction {
         let p = Position { x: m.column, y: m.row };
         let r = &self.hits.regions;
         let outside_side = self.touch()
@@ -47,9 +52,14 @@ impl App {
             && (r.editor.contains(p)
                 || r.panel.is_some_and(|a| a.contains(p))
                 || r.terminal.is_some_and(|a| a.contains(p)));
+        let click_count = match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.clicks.click(Instant::now(), m.column, m.row),
+            _ => 0,
+        };
         MouseAction {
-            kind: m.kind,
+            kind: m.kind.into(),
             modifiers: m.modifiers,
+            click_count,
             at: (m.column, m.row),
             outside_side,
         }
@@ -905,5 +915,41 @@ pub(super) fn diff_cell(h: &crate::layout::DiffHit, x: u16, y: u16) -> DiffCell 
         dx: [x.saturating_sub(h.text_x[0]), x.saturating_sub(h.text_x[1])],
         right_of_divider: h.divider.is_some_and(|d| x > d),
         in_right_text: x >= h.text_x[1],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn the_resolver_counts_a_left_press_and_only_a_left_press() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::milestone_tests::test_app(dir.path(), crate::buffer::Buffer::from_str(""));
+        let left = |column, row| event(MouseEventKind::Down(MouseButton::Left), column, row);
+        assert_eq!(app.mouse_action(&left(4, 2)).click_count, 1);
+        assert_eq!(app.mouse_action(&left(4, 2)).click_count, 2, "the same cell, quickly");
+        // Other buttons and event kinds are no click of jed's.
+        assert_eq!(
+            app.mouse_action(&event(MouseEventKind::Drag(MouseButton::Left), 4, 2))
+                .click_count,
+            0
+        );
+        assert_eq!(
+            app.mouse_action(&event(MouseEventKind::Down(MouseButton::Middle), 4, 2))
+                .click_count,
+            0
+        );
+        // A press on another cell starts the count again.
+        assert_eq!(app.mouse_action(&left(9, 5)).click_count, 1);
     }
 }

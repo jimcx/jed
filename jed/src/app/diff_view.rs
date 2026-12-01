@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crossterm::event::{MouseButton, MouseEventKind};
-
 use super::files::Goto;
 use super::mouse::{Drag, wheel_columns};
 use super::quick_diff::{StageAt, What};
@@ -25,12 +23,10 @@ use crate::diff_view::{self, DiffTab, Doc, Job, Pair, Source};
 use crate::git::stage::{self, Side};
 use crate::git::{Change, Repo, diff};
 use crate::group::Tab;
-use crate::mouse_target::{DiffPart, DragPoint, MouseAction, MouseTarget, Special, ViewPoint};
+use crate::mouse_target::{Button, DiffPart, DragPoint, MouseAction, MouseTarget, PointerKind, Special, ViewPoint};
 use crate::palette::{self, Picker};
 use crate::quick_diff::Want;
 use crate::syntax;
-
-const WHEEL_ROWS: isize = 3;
 
 /// The app's side of diff tabs.
 #[derive(Default)]
@@ -1076,9 +1072,8 @@ impl App {
             return true;
         }
         match a.kind {
-            MouseEventKind::ScrollUp => d.scroll_by(-WHEEL_ROWS),
-            MouseEventKind::ScrollDown => d.scroll_by(WHEEL_ROWS),
-            MouseEventKind::Down(MouseButton::Left) => {
+            PointerKind::Wheel { y, .. } if y != 0.0 => d.scroll_by(y as isize),
+            PointerKind::Down(Button::Left) => {
                 if point.part == DiffPart::OpenFile {
                     self.focus_group(g);
                     self.open_diff_source();
@@ -1141,7 +1136,7 @@ impl App {
                             let col = cell.dx[right as usize] as usize + d.left_col;
                             let extend = a.shift();
                             d.caret_click(row, right, col, extend);
-                            let count = self.clicks.click(Instant::now(), a.at.0, a.at.1);
+                            let count = self.click_count(a);
                             if let Some(d) = self.groups.get_mut(g).and_then(|g| g.active_diff_mut()) {
                                 match count {
                                     2 => d.select_word(),

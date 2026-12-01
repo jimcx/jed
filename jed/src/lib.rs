@@ -101,6 +101,8 @@ mod gui_i_tests;
 mod gui_j_tests;
 #[cfg(test)]
 mod gui_k_tests;
+#[cfg(test)]
+mod gui_pointer_input_a_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
