@@ -23,7 +23,7 @@ dependencies: [gui]
 - Horizontal scrolling, the horizontal scroll bar, and `reveal_*` in x.
 - Popup anchoring (hover, completion, signature, code actions, rename, the find widget's match reveal), the bracket-match and indent-guide positions, whitespace dots, and the squiggle, occurrence and selection rectangles.
 
-**Diff and Markdown.** Diff tabs and Markdown preview use the same font and `Measure`. Hex tabs, terminals and the cheat sheet stay monospace.
+**Diff and Markdown.** Diff tabs use the same font and `Measure`; the Markdown preview is typeset by the GUI already (gui-i4). Hex tabs, terminals and the cheat sheet stay monospace.
 
 - **Settings (GUI only):**
   - `font_family` takes any family, with a monospace fallback chain when a glyph is missing.
@@ -38,6 +38,7 @@ dependencies: [gui]
     - Cmd+Shift+L with 60k selections still renders within `SLOW_FRAME` in a proportional font.
   - Deferred: proportional fonts in terminals or hex (never); per-token font styles beyond bold and italic; bidirectional text (right-to-left runs drawn, but logical-order cursor movement only); variable-width fonts in the TUI (not possible)
   - Subtasks (one agent and one commit each):
+    - gui_proportional_fonts-0: the rows carry their source and carets are a list (found by a review of the core / frontend boundary after gui-i3). `editor_rows::Run` gains its `ByteIdx` range (whitespace dots and tab arrows map to the bytes they stand for), so hit tests and the IME's `bounds_for_range` / `editor_cell_of` read the laid-out rows instead of re-deriving `line_of` / `display_col` (and work while wrapping). `EditorRows` returns `carets: Vec<(row, col, primary)>` instead of one `cursor` with the secondary carets baked into run styles; the TUI keeps drawing a secondary as a reversed cell, the GUI draws every caret alike (and can blink them). TUI output unchanged.
     - gui_proportional_fonts-a: the `Measure` trait in `buffer::pos` with the `Cells` implementation. Port `display_col` / `byte_at_col` callers that mean screen x (movement goal, wrap, hit-tests, horizontal scroll, popups) to go through it, with no behaviour change. Tests show `Cells` equals the old maths over the fuzz corpus.
     - gui_proportional_fonts-b: the GUI's `Shaped` measure with its shaped-line cache. The editor element paints and hit-tests through it, covering clicks, drags, selections, cursors, squiggles, whitespace and indent guides. Includes the `font_family` fallback and the `line_height` setting.
-    - gui_proportional_fonts-c: goal-x vertical movement, box selection by x, wrap at a pixel width, horizontal scroll and reveal in x, and popup anchoring. Diff and Markdown tabs share the font. Then `font_ligatures` (cursor and selection inside a ligature), the 60k-selection budget test, and hand checks. Marks the task ✅.
+    - gui_proportional_fonts-c: goal-x vertical movement, box selection by x, wrap at a pixel width, horizontal scroll and reveal in x, and popup anchoring. Diff tabs share the font (the Markdown preview is already typeset: gui-i4). Then `font_ligatures` (cursor and selection inside a ligature), the 60k-selection budget test, and hand checks. Marks the task ✅.

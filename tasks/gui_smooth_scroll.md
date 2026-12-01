@@ -4,7 +4,7 @@ name: Smooth pixel scrolling in the GUI
 summary: jed-gui scrolls by pixels, follows trackpad deltas and animates jumps, in editors, lists and terminals
 status: open
 priority: 0
-dependencies: [gui]
+dependencies: [gui, gui_pointer_input]
 ---
 
 At first, `jed-gui` scrolls the way the TUI does, a whole row at a time. This task makes it scroll by pixels.
@@ -14,7 +14,7 @@ At first, `jed-gui` scrolls the way the TUI does, a whole row at a time. This ta
 - The TUI never sets it, so its behaviour and tests are unchanged.
 - `View::fit` reports one extra row when `top_px > 0`, so the partly visible bottom row is drawn.
 
-**Input.** gpui's `ScrollDelta::Pixels` (trackpads, precise wheels) scrolls by exactly that amount. `ScrollDelta::Lines` (a notched wheel) scrolls `mouse_wheel_scroll_lines` × `line_height` pixels.
+**Input.** Through `gui_pointer_input`'s `scroll_by` (fractional lines). gpui's `ScrollDelta::Pixels` (trackpads, precise wheels) scrolls by exactly that amount. `ScrollDelta::Lines` (a notched wheel) scrolls `mouse_wheel_scroll_lines` × `line_height` pixels.
 - Momentum and rubber-banding come from the OS's events on macOS. They aren't simulated on Linux.
 - Horizontal deltas scroll horizontally, and Shift + wheel turns vertical into horizontal, as the TUI does.
 
