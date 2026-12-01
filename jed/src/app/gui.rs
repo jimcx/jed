@@ -36,13 +36,18 @@ use crate::panel_rows::{PanelInput, PanelView, panel_view};
 use crate::problems;
 use crate::review_rows::{ReviewEnv, SideReview, side_review};
 use crate::scm_rows::{self, ScmRow, scm_rows};
+use crate::scrollbar::{Scroll, Scrollable};
+use crate::scrollbar_rows::{BarPlace, BarView, GroupBarViews, GroupBars, MarksView};
 use crate::search_rows::{self, SideSearch, field_text, result_rows};
 use crate::selection::{Selection, Selections};
 use crate::side_sections::split;
 use crate::status_rows::{self, StatusView};
 use crate::tab_bar::{TabBar, tab_bar};
+use crate::tasks::TerminalScroll;
 use crate::term_rows::{TermRows, term_rows};
 use crate::tools_rows::{ToolRow, tool_rows};
+use crate::view::TextScroll;
+use jtui::scrollbar_draw::{Look, ScrollBarHit, take_column, take_row};
 use jtui::split::Divider;
 
 /// What woke the event loop: a background result or a timer that came due. Hand it to
@@ -213,6 +218,216 @@ impl App {
             cols,
             rows,
         ))
+    }
+
+    /// Where group `group`'s scroll bars and marks column go in `area` (its whole editor rect):
+    /// the rows' area left for them, the bars' places and the marks column. The vertical bar takes
+    /// the last column (every text, diff, hex and shell tab); a text or diff tab keeps the column
+    /// left of it for its marks (always, so nothing reflows; not in single file mode), and the
+    /// last row for the horizontal bar when the widest line drawn is wider than its text area or
+    /// it is scrolled sideways (from the sizes the last layout wrote, as the TUI does). `None`
+    /// when the group has no tab or shows one the GUI scrolls in pixels (a Markdown preview) or the
+    /// splash. The rows are laid out in `content`.
+    pub fn group_bar_geometry(&self, group: GroupId, area: Rect) -> Option<GroupBars> {
+        let g = self.any_group(group)?;
+        let single = self.mode.is_single();
+        let wrapping = self.word_wrap() == WordWrap::On;
+        let (marks, hbar) = if let Some(t) = g.active_tab() {
+            let view = &t.view;
+            (
+                !single,
+                !wrapping && view.scroll_width.wants_bar(view.width, view.left_col),
+            )
+        } else if let Some(d) = g.active_diff() {
+            (!single, d.scroll_width.wants_bar(d.text_width, d.left_col))
+        } else if g.active_hex().is_some() || g.active_shell().is_some() {
+            (false, false)
+        } else {
+            return None;
+        };
+        let mut content = area;
+        let mut bar = take_column(&mut content);
+        let marks = if marks { take_column(&mut content) } else { None };
+        let reserve = hbar && bar.is_some();
+        let hrow = if reserve { take_row(&mut content) } else { None };
+        if hrow.is_some()
+            && let Some(b) = &mut bar
+        {
+            b.height = b.height.saturating_sub(1);
+        }
+        let is_diff = g.active_diff().is_some();
+        let vertical = bar.map(|r| {
+            // A diff tab's header takes the bar's first row.
+            let track = if is_diff {
+                Rect {
+                    y: r.y + 1,
+                    height: r.height.saturating_sub(1),
+                    ..r
+                }
+            } else {
+                r
+            };
+            BarPlace {
+                target: ScrollTarget::Group(group),
+                area: r,
+                track,
+            }
+        });
+        let horizontal = hrow.map(|row| BarPlace {
+            target: ScrollTarget::Columns(group),
+            // The corner cells beside the bars are the horizontal bar's too.
+            area: Rect {
+                x: area.x,
+                width: area.width,
+                ..row
+            },
+            track: row,
+        });
+        Some(GroupBars {
+            content,
+            hbar: reserve,
+            vertical,
+            marks,
+            horizontal,
+        })
+    }
+
+    /// The bars and marks column `bars` draws for group `group`, once its rows are laid out: the
+    /// vertical bar's and horizontal bar's scroll, look and cells, and the marks column's. `text`
+    /// is the text tab's (gutter columns, text columns) as `EditorRows` fitted it, so the
+    /// horizontal bar's track starts after the gutter as the TUI's does. A sideways bar appearing
+    /// or going (the last layout reserved a row or not) is `GroupBarViews::relayout`: the caller
+    /// lays the rows out again with the other reserve, as the TUI's second draw does.
+    pub fn group_bar_views(&mut self, group: GroupId, bars: &GroupBars, text: Option<(usize, usize)>) -> GroupBarViews {
+        let dragged = self.scrollbar_dragged();
+        let hover = self.ui.scrollbar_hover;
+        let wrapping = self.word_wrap() == WordWrap::On;
+        let (scroll, marks, hscroll, is_diff, is_shell, hwidth) = {
+            let groups = if crate::group::is_terminal_group(group) {
+                &mut self.terminals
+            } else {
+                &mut self.groups
+            };
+            let Some(g) = groups.get_mut(group) else {
+                return GroupBarViews::default();
+            };
+            if let Some(t) = g.active_tab_mut() {
+                let Some(buf) = self.buffers.get(t.buffer) else {
+                    return GroupBarViews::default();
+                };
+                let scroll = TextScroll {
+                    view: &mut t.view,
+                    rope: &buf.rope,
+                }
+                .scroll();
+                let marks = crate::scrollbar_rows::text_marks(buf, &mut t.view, wrapping);
+                let hscroll = (!wrapping).then(|| Scroll::columns(&t.view.scroll_width, t.view.width, t.view.left_col));
+                (scroll, Some(marks), hscroll, false, false, Some(t.view.width))
+            } else if let Some(d) = g.active_diff_mut() {
+                let scroll = d.scroll();
+                let marks = crate::scrollbar_rows::diff_marks(d);
+                let hscroll = Scroll::columns(&d.scroll_width, d.text_width, d.left_col);
+                (scroll, Some(marks), Some(hscroll), true, false, None)
+            } else if let Some(h) = g.active_hex_mut() {
+                (h.scroll(), None, None, false, false, None)
+            } else if let Some(s) = g.active_shell() {
+                (TerminalScroll { run: &s.run }.scroll(), None, None, false, true, None)
+            } else {
+                return GroupBarViews::default();
+            }
+        };
+        let theme = &self.theme;
+        let editor = theme.neutral("editor");
+        let base = if is_shell {
+            editor.patch(theme.neutral("terminal.background"))
+        } else {
+            editor
+        };
+        let header = is_diff.then(|| theme.neutral("diffEditor.header"));
+        let mut out = GroupBarViews::default();
+        if let Some(place) = bars.vertical {
+            let look = crate::scrollbar_rows::look(dragged, hover, place.target);
+            let shown = Scroll {
+                shown: scroll.shown || look == Look::Active,
+                ..scroll
+            };
+            let hit = ScrollBarHit {
+                track: place.track,
+                thumb: shown.vthumb(place.track.height),
+            };
+            let rows = crate::scrollbar_rows::vertical_rows(place.area, place.track, scroll, look, base, header, theme);
+            out.vertical = Some(BarView {
+                target: place.target,
+                area: place.area,
+                track: place.track,
+                base,
+                hit,
+                rows,
+            });
+        }
+        if let (Some(area), Some(marks)) = (bars.marks, marks.as_ref()) {
+            // The marks column keeps its full height (the horizontal bar's corner included); a
+            // diff tab's header takes its first row, and its scroll already counts a content row
+            // per drawn row.
+            let track = if is_diff {
+                Rect {
+                    y: area.y + 1,
+                    height: area.height.saturating_sub(1),
+                    ..area
+                }
+            } else {
+                area
+            };
+            let mscroll = if is_diff {
+                scroll
+            } else {
+                Scroll {
+                    height: scroll.height + usize::from(bars.hbar),
+                    ..scroll
+                }
+            };
+            let rows = crate::scrollbar_rows::mark_rows(area, track, mscroll, base, header, theme, marks);
+            out.marks = Some(MarksView { area, base, rows });
+        }
+        if let Some(place) = bars.horizontal
+            && let Some(hs) = hscroll
+        {
+            let look = crate::scrollbar_rows::look(dragged, hover, place.target);
+            let track = if is_diff {
+                place.track
+            } else {
+                // A text tab's sideways scroll covers its text columns, not the gutter.
+                let (gutter, cols) = text.unwrap_or((0, hwidth.unwrap_or(0)));
+                let gutter = (gutter as u16).min(place.track.width);
+                let width = cols.min(usize::from(place.track.width.saturating_sub(gutter)));
+                Rect {
+                    x: place.track.x + gutter,
+                    width: width as u16,
+                    ..place.track
+                }
+            };
+            let shown = Scroll {
+                shown: hs.shown || look == Look::Active,
+                ..hs
+            };
+            let hit = ScrollBarHit {
+                track,
+                thumb: shown.thumb(track.width),
+            };
+            let rows = crate::scrollbar_rows::horizontal_rows(place.area, track, hs, look, base, theme);
+            out.horizontal = Some(BarView {
+                target: place.target,
+                area: place.area,
+                track,
+                base,
+                hit,
+                rows,
+            });
+        }
+        // (Against the decision, not the row: an editor too short for it would ask every frame.)
+        let wanted = hscroll.is_some_and(|s| s.shown);
+        out.relayout = wanted != bars.hbar && bars.vertical.is_some();
+        out
     }
 
     /// Lays group `group`'s active hex tab out in `cols` x `rows` cells: what the TUI's `ui::hex`
@@ -718,11 +933,15 @@ impl App {
                 x.clamp(0, i32::from(u16::MAX)) as u16,
                 y.clamp(0, i32::from(u16::MAX)) as u16,
             );
+            // `x`, `y` are editor-local (`workspace_target_under` subtracts the editor's origin),
+            // so the screen's own (zero-origin) area is the one `group_shell` laid out.
+            let area = g
+                .shell
+                .as_ref()
+                .map_or(Rect::new(0, 0, g.editor.width, g.editor.height), |t| t.area);
             return MouseTarget::Editor(EditorHit {
                 group,
-                // `x`, `y` are editor-local (`workspace_target_under` subtracts the editor's
-                // origin), so the area is a zero-origin rect of the editor's size.
-                view: ViewPoint::Terminal(term_point(Rect::new(0, 0, g.editor.width, g.editor.height), x, y)),
+                view: ViewPoint::Terminal(term_point(area, x, y)),
                 special,
             });
         }
@@ -904,6 +1123,10 @@ pub struct GroupFrame {
     /// The changed-on-disk banner over the editor (its row is the editor's old first row; the
     /// `editor` rect is already below it), as the TUI shows it.
     pub banner: Option<crate::disk::BannerView>,
+    /// The group's bars and marks column, with the cells to paint: the frontend fills it after it
+    /// carves the editor area and lays the rows out (`App::group_bar_views`), as `diff` / `hex` /
+    /// `shell` are filled; the mouse reads its tracks here.
+    pub bars: Option<GroupBarViews>,
 }
 
 /// A Markdown preview as the frontend typesets it (`App::group_markdown`).
@@ -1055,6 +1278,7 @@ impl App {
                 shell: None,
                 blame_hash: None,
                 banner,
+                bars: None,
             });
         }
         WorkspaceFrame {
@@ -1099,9 +1323,15 @@ impl App {
                 let tab_bar = tab_bar(bar, group, &self.buffers, active, drop, number, &metrics, lifted);
                 (tab_bar, content)
             };
-            let shell = (content == GroupContent::Shell)
-                .then(|| self.group_shell(id, editor.width, editor.height))
+            // A shell keeps its last column for the scroll bar; its screen is laid out left of it.
+            let bars = (content == GroupContent::Shell)
+                .then(|| self.group_bar_geometry(id, editor))
                 .flatten();
+            let shell_area = bars.as_ref().map_or(editor, |b| b.content);
+            let shell = (content == GroupContent::Shell)
+                .then(|| self.group_shell(id, shell_area.width, shell_area.height))
+                .flatten();
+            let views = bars.as_ref().map(|b| self.group_bar_views(id, b, None));
             groups.push(GroupFrame {
                 id,
                 bar,
@@ -1120,6 +1350,7 @@ impl App {
                 shell,
                 blame_hash: None,
                 banner: None,
+                bars: views,
             });
         }
         TerminalFrame {
@@ -1240,6 +1471,14 @@ impl App {
                 }
                 return MouseTarget::TabBar(g.id);
             }
+            if let Some(b) = &g.bars {
+                if let Some(v) = b.vertical.as_ref().filter(|v| v.hit.track.contains(at)) {
+                    return bar_target(v.target, v.hit, px, py);
+                }
+                if b.marks.as_ref().is_some_and(|m| m.area.contains(at)) {
+                    return MouseTarget::Nothing;
+                }
+            }
             if g.editor.contains(at) {
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
                 return self.group_editor_target(g, ex, ey);
@@ -1327,6 +1566,23 @@ impl App {
                 let action = b.hit.actions.iter().find(|(r, _)| r.contains(at)).map(|(_, a)| *a);
                 return MouseTarget::Banner(g.id, action);
             }
+            // The bars are inside the editor rect: they take the pointer first.
+            if let Some(b) = &g.bars {
+                if let Some(v) = b.vertical.as_ref().filter(|v| v.hit.track.contains(at)) {
+                    return bar_target(v.target, v.hit, px, py);
+                }
+                if let Some(v) = b.horizontal.as_ref().filter(|v| v.hit.track.contains(at)) {
+                    return bar_target(v.target, v.hit, px, py);
+                }
+                // The rest of a bar (a diff's header cell) and the marks column are no one's
+                // cells: the TUI's editor hit stops left of them and above the sideways row.
+                if b.vertical.as_ref().is_some_and(|v| v.area.contains(at))
+                    || b.horizontal.as_ref().is_some_and(|v| v.area.contains(at))
+                    || b.marks.as_ref().is_some_and(|m| m.area.contains(at))
+                {
+                    return MouseTarget::Nothing;
+                }
+            }
             if g.editor.contains(at) {
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
                 let mut target = self.group_editor_target(g, ex, ey);
@@ -1389,6 +1645,28 @@ impl App {
                     py,
                 ))
             }
+            // A bar's thumb: where along its track the pointer is (a terminal group's rows are
+            // `terminal_y` down the window).
+            Some(Drag::ScrollBar { target, .. }) => {
+                let column = matches!(target, ScrollTarget::Columns(_));
+                let find = |groups: &[GroupFrame], dy: i32| {
+                    groups.iter().find_map(|g| {
+                        let v = g.bars.as_ref()?.bar(target)?;
+                        Some((v.hit, dy))
+                    })
+                };
+                match find(&frame.groups, 0).or_else(|| terminal.and_then(|t| find(&t.groups, i32::from(terminal_y)))) {
+                    Some((hit, _)) if column => DragPoint::ScrollBar {
+                        along: i32::from(px) - i32::from(hit.track.x),
+                        len: hit.track.width,
+                    },
+                    Some((hit, dy)) => DragPoint::ScrollBar {
+                        along: i32::from(py) - dy - i32::from(hit.track.y),
+                        len: hit.track.height,
+                    },
+                    None => DragPoint::None,
+                }
+            }
             Some(Drag::Field(super::mouse::FieldTarget::Find(_))) => DragPoint::Field(frame.field_at),
             Some(Drag::Diff(id)) => match frame.group(id).and_then(|g| g.diff.as_ref().map(|h| (g, h))) {
                 Some((g, h)) => {
@@ -1424,13 +1702,9 @@ impl App {
                 let hit = frame
                     .groups
                     .iter()
-                    .find_map(|g| shell_editor(self, g.id, run, g.editor, 0))
+                    .find_map(|g| shell_editor(self, g, run, 0))
                     .or_else(|| {
-                        terminal.and_then(|t| {
-                            t.groups
-                                .iter()
-                                .find_map(|g| shell_editor(self, g.id, run, g.editor, terminal_y))
-                        })
+                        terminal.and_then(|t| t.groups.iter().find_map(|g| shell_editor(self, g, run, terminal_y)))
                     });
                 let Some((ed, dy)) = hit else {
                     return DragPoint::None;
@@ -1566,13 +1840,19 @@ fn drop_areas<'a>(
     editor.chain(area)
 }
 
-/// `group`'s editor rect (and its row offset into the editor's cells) when its active shell is
-/// `run`; `None` otherwise.
-fn shell_editor(app: &App, group: GroupId, run: crate::tasks::RunId, editor: Rect, dy: u16) -> Option<(Rect, u16)> {
-    app.any_group(group)
-        .and_then(|g| g.active_shell())
-        .is_some_and(|s| s.run.id == run)
-        .then_some((editor, dy))
+/// `frame`'s screen rect (the cells left of its scroll bar; and its row offset into the editor's
+/// cells) when its group's active shell is `run`; `None` otherwise.
+fn shell_editor(app: &App, frame: &GroupFrame, run: crate::tasks::RunId, dy: u16) -> Option<(Rect, u16)> {
+    let group = app.any_group(frame.id)?;
+    group.active_shell().filter(|s| s.run.id == run)?;
+    // The screen's own cells (the scroll bar's column is not a terminal column).
+    let area = frame.shell.as_ref().map_or(frame.editor, |t| Rect {
+        x: frame.editor.x + t.area.x,
+        y: frame.editor.y + t.area.y,
+        width: t.area.width,
+        height: t.area.height,
+    });
+    Some((area, dy))
 }
 
 /// One activity bar icon.
@@ -2114,6 +2394,12 @@ fn cell_u16(x: i32, y: i32) -> (u16, u16) {
         x.clamp(0, i32::from(u16::MAX)) as u16,
         y.clamp(0, i32::from(u16::MAX)) as u16,
     )
+}
+
+/// The pointer at cell (`x`, `y`) on a bar's `hit`: the bar's target, where along its track the
+/// pointer is, and whether it is on the thumb.
+fn bar_target(target: ScrollTarget, hit: ScrollBarHit, x: u16, y: u16) -> MouseTarget {
+    MouseTarget::ScrollBar(crate::scrollbar_rows::bar_point(target, hit, x, y))
 }
 
 /// The editor's grid in cells, as the frontend laid it out: the gutter's and the text area's

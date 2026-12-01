@@ -39,9 +39,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 
 use crate::app::{App, Focus};
-use crate::diff_view::DiffTab;
 use crate::edit::WordWrap;
-use crate::git::HunkKind;
 use crate::layout::{self, GroupHit, HitMap, ScrollTarget, SplitDir};
 use crate::scrollbar::Scrollable;
 use crate::view::{TextScroll, View};
@@ -363,7 +361,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
                         height: m.height.saturating_sub(1),
                         ..m
                     };
-                    let marks = diff_marks(d);
+                    let marks = crate::scrollbar_rows::diff_marks(d);
                     scrollbar::render_marks(out, mtrack, scroll, editor_bg, &app.theme, &marks);
                     marks_hit = Some(mtrack);
                 }
@@ -499,32 +497,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
                     .scroll();
                     // Every change's lines, staged or not (the gutter shows the unstaged ones);
                     // while wrapping, the bar's marks are rows.
-                    let (revision, width, tab_width) = (tab.view.revision, tab.view.width, tab.view.tab_width);
-                    let marks: Vec<scrollbar::Mark> = buf
-                        .quick_diff
-                        .marks()
-                        .iter()
-                        .filter_map(|m| {
-                            let lines = buf.quick_diff.lines_of(&buf.rope, m)?;
-                            let lines = if wrapping {
-                                let start =
-                                    tab.view
-                                        .wrap
-                                        .row_of_line(&buf.rope, revision, lines.start, width, tab_width);
-                                let end = tab
-                                    .view
-                                    .wrap
-                                    .row_of_line(&buf.rope, revision, lines.end, width, tab_width);
-                                start..end
-                            } else {
-                                lines
-                            };
-                            Some(scrollbar::Mark {
-                                lines,
-                                key: m.theme_key(),
-                            })
-                        })
-                        .collect();
+                    let marks = crate::scrollbar_rows::text_marks(buf, &mut tab.view, wrapping);
                     if let Some(m) = marks_col {
                         let out = f.buffer_mut();
                         // The track is the full column; the view is a row shorter under the
@@ -724,35 +697,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
         hits.prompt_input = dialog::render(f, area, app, prompt);
     }
     app.hits = hits;
-}
-
-/// A diff tab's hunks as the bar's marks: each hunk's rows in the layout drawn, in the gutter
-/// colour of its kind (`Hunk::kind`; no staged split: the tab is one side).
-fn diff_marks(d: &DiffTab) -> Vec<scrollbar::Mark> {
-    let starts = &d.aligned().starts;
-    d.hunks()
-        .iter()
-        .enumerate()
-        .filter_map(|(k, h)| {
-            let start = *starts.get(k)?;
-            let rows = if d.inline {
-                h.old.len() + h.new.len()
-            } else {
-                h.old.len().max(h.new.len())
-            };
-            let key = match h.kind() {
-                HunkKind::Added => "editorGutter.addedBackground",
-                HunkKind::Deleted => "editorGutter.deletedBackground",
-                HunkKind::Modified => "editorGutter.modifiedBackground",
-            };
-            // Review tabs: the bar counts the thread blocks' rows too.
-            let v = d.threads.blocks();
-            Some(scrollbar::Mark {
-                lines: v.visual_of_row(start)..v.visual_of_row(start + rows),
-                key,
-            })
-        })
-        .collect()
 }
 
 /// Commit tabs' text is `git show` at the width drawn: each one about to be drawn re-renders

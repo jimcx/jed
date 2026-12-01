@@ -838,20 +838,28 @@ impl App {
                 PanelTab::Task(_) => self.task_scroll(delta),
             },
             // Scrolls the group under the mouse, without focusing it (a shell tab
-            // scrolls its scrollback).
-            T::Editor(e) => {
-                if let Some(shell) = self.any_group(e.group).and_then(|g| g.active_shell()) {
-                    shell.run.scroll(delta);
-                    return;
-                }
-                let tab = self.groups.get_mut(e.group).and_then(|g| g.active_tab_mut());
-                if let Some(tab) = tab
-                    && let Some(buf) = self.buffers.get(tab.buffer)
-                {
-                    tab.view.scroll_lines(&buf.rope, delta);
-                }
-            }
+            // scrolls its scrollback). The wheel over one of its bars does the same.
+            T::Editor(e) => self.wheel_group(e.group, delta),
+            T::ScrollBar(bar) => match bar.target {
+                ScrollTarget::Group(g) | ScrollTarget::Columns(g) => self.wheel_group(g, delta),
+                _ => {}
+            },
             _ => {}
+        }
+    }
+
+    /// The wheel over group `group` (`delta` rows, negative up): a shell tab scrolls its
+    /// scrollback, a text tab its lines.
+    fn wheel_group(&mut self, group: crate::layout::GroupId, delta: isize) {
+        if let Some(shell) = self.any_group(group).and_then(|g| g.active_shell()) {
+            shell.run.scroll(delta);
+            return;
+        }
+        let tab = self.groups.get_mut(group).and_then(|g| g.active_tab_mut());
+        if let Some(tab) = tab
+            && let Some(buf) = self.buffers.get(tab.buffer)
+        {
+            tab.view.scroll_lines(&buf.rope, delta);
         }
     }
 

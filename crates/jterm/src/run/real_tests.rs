@@ -666,6 +666,8 @@ async fn closing_or_dropping_a_run_kills_it() {
 // Was flaky (2026-11-01 under load; 2026-11-15 on macOS CI: "hup" shown, child gone after 1.15 s):
 // `kill(child, 0)` also sees the hung-up child as a zombie its looping shell hadn't reaped, so
 // "gone" now means "not alive or a zombie".
+// FLAKE: 2026-12-01, the child was gone after 1.003 s (the grace is 1 s) in a full `scripts/check`
+// run under load; it passed alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn kill_hangs_up_the_whole_group() {
     let (mut t, _) = tasks();

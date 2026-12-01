@@ -39,4 +39,4 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `banner.rs` — the changed-on-disk banner and its buttons
 - `dialog.rs` — paints `dialog_rows::dialog_view` (also jed-gui's): the prompts
 - `splash.rs` — paints `crate::splash::items`: a group with no tabs
-- `scrollbar.rs` — `take_column`, `look`, `render`, `render_marks` (+ `take_row`, `render_row`: the editors' horizontal bar): every scrolled area's one-column bar; an editor group's marks column (left of the bar, always reserved) draws the changed lines' marks
+- `scrollbar.rs` — `take_column`, `look`, `render`, `render_marks` (+ `take_row`, `render_row`: the editors' horizontal bar): every scrolled area's one-column bar; an editor group's marks column (left of the bar, always reserved) draws the changed lines' marks (computed in `scrollbar_rows`, with the neutral cells jed-gui paints)

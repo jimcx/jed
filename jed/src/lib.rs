@@ -219,6 +219,7 @@ mod review_write;
 mod scm;
 mod scm_rows;
 mod scrollbar;
+mod scrollbar_rows;
 mod search;
 mod search_rows;
 mod search_view;
@@ -789,6 +790,7 @@ pub mod gui {
     pub use crate::context_menu::{MenuRowView, MenuView};
     pub use crate::dialog_rows::{DialogInput, DialogLine, DialogPiece, DialogView, Tone as DialogTone};
     pub use crate::diff_rows::DiffRows;
+    pub use crate::diff_view::Pair;
     pub use crate::disk::{BannerAction, BannerView};
     pub use crate::edit::{CursorStyle, Settings};
     pub use crate::editor_rows::*;
@@ -815,6 +817,7 @@ pub mod gui {
     pub use crate::review_rows::*;
     pub use crate::scm::RowKey as ScmRowKey;
     pub use crate::scm_rows::{ScmRow, ScmRowKind};
+    pub use crate::scrollbar_rows::{BarPlace, BarView, GroupBarViews, GroupBars, MarksView};
     pub use crate::search_rows::{
         LINE_INDENT, PieceKind, REPLACE_ALL, REPLACE_ROW, SearchRow, SearchRowKind, SideSearch, TOGGLES,
     };

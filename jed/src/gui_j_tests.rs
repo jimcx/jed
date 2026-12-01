@@ -472,7 +472,13 @@ async fn gui_j_terminal_target_resolves_its_hits() {
         (2, 1),
         "the cell counts from the shell's own top-left, below the border row"
     );
-    assert_eq!((tp.width, tp.height), (g.editor.width, g.editor.height));
+    let screen = g.shell.as_ref().expect("the shell's rows").area;
+    assert_eq!((tp.width, tp.height), (screen.width, screen.height));
+    assert_eq!(
+        screen.width,
+        g.editor.width - 1,
+        "the scroll bar's column is not a terminal column"
+    );
     assert!(tp.inside, "the pointer is inside the shell");
 }
 

@@ -11,8 +11,8 @@ use gpui::{
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
 use jed::gui::{
-    CursorStyle, DiffRows, EditorGrid, EditorRows, GroupContent, HexRows, Rect, Run, TabOp, TermRows, WorkspaceFrame,
-    splash_items,
+    CursorStyle, DiffRows, EditorGrid, EditorRows, GroupBarViews, GroupContent, HexRows, Rect, Run, TabOp, TermRows,
+    WorkspaceFrame, splash_items,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -189,6 +189,8 @@ struct LaidGroup {
     shade: Option<Bounds<Pixels>>,
     /// The changed-on-disk banner over the editor (gui-i5), styles resolved.
     banner: Option<LaidBanner>,
+    /// The group's scroll bars and marks column, as neutral cells (gui-k2).
+    bars: Option<GroupBarViews>,
 }
 
 /// The banner's row of cells: its background, the icon, the message and the buttons.
@@ -300,48 +302,66 @@ impl Element for EditorElement {
             let mut groups = Vec::new();
             let mut focused = None;
             for g in &mut layout.groups {
-                let diff = if g.content == GroupContent::Diff {
-                    let (w, h) = (g.editor.width, g.editor.height);
-                    let d = root.app.group_diff(g.id, w, h);
-                    g.diff = d.as_ref().map(|d| d.hit.clone());
-                    g.blame_hash = d.as_ref().and_then(|d| d.hit.blame_hash.clone());
-                    d
-                } else {
-                    None
+                // The text, diff, hex and shell tabs keep the last column for the scroll bar (a
+                // text or diff tab a marks column left of it, and the last row for the sideways
+                // bar too); the rows are laid out in what is left. A pass whose rows show the
+                // sideways bar wanted / gone lays them out again with the other reserve, as the
+                // TUI's second draw does — so the frame isn't one event late.
+                let mut pass = 0;
+                let (bars, views, diff, hex, shell, rows) = loop {
+                    pass += 1;
+                    let bars = match g.content {
+                        GroupContent::Text | GroupContent::Diff | GroupContent::Hex | GroupContent::Shell => {
+                            root.app.group_bar_geometry(g.id, g.editor)
+                        }
+                        _ => None,
+                    };
+                    let content = bars.as_ref().map_or(g.editor, |b| b.content);
+                    let diff = if g.content == GroupContent::Diff {
+                        root.app.group_diff(g.id, content.width, content.height)
+                    } else {
+                        None
+                    };
+                    let hex = if g.content == GroupContent::Hex {
+                        root.app.group_hex(g.id, content.width, content.height)
+                    } else {
+                        None
+                    };
+                    let shell = if g.content == GroupContent::Shell {
+                        root.app.group_shell(g.id, content.width, content.height)
+                    } else {
+                        None
+                    };
+                    let rows = if g.content == GroupContent::Text {
+                        root.app
+                            .group_layout(g.id, usize::from(content.width), usize::from(content.height))
+                    } else {
+                        None
+                    };
+                    // The bars and marks column, with the cells to paint (the text tab's gutter
+                    // and text columns place its sideways bar).
+                    let views = bars.as_ref().map(|b| {
+                        root.app
+                            .group_bar_views(g.id, b, rows.as_ref().map(|r| (r.gutter_cols, r.text_cols)))
+                    });
+                    if pass < 2 && views.as_ref().is_some_and(|v| v.relayout) {
+                        continue;
+                    }
+                    break (bars, views, diff, hex, shell, rows);
                 };
-                let hex = if g.content == GroupContent::Hex {
-                    let (w, h) = (g.editor.width, g.editor.height);
-                    let r = root.app.group_hex(g.id, w, h);
-                    g.hex = r.as_ref().map(|r| (r.text, r.hit.clone()));
-                    r
-                } else {
-                    None
-                };
-                let shell = if g.content == GroupContent::Shell {
-                    let (w, h) = (g.editor.width, g.editor.height);
-                    let r = root.app.group_shell(g.id, w, h);
-                    g.shell = r.clone();
-                    r
-                } else {
-                    None
-                };
-                let md = if g.content == GroupContent::Markdown {
-                    let area = cell_bounds(origin, &metrics, g.editor);
-                    root.typeset_markdown(g.id, area, &ui_font, &metrics, &system)
-                } else {
-                    None
-                };
-                let rows = if g.content == GroupContent::Text {
-                    root.app
-                        .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
-                } else {
-                    None
-                };
+                g.diff = diff.as_ref().map(|d| d.hit.clone());
+                g.hex = hex.as_ref().map(|r| (r.text, r.hit.clone()));
+                g.shell = shell.clone();
+                g.bars = views.clone();
+                g.blame_hash = diff.as_ref().and_then(|d| d.hit.blame_hash.clone());
                 if let Some(r) = &rows {
+                    let content = bars.as_ref().map_or(g.editor, |b| b.content);
                     g.grid = EditorGrid {
                         gutter_cols: r.gutter_cols,
                         text_cols: r.text_cols,
-                        rows: usize::from(g.editor.height),
+                        // The rows drawn (`content`), not the editor's: a click on the sideways
+                        // bar's row (or a drag's end there) must not land on a line below them.
+                        rows: usize::from(content.height),
                     };
                     g.blame_hash = r.blame_hash.as_ref().map(|h| {
                         (
@@ -350,6 +370,12 @@ impl Element for EditorElement {
                         )
                     });
                 }
+                let md = if g.content == GroupContent::Markdown {
+                    let area = cell_bounds(origin, &metrics, g.editor);
+                    root.typeset_markdown(g.id, area, &ui_font, &metrics, &system)
+                } else {
+                    None
+                };
                 let theme = &root.app.theme;
                 let bar = resolve_tab_bar(&g.tab_bar.ops, theme);
                 let splash = if g.content == GroupContent::Splash {
@@ -390,6 +416,7 @@ impl Element for EditorElement {
                     splash,
                     shade: g.shade.map(|r| cell_bounds(origin, &metrics, r)),
                     banner,
+                    bars: views,
                 });
             }
             let dividers = layout
@@ -515,6 +542,21 @@ impl Element for EditorElement {
                 );
                 for (x, label) in &b.buttons {
                     paint_text(label, usize::from(*x), &b.button, &b.base, at, m, window, cx);
+                }
+            }
+            // The scroll bars and marks column, over the cells the rows left for them.
+            if let Some(bars) = &g.bars {
+                if let Some(bar) = &bars.vertical {
+                    let area = cell_bounds(laid.frame.origin, m, bar.area);
+                    paint_cells(&bar.base, &bar.rows, None, area, m, laid, window, cx);
+                }
+                if let Some(marks) = &bars.marks {
+                    let area = cell_bounds(laid.frame.origin, m, marks.area);
+                    paint_cells(&marks.base, &marks.rows, None, area, m, laid, window, cx);
+                }
+                if let Some(bar) = &bars.horizontal {
+                    let area = cell_bounds(laid.frame.origin, m, bar.area);
+                    paint_cells(&bar.base, &bar.rows, None, area, m, laid, window, cx);
                 }
             }
             paint_tab_bar(&g.bar, laid.frame.origin, m, window, cx);

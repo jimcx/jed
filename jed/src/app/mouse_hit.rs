@@ -190,17 +190,9 @@ impl App {
 
     /// The pointer on `target`'s scroll bar.
     pub(super) fn bar_point(&self, target: ScrollTarget, x: u16, y: u16) -> Option<BarPoint> {
-        let hit = self.hits.scrollbar(target)?;
-        let (along, len) = match target {
-            ScrollTarget::Columns(_) => (x.saturating_sub(hit.track.x), hit.track.width),
-            _ => (y.saturating_sub(hit.track.y), hit.track.height),
-        };
-        Some(BarPoint {
-            target,
-            along,
-            len,
-            thumb: hit.thumb.map(|t| t.contains(along)),
-        })
+        self.hits
+            .scrollbar(target)
+            .map(|hit| crate::scrollbar_rows::bar_point(target, hit, x, y))
     }
 
     fn cheat_part(&self, x: u16, y: u16) -> OverlayPart {

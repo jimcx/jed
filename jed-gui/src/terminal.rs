@@ -10,7 +10,7 @@ use gpui::{
 };
 use jed::gui::crossterm::event::{MouseButton as CursorButton, MouseEventKind};
 use jed::gui::jtui::style::Style;
-use jed::gui::{CursorStyle, GroupContent, Rect, TabOp, TermRows, TerminalFrame, splash_items};
+use jed::gui::{CursorStyle, GroupBarViews, GroupContent, Rect, TabOp, TermRows, TerminalFrame, splash_items};
 
 use crate::editor::{Metrics, cell_bounds, hsla, paint_cells_with, paint_tab_bar, paint_text, resolve_tab_bar};
 use crate::root::Root;
@@ -96,6 +96,8 @@ struct LaidGroup {
     splash: Vec<(u16, u16, String, Style)>,
     /// The tab drop's shade over the editor.
     shade: Option<Bounds<Pixels>>,
+    /// The group's scroll bar (gui-k2): shells have no marks column or sideways bar.
+    bars: Option<GroupBarViews>,
 }
 
 /// What `prepaint` hands to `paint`.
@@ -192,6 +194,7 @@ impl Element for TerminalElement {
                         shell: g.shell.clone(),
                         splash,
                         shade: g.shade.map(|r| cell_bounds(origin, &metrics, r)),
+                        bars: g.bars.clone(),
                     });
                 }
                 let dividers = layout
@@ -267,6 +270,21 @@ impl Element for TerminalElement {
                         paint_text(text, usize::from(*x), style, &laid.editor, at, &m, window, cx);
                     }
                 }
+            }
+            if let Some(bars) = &g.bars
+                && let Some(bar) = &bars.vertical
+            {
+                paint_cells_with(
+                    &bar.base,
+                    &bar.rows,
+                    None,
+                    cell_bounds(laid.origin, &m, bar.area),
+                    &m,
+                    laid.cursor_style,
+                    laid.cursor_color,
+                    window,
+                    cx,
+                );
             }
             paint_tab_bar(&g.bar, laid.origin, &m, window, cx);
             if let Some(shade) = g.shade {

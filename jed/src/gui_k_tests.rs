@@ -15,8 +15,8 @@ use ratatui::layout::Rect;
 use crate::app::App;
 use crate::buffer::Buffer;
 use crate::diagnostics::Severity;
-use crate::layout::PanelTab;
-use crate::mouse_target::{MouseAction, MouseTarget};
+use crate::layout::{PanelTab, ScrollTarget};
+use crate::mouse_target::{BarPoint, DragPoint, MouseAction, MouseTarget};
 
 /// An app on a scratch workspace with `.workspace` text `config` and `a.txt` (holding `text`) open.
 fn app_with(text: &str, config: &str) -> (tempfile::TempDir, App) {
@@ -328,6 +328,234 @@ async fn gui_k_the_environment_item_is_clickable() {
         .map(|r| r.label.clone())
         .collect();
     assert_eq!(labels, ["(none)", "Release"], "{labels:?}");
+}
+
+/// A text tab takes the last column for its bar and one left of it for the marks (always
+/// reserved); it takes the last row for the sideways bar only once its widest line is wider than
+/// its text area. The bars are target `ScrollTarget::Group` / `Columns` and the rows are laid out
+/// in what is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k_group_bars_take_a_bar_and_the_marks_column() {
+    let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let (_d, mut app) = app_with(&text, "");
+    let id = app.groups.active;
+    let area = Rect::new(0, 0, 40, 10);
+    let bars = app.group_bar_geometry(id, area).expect("a text tab's bars");
+    assert_eq!(bars.content, Rect::new(0, 0, 38, 10), "the bar and marks columns");
+    assert!(bars.marks.is_some(), "the marks column is always reserved");
+    assert!(bars.horizontal.is_none(), "no line is wider yet");
+    let vertical = bars.vertical.expect("a bar");
+    assert_eq!(vertical.target, ScrollTarget::Group(id));
+    assert_eq!((vertical.area.x, vertical.area.width), (39, 1));
+    assert_eq!((vertical.track.y, vertical.track.height), (0, 10));
+    assert_eq!(bars.marks.map(|m| (m.x, m.width)), Some((38, 1)), "left of the bar");
+
+    // Lay the rows out as the GUI does, then the bar's scroll and cells.
+    let rows = app
+        .group_layout(id, usize::from(bars.content.width), usize::from(bars.content.height))
+        .expect("the text tab's rows");
+    let views = app.group_bar_views(id, &bars, Some((rows.gutter_cols, rows.text_cols)));
+    let bar = views.vertical.expect("the bar is drawn");
+    assert_eq!(bar.track, vertical.track);
+    let thumb = bar.hit.thumb.expect("a long file: a thumb");
+    assert_eq!(thumb.start, 0, "at the top");
+    assert!(bar.rows.iter().any(|r| !r.is_empty()), "the thumb's cells");
+    assert_eq!(views.marks.expect("the marks column").area, bars.marks.unwrap());
+}
+
+/// A wide line draws the horizontal bar on the text columns (after the gutter), and scrolling it
+/// moves the view sideways through the shared handlers.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k_the_horizontal_bar_scrolls_sideways() {
+    let (_d, mut app) = app_with(&format!("{}\n", "x".repeat(200)), "");
+    let mut frame = app_frame(&mut app);
+    let (id, area) = (frame.groups[0].id, frame.groups[0].editor);
+    let bars = app.group_bar_geometry(id, area).expect("bars");
+    let rows = app
+        .group_layout(id, usize::from(bars.content.width), usize::from(bars.content.height))
+        .expect("rows");
+    // The first layout measured the long line: its views ask for the rows again (the frontend's
+    // second pass), and the next geometry keeps the bar's row.
+    let first = app.group_bar_views(id, &bars, Some((rows.gutter_cols, rows.text_cols)));
+    assert!(first.relayout, "the measured line asks for the bar's row");
+    let bars = app.group_bar_geometry(id, area).expect("bars");
+    assert!(bars.hbar && bars.horizontal.is_some(), "the wide line's row");
+    let rows = app
+        .group_layout(id, usize::from(bars.content.width), usize::from(bars.content.height))
+        .expect("rows");
+    let views = app.group_bar_views(id, &bars, Some((rows.gutter_cols, rows.text_cols)));
+    let (bar_target, track, thumb) = {
+        let hbar = views.horizontal.as_ref().expect("the sideways bar");
+        assert_eq!(hbar.target, ScrollTarget::Columns(id));
+        assert_eq!(
+            hbar.track.x,
+            bars.content.x + rows.gutter_cols as u16,
+            "the track starts at the text, after the gutter"
+        );
+        assert_eq!(hbar.track.width, rows.text_cols as u16);
+        (
+            hbar.target,
+            hbar.track,
+            hbar.hit.thumb.expect("the line is wider than the view"),
+        )
+    };
+    frame.groups[0].bars = Some(views);
+
+    // The sideways row's corner and gutter cells are no one's (the TUI's editor hit stops above
+    // the row), so a press there is not a click below the last line.
+    let corner = (area.x + area.width - 1, area.y + area.height - 1);
+    assert_eq!(
+        app.workspace_target(&frame, i32::from(corner.0), i32::from(corner.1)),
+        MouseTarget::Nothing,
+        "the bar row's corner is not the editor"
+    );
+
+    // A press on its thumb arms the shared drag; moving it scrolls the view's first column.
+    let at = (track.x + thumb.start, track.y);
+    app.mouse_on(
+        MouseTarget::ScrollBar(BarPoint {
+            target: bar_target,
+            along: thumb.start,
+            len: track.width,
+            thumb: Some(true),
+        }),
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left), at),
+    );
+    assert_eq!(app.scrollbar_dragged(), Some(bar_target));
+    let point = app.workspace_drag_point(&frame, None, 0, i32::from(at.0) + 5, i32::from(at.1));
+    assert_eq!(
+        point,
+        DragPoint::ScrollBar {
+            along: i32::from(thumb.start) + 5,
+            len: track.width
+        }
+    );
+    app.drag_move(
+        &MouseTarget::Nothing,
+        point,
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (at.0 + 5, at.1)),
+    );
+    assert!(
+        app.groups
+            .active_group()
+            .active_tab()
+            .is_some_and(|t| t.view.left_col > 0),
+        "the view scrolled sideways"
+    );
+}
+
+/// A press on a text tab's vertical bar arms a thumb drag, and `workspace_drag_point` resolves
+/// the pointer's cell on its track; dragging scrolls the view and the thumb moves off the top.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k_dragging_the_bar_scrolls_the_view() {
+    let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let (_d, mut app) = app_with(&text, "");
+    let mut frame = app_frame(&mut app);
+    let (gid, editor) = (frame.groups[0].id, frame.groups[0].editor);
+    let bars = app.group_bar_geometry(gid, editor).expect("the text tab's bars");
+    let rows = app
+        .group_layout(gid, usize::from(bars.content.width), usize::from(bars.content.height))
+        .expect("rows");
+    let views = app.group_bar_views(gid, &bars, Some((rows.gutter_cols, rows.text_cols)));
+    let (track, thumb) = {
+        let vertical = views.vertical.as_ref().expect("the bar");
+        (vertical.track, vertical.hit.thumb.expect("a thumb"))
+    };
+    frame.groups[0].bars = Some(views);
+
+    assert_eq!(thumb.start, 0);
+    let (x, y) = (track.x, track.y + thumb.start);
+    let target = ScrollTarget::Group(gid);
+    app.mouse_on(
+        MouseTarget::ScrollBar(BarPoint {
+            target,
+            along: thumb.start,
+            len: track.height,
+            thumb: Some(true),
+        }),
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left), (x, y)),
+    );
+    assert_eq!(app.scrollbar_dragged(), Some(target));
+    let point = app.workspace_drag_point(&frame, None, 0, i32::from(x), i32::from(y) + 4);
+    assert_eq!(
+        point,
+        DragPoint::ScrollBar {
+            along: 4,
+            len: track.height
+        }
+    );
+    app.drag_move(
+        &MouseTarget::Nothing,
+        point,
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (x, y + 4)),
+    );
+    let top = app.groups.active_group().active_tab().map_or(0, |t| t.view.top_line());
+    assert!(top > 0, "the drag scrolled the view: top {top}");
+    assert_eq!(app.scrollbar_dragged(), Some(target));
+}
+
+/// A repository's unstaged and staged changes each give the marks column their gutter colour (the
+/// staged ones their darker sibling), for the lines the quick diff reports.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_k_marks_show_unstaged_and_staged_lines() {
+    use crate::git::test_repo::{commit_all, git, init};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace::normalize(dir.path());
+    init(&root);
+    std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    commit_all(&root, "first");
+    // Line 2 staged, line 3 edited (unstaged).
+    std::fs::write(root.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    git(&root, &["add", "a.txt"]);
+    std::fs::write(root.join("a.txt"), "one\nTWO\nTHREE\n").unwrap();
+    let mut app = crate::Loaded::scratch(&root, Some(&root.join("a.txt")))
+        .unwrap()
+        .into_app(false);
+    app.begin();
+    assert!(
+        app.settle(|a| {
+            !a.git.running()
+                && a.active_buffer()
+                    .is_some_and(|b| b.quick_diff.marks().iter().any(|m| m.staged))
+        })
+        .await,
+        "the quick diff settled"
+    );
+    let area = Rect::new(0, 0, 60, 20);
+    let bars = app.group_bar_geometry(app.groups.active, area).expect("bars");
+    let rows = app
+        .group_layout(
+            app.groups.active,
+            usize::from(bars.content.width),
+            usize::from(bars.content.height),
+        )
+        .expect("rows");
+    let views = app.group_bar_views(app.groups.active, &bars, Some((rows.gutter_cols, rows.text_cols)));
+    let marks = views.marks.expect("the marks column");
+    let colours: Vec<_> = marks.rows.iter().flatten().filter_map(|run| run.style.bg).collect();
+    let want: Vec<_> = app
+        .active_buffer()
+        .unwrap()
+        .quick_diff
+        .marks()
+        .iter()
+        .map(|m| app.theme.neutral(m.theme_key()).fg.unwrap())
+        .collect();
+    for colour in want {
+        assert!(colours.contains(&colour), "a mark's colour is drawn: {colour:?}");
+    }
+    assert!(
+        app.active_buffer().unwrap().quick_diff.marks().iter().any(|m| m.staged),
+        "a staged mark"
+    );
+}
+
+/// The frame `App::workspace_frame` gives a window. Its editor groups' `bars` are left `None`,
+/// as there: the frontend fills them in prepaint, and these tests set them by hand (the mouse
+/// resolves them from the frame).
+fn app_frame(app: &mut App) -> crate::app::WorkspaceFrame {
+    app.workspace_frame(60, 30)
 }
 
 /// A column too short for the editor, the panel and the terminal area clamps as the TUI's

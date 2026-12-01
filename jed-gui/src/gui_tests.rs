@@ -3423,3 +3423,327 @@ fn gui_k1_the_column_clamps_the_areas_above_the_bar(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(layout(&root, &cx).size.1, 5, "the editor keeps MIN_EDITOR_HEIGHT");
 }
+
+// gui-k2: scroll bars and the marks column. A text or diff tab keeps the last column for its
+// bar and one left of it for the marks (always reserved) and, for a wide line, the last row for
+// the sideways bar; hex and shell tabs keep the bar's column. The cells are jed's neutral
+// `scrollbar_rows` runs, and the mouse goes through the frame's `bars`.
+
+/// The active group's bars as the last frame laid them out.
+fn group_bars(root: &Entity<Root>, cx: &VisualTestContext) -> jed::gui::GroupBarViews {
+    layout(root, cx).groups[0]
+        .bars
+        .clone()
+        .expect("the group's bars were laid out")
+}
+
+fn top_line(root: &Entity<Root>, cx: &VisualTestContext) -> usize {
+    root.read_with(cx, |r, _| r.app.group().active_tab().map_or(0, |t| t.view.top_line()))
+}
+
+/// A long file shows a thumb at the top of its bar; dragging it scrolls the view.
+#[gpui::test]
+fn gui_k2_a_long_file_shows_a_thumb_and_dragging_it_scrolls(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let text: String = (0..400).map(|i| format!("line {i}\n")).collect();
+    let (root, mut cx, _dir) = open(cx, &text);
+    let bars = group_bars(&root, &cx);
+    let bar = bars.vertical.expect("a text tab's vertical bar");
+    let thumb = bar.hit.thumb.expect("a long file: a thumb");
+    assert_eq!(thumb.start, 0, "the view is at the top");
+    assert_eq!(top_line(&root, &cx), 0);
+    let at = workspace_cell(&root, &cx, bar.track.x, bar.track.y + thumb.start);
+    press(&mut cx, at, 1);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.scrollbar_dragged().is_some()),
+        "the thumb is grabbed"
+    );
+    let to = workspace_cell(&root, &cx, bar.track.x, bar.track.y + thumb.start + 6);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    assert!(top_line(&root, &cx) > 0, "the drag scrolled the view");
+}
+
+/// A press on the track below the thumb jumps the view there (the shared scroll bar click).
+#[gpui::test]
+fn gui_k2_a_track_click_scrolls_the_view(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let text: String = (0..400).map(|i| format!("line {i}\n")).collect();
+    let (root, mut cx, _dir) = open(cx, &text);
+    let bars = group_bars(&root, &cx);
+    let bar = bars.vertical.expect("a bar");
+    assert_eq!(top_line(&root, &cx), 0);
+    // The last row of the track is far below a thumb that starts at the top.
+    let at = workspace_cell(&root, &cx, bar.track.x, bar.track.bottom() - 1);
+    click_at(&mut cx, at);
+    assert!(top_line(&root, &cx) > 0, "the track press jumped the view");
+}
+
+/// An unstaged line's change lights a cell of the marks column, one column left of the bar.
+#[gpui::test]
+fn gui_k2_a_changed_line_marks_the_column(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_repo(cx);
+    until(&root, &mut cx, |a| {
+        !a.git.running()
+            && a.active_buffer()
+                .is_some_and(|b| b.quick_diff.marks().iter().any(|m| !m.staged))
+    });
+    cx.run_until_parked();
+    let bars = group_bars(&root, &cx);
+    let marks = bars.marks.clone().expect("a text tab's marks column");
+    let bar = bars.vertical.expect("a bar");
+    assert_eq!(marks.area.x + 1, bar.track.x, "one column left of the bar");
+    let drawn: Vec<_> = marks.rows.iter().flatten().filter_map(|run| run.style.bg).collect();
+    let want: Vec<_> = root.read_with(&cx, |r, _| {
+        r.app
+            .active_buffer()
+            .unwrap()
+            .quick_diff
+            .marks()
+            .iter()
+            .map(|m| r.app.theme.neutral(m.theme_key()).fg.unwrap())
+            .collect()
+    });
+    assert!(!drawn.is_empty(), "the changed line's cell is lit");
+    assert!(
+        want.iter().all(|c| drawn.contains(c)),
+        "the marks use the gutter colours: {drawn:?} vs {want:?}"
+    );
+}
+
+/// A diff tab marks its hunks' rows by their kind, left of its bar, below the header.
+#[gpui::test]
+fn gui_k2_a_diff_tab_marks_its_hunks(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_repo(cx);
+    until(&root, &mut cx, |a| !a.git.running() && a.git.status.is_some());
+    let path = _dir.path().join("a.txt");
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.open_diff(path, jed::gui::Pair::UNSTAGED);
+        r.turn(cx);
+    });
+    until(&root, &mut cx, |a| {
+        a.group()
+            .active_diff()
+            .is_some_and(|d| d.doc.is_some() && !d.hunks().is_empty())
+    });
+    cx.run_until_parked();
+    let bars = group_bars(&root, &cx);
+    assert_eq!(layout(&root, &cx).groups[0].content, jed::gui::GroupContent::Diff);
+    let marks = bars.marks.clone().expect("a diff tab's marks column");
+    let bar = bars.vertical.expect("a bar");
+    assert_eq!(marks.area.x + 1, bar.track.x, "left of the bar");
+    let gutter: Vec<_> = ["addedBackground", "deletedBackground", "modifiedBackground"]
+        .iter()
+        .map(|kind| {
+            root.read_with(&cx, |r, _| {
+                r.app.theme.neutral(&format!("editorGutter.{kind}")).fg.unwrap()
+            })
+        })
+        .collect();
+    // Below the header row, which takes the diff header's style.
+    let drawn: Vec<_> = marks
+        .rows
+        .iter()
+        .skip(1)
+        .flatten()
+        .filter_map(|run| run.style.bg)
+        .collect();
+    assert!(!drawn.is_empty(), "a hunk's row");
+    assert!(
+        drawn.iter().all(|colour| gutter.contains(colour)),
+        "the hunks use their kinds' gutter colours: {drawn:?} vs {gutter:?}"
+    );
+}
+
+/// A wide line draws the horizontal bar under the text, and dragging its thumb scrolls sideways.
+#[gpui::test]
+fn gui_k2_a_wide_file_scrolls_sideways_by_its_bar(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &format!("{}\n", "x".repeat(400)));
+    until(&root, &mut cx, |a| {
+        a.group()
+            .active_tab()
+            .is_some_and(|t| t.view.scroll_width.wants_bar(t.view.width, t.view.left_col))
+    });
+    let bars = group_bars(&root, &cx);
+    let bar = bars.horizontal.expect("a wide line: the sideways bar");
+    // The frame that measured the line asked for the next one by itself, and that frame's text
+    // stops above the sideways row (the mouse's grid agrees with the rows drawn).
+    let frame = layout(&root, &cx);
+    let g = &frame.groups[0];
+    assert_eq!(
+        g.grid.rows,
+        usize::from(g.editor.height - 1),
+        "the sideways bar's row is not text"
+    );
+    let thumb = bar.hit.thumb.expect("a thumb");
+    let at = workspace_cell(&root, &cx, bar.track.x + thumb.start, bar.track.y);
+    press(&mut cx, at, 1);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.scrollbar_dragged().is_some()),
+        "the thumb is grabbed"
+    );
+    let to = workspace_cell(&root, &cx, bar.track.x + thumb.start + 20, bar.track.y);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    assert!(
+        root.read_with(&cx, |r, _| r
+            .app
+            .group()
+            .active_tab()
+            .is_some_and(|t| t.view.left_col > 0)),
+        "the view scrolled sideways"
+    );
+}
+
+/// A hex tab keeps its bar's column; a press on its track scrolls its rows.
+#[gpui::test]
+fn gui_k2_a_hex_tab_scrolls_by_its_bar(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_hex(cx);
+    let bars = group_bars(&root, &cx);
+    let bar = bars.vertical.expect("a hex tab's bar");
+    assert!(bars.marks.is_none(), "a hex tab has no marks column");
+    let before = root.read_with(&cx, |r, _| r.app.active_hex().unwrap().top);
+    let at = workspace_cell(&root, &cx, bar.track.x, bar.track.bottom() - 1);
+    click_at(&mut cx, at);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.active_hex().unwrap().top) > before,
+        "the track press scrolled the hex rows"
+    );
+}
+
+/// A shell tab in an editor group keeps its bar's column; with scrollback its track scrolls up.
+#[gpui::test]
+fn gui_k2_an_editor_shell_scrolls_by_its_bar(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_shell(cx);
+    root.update_in(&mut cx, |r, _, _| {
+        if let Some(shell) = r.app.group().active_shell() {
+            shell.run.write(b"seq 300\n");
+        }
+    });
+    until(&root, &mut cx, |a| {
+        a.group().active_shell().is_some_and(|s| s.run.scrollbar_extent().1 > 0)
+    });
+    let bars = group_bars(&root, &cx);
+    let bar = bars.vertical.expect("a shell tab's bar");
+    let at = workspace_cell(&root, &cx, bar.track.x, bar.track.y + 1);
+    click_at(&mut cx, at);
+    assert!(
+        root.read_with(&cx, |r, _| r
+            .app
+            .group()
+            .active_shell()
+            .unwrap()
+            .run
+            .scrollbar_extent()
+            .0)
+            > 0,
+        "the shell scrolled into its scrollback"
+    );
+}
+
+/// A terminal-area shell keeps its bar's column too, and its track scrolls its scrollback.
+#[gpui::test]
+fn gui_k2_a_terminal_shell_scrolls_by_its_bar(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_terminal(cx);
+    root.update_in(&mut cx, |r, _, _| {
+        if let Some(shell) = r.app.terminals.active_group().active_shell() {
+            shell.run.write(b"seq 300\n");
+        }
+    });
+    until(&root, &mut cx, |a| {
+        a.terminals
+            .active_group()
+            .active_shell()
+            .is_some_and(|s| s.run.scrollbar_extent().1 > 0)
+    });
+    let state = root
+        .read_with(&cx, |r, _| r.terminal.clone())
+        .expect("the area painted");
+    let bar = state.view.groups[0]
+        .bars
+        .as_ref()
+        .and_then(|b| b.vertical.clone())
+        .expect("a terminal shell's bar");
+    let m = state.metrics.clone();
+    let at = state.origin
+        + point(
+            m.advance * (f32::from(bar.track.x) + 0.5),
+            m.line_height * (f32::from(bar.track.y) + 0.5),
+        );
+    click_at(&mut cx, at);
+    assert!(
+        root.read_with(&cx, |r, _| r
+            .app
+            .terminals
+            .active_group()
+            .active_shell()
+            .unwrap()
+            .run
+            .scrollbar_extent()
+            .0)
+            > 0,
+        "the terminal shell scrolled into its scrollback"
+    );
+}
+
+/// The pointer over the thumb draws it in the hover colour, and a press in the active one.
+#[gpui::test]
+fn gui_k2_hovering_and_dragging_the_thumb_change_its_colour(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let text: String = (0..400).map(|i| format!("line {i}\n")).collect();
+    let (root, mut cx, _dir) = open(cx, &text);
+    let bar = group_bars(&root, &cx).vertical.expect("a bar");
+    let thumb = bar.hit.thumb.expect("a thumb");
+    let at = workspace_cell(&root, &cx, bar.track.x, bar.track.y + thumb.start);
+    let colour = |root: &Entity<Root>, cx: &VisualTestContext, key: &str| {
+        root.read_with(cx, |r, _| {
+            let c = r.app.theme.neutral(key);
+            c.bg.or(c.fg).unwrap()
+        })
+    };
+    let lit = |bar: &jed::gui::BarView, c: jed::gui::jtui::style::Rgb| {
+        bar.rows
+            .iter()
+            .flatten()
+            .any(|run| run.style.bg == Some(c) || run.style.fg == Some(c))
+    };
+    // The pointer over the thumb: the hover colour.
+    pointer(&root, &mut cx, Pointer::Moved, at);
+    cx.run_until_parked();
+    assert_eq!(root.read_with(&cx, |r, _| r.app.ui.scrollbar_hover), Some(bar.target));
+    let bar = group_bars(&root, &cx).vertical.expect("a bar");
+    assert!(
+        lit(&bar, colour(&root, &cx, "scrollbarSlider.hoverBackground")),
+        "the thumb takes the hover colour"
+    );
+    // Held: the active colour.
+    press(&mut cx, at, 1);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.scrollbar_dragged().is_some()),
+        "the thumb is grabbed"
+    );
+    cx.run_until_parked();
+    let bar = group_bars(&root, &cx).vertical.expect("a bar");
+    assert!(
+        lit(&bar, colour(&root, &cx, "scrollbarSlider.activeBackground")),
+        "the dragged thumb takes the active colour"
+    );
+    release(&mut cx, at);
+}
