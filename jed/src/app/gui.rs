@@ -39,6 +39,7 @@ use crate::scm_rows::{self, ScmRow, scm_rows};
 use crate::search_rows::{self, SideSearch, field_text, result_rows};
 use crate::selection::{Selection, Selections};
 use crate::side_sections::split;
+use crate::status_rows::{self, StatusView};
 use crate::tab_bar::{TabBar, tab_bar};
 use crate::term_rows::{TermRows, term_rows};
 use crate::tools_rows::{ToolRow, tool_rows};
@@ -342,6 +343,53 @@ impl App {
         MouseTarget::Panel(PanelHit { row, term })
     }
 
+    /// The status bar in `cols` columns (one row), from the same `status_rows` model the TUI
+    /// paints: its segments, the base colour and each clickable item's cells.
+    pub fn status_view(&self, cols: u16) -> StatusView {
+        status_rows::status_view(self, Rect::new(0, 0, cols, 1))
+    }
+
+    /// What the pointer at bar-local cell (`x`, `y`) of `view` is over: the problem counts, the
+    /// indentation item, the language, the environment, else the bar itself, else nothing. Like
+    /// the TUI's `handle_mouse`, a prompt swallows the mouse.
+    pub fn status_target(&self, view: &StatusView, x: i32, y: i32) -> MouseTarget {
+        if self.prompt.is_some() || x < 0 || y < 0 {
+            return MouseTarget::Nothing;
+        }
+        let (px, py) = cell_u16(x, y);
+        let at = Position { x: px, y: py };
+        if !view.area.contains(at) {
+            return MouseTarget::Nothing;
+        }
+        if view.problems.is_some_and(|r| r.contains(at)) {
+            return MouseTarget::StatusProblems;
+        }
+        if view.indentation.is_some_and(|r| r.contains(at)) {
+            return MouseTarget::StatusIndentation;
+        }
+        if view.language.is_some_and(|r| r.contains(at)) {
+            return MouseTarget::StatusLanguage;
+        }
+        if view.environment.is_some_and(|r| r.contains(at)) {
+            return MouseTarget::StatusEnvironment;
+        }
+        MouseTarget::Status
+    }
+
+    /// A pointer event over the status bar: a prompt or an overlay takes it (as over every other
+    /// GUI surface); else `target` goes through `mouse_on` with the usual post-input steps.
+    pub fn status_mouse(&mut self, target: MouseTarget, action: MouseAction) {
+        use crossterm::event::MouseEventKind;
+        if self.mouse_taken() {
+            return;
+        }
+        if action.kind != MouseEventKind::Moved {
+            self.needs_redraw = true;
+        }
+        self.note_input();
+        self.input_turn(|app| app.mouse_on(target, action));
+    }
+
     /// Whether a drag that started in the panel (its border, a scroll bar, a task terminal) is in
     /// progress: the frontend then sends the pointer's moves and release to `panel_mouse`.
     pub fn panel_dragging(&self) -> bool {
@@ -520,6 +568,40 @@ impl App {
         }
         self.review.generation += 1;
         self.review_open_file("a.txt");
+    }
+
+    /// Two diagnostics on the active buffer's path (an error and a warning), so the status bar's
+    /// problem counts show, for jed-gui's tests.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn demo_diagnostics(&mut self) {
+        use crate::buffer::pos::{LspPos, PosEncoding};
+        use crate::diagnostics::{Diagnostic, Severity};
+        use crate::lsp::ServerId;
+        use crate::lsp::diagnostics::{Item, Published};
+        let Some(path) = self.active_buffer().map(|b| b.path.clone()) else {
+            return;
+        };
+        let item = |severity| Item {
+            start: LspPos { line: 0, character: 0 },
+            end: LspPos { line: 0, character: 1 },
+            diag: std::sync::Arc::new(Diagnostic {
+                severity,
+                message: "demo".into(),
+                source: None,
+                code: None,
+                raw: serde_json::Value::Null,
+            }),
+        };
+        self.lsp.diagnostics.publish(
+            ServerId::SPELL,
+            PosEncoding::Utf8,
+            Published {
+                path,
+                version: None,
+                items: vec![item(Severity::Error), item(Severity::Warning)],
+            },
+        );
     }
 
     /// A shell tab in the active editor group, for jed-gui's tests (the command opens one in the
@@ -1079,8 +1161,8 @@ impl App {
     }
 
     /// The height `layout::compute_with` would give the terminal area in a `rows`-tall column
-    /// (its own cells; the GUI has no status bar row): `terminal_height` clamped so the editor
-    /// keeps `MIN_EDITOR_HEIGHT` rows and the area its `MIN_TERMINAL_HEIGHT`.
+    /// (its own cells, above the status bar): `terminal_height` clamped so the editor keeps
+    /// `MIN_EDITOR_HEIGHT` rows and the area its `MIN_TERMINAL_HEIGHT`.
     fn terminal_area_height(&self, rows: u16) -> u16 {
         let max = rows.saturating_sub(crate::layout::MIN_EDITOR_HEIGHT);
         self.ui
@@ -1096,7 +1178,7 @@ impl App {
     }
 
     /// The terminal area's and the bottom panel's heights in `rows` window cells, clamped as the
-    /// TUI's `layout::compute_with` would but without its status bar row (the GUI has none): the
+    /// TUI's `layout::compute_with` would for a column of those rows (above the status bar): the
     /// area is carved off the column's bottom first, then the panel, and the editor keeps
     /// `MIN_EDITOR_HEIGHT`.
     pub fn column_heights(&self, rows: u16) -> (u16, u16) {
@@ -1273,10 +1355,10 @@ impl App {
             // A divider's ratio: the terminal area's cells are `terminal_y` rows below the editor's.
             Some(Drag::Divider(d)) if d.terminal => DragPoint::Divider(d.ratio_at(px, py.saturating_sub(terminal_y))),
             Some(Drag::Divider(d)) => DragPoint::Divider(d.ratio_at(px, py)),
-            // The GUI's column has no status bar, so the area's bottom is the window's rows.
+            // The terminal area's bottom is the GUI's column bottom: the status bar's row.
             Some(Drag::TerminalBorder) => DragPoint::TerminalBorder {
                 row: py,
-                bottom: self.screen.1,
+                bottom: self.status_row(),
             },
             // Off the window's left or top edge a tab is over nothing (clamping would put it
             // on the first group's bar or an editor's left band).

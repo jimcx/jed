@@ -3191,3 +3191,235 @@ fn gui_j_e_the_panel_shows_over_a_diff(cx: &mut TestAppContext) {
         "the panel sits right below the editor (the diff's rows)"
     );
 }
+
+// gui-k1: the status bar paints the window's bottom row and its items take presses.
+
+/// The status bar as last painted.
+fn bar(root: &Entity<Root>, cx: &VisualTestContext) -> crate::status::StatusState {
+    root.read_with(cx, |r, _| r.status.clone().expect("the status bar painted"))
+}
+
+/// The bar's row as text, blank cells between runs filled in with spaces.
+fn bar_text(view: &jed::gui::StatusView) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let width = usize::from(view.area.width);
+    let mut cells = vec![' '; width];
+    for run in view.rows.first().into_iter().flatten() {
+        let mut col = run.col;
+        for ch in run.text.chars() {
+            let w = ch.width().unwrap_or(0);
+            if w == 0 {
+                continue;
+            }
+            if col < width {
+                cells[col] = ch;
+            }
+            col += w;
+        }
+    }
+    cells.into_iter().collect()
+}
+
+/// The window point of the middle of bar cell `x`.
+fn bar_point(state: &crate::status::StatusState, x: u16) -> Point<Pixels> {
+    state.origin
+        + point(
+            state.metrics.advance * (f32::from(x) + 0.5),
+            state.metrics.line_height * 0.5,
+        )
+}
+
+/// The bar draws the file's name and the position, and it is the window's last row: the editor
+/// column stops one row above it.
+#[gpui::test]
+fn gui_k1_the_bar_shows_the_file_name_and_position(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    let state = bar(&root, &cx);
+    let text = bar_text(&state.view);
+    assert!(text.contains("a.txt"), "{text:?}");
+    assert!(text.contains("Ln 1, Col 1"), "{text:?}");
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let rows = (f32::from(viewport.height) / f32::from(state.metrics.line_height)).floor() as u16;
+    assert_eq!(
+        (f32::from(state.origin.y) / f32::from(state.metrics.line_height)).floor() as u16,
+        rows - 1,
+        "the bar is the window's last row"
+    );
+    let l = layout(&root, &cx);
+    assert_eq!(l.size.1, rows - 1, "the editor column stops above the bar");
+}
+
+/// A press on the problem counts toggles the Problems panel, as in the TUI.
+#[gpui::test]
+fn gui_k1_a_press_on_the_problem_counts_toggles_the_panel(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.demo_diagnostics();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let state = bar(&root, &cx);
+    let rect = state.view.problems.expect("the problem counts are shown");
+    let at = bar_point(&state, rect.x + 1);
+    click_at(&mut cx, at);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.ui.panel_visible
+            && r.app.ui.panel_tab == jed::gui::PanelTab::Problems),
+        "the Problems panel is shown"
+    );
+}
+
+/// A press on the indentation item opens the indentation picker.
+#[gpui::test]
+fn gui_k1_a_press_on_the_indentation_opens_its_picker(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    let state = bar(&root, &cx);
+    let rect = state.view.indentation.expect("the indentation item");
+    click_at(&mut cx, bar_point(&state, rect.x + 1));
+    assert!(
+        root.read_with(&cx, |r, _| r.app.palette.is_some()),
+        "the indentation picker opened"
+    );
+    let view = palette_view(&root, &mut cx);
+    let labels: String = view
+        .rows
+        .iter()
+        .flat_map(|r| r.label.iter().map(|l| l.text.as_str()))
+        .collect();
+    assert!(labels.contains("Indent Using Spaces"), "{labels:?}");
+}
+
+/// A press on the language item opens Change Language Mode.
+#[gpui::test]
+fn gui_k1_a_press_on_the_language_opens_its_picker(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    let state = bar(&root, &cx);
+    let rect = state.view.language.expect("the language item");
+    click_at(&mut cx, bar_point(&state, rect.x + 1));
+    assert!(
+        root.read_with(&cx, |r, _| r.app.palette.is_some()),
+        "the language picker opened"
+    );
+    let view = palette_view(&root, &mut cx);
+    let labels: String = view
+        .rows
+        .iter()
+        .flat_map(|r| r.label.iter().map(|l| l.text.as_str()))
+        .collect();
+    assert!(labels.contains("Plain Text"), "{labels:?}");
+}
+
+/// A prompt swallows a press on the bar, as the TUI's `handle_mouse` does: the picker stays shut.
+#[gpui::test]
+fn gui_k1_a_prompt_swallows_a_status_press(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    // Make the buffer dirty and close its tab: the save prompt opens.
+    root.update_in(&mut cx, |r, window, cx| r.replace_text_in_range(None, "X", window, cx));
+    run(&root, &mut cx, Command::CloseTab);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.prompt.is_some()),
+        "the save prompt is open"
+    );
+    let state = bar(&root, &cx);
+    let rect = state.view.indentation.expect("the indentation item");
+    click_at(&mut cx, bar_point(&state, rect.x + 1));
+    assert!(
+        root.read_with(&cx, |r, _| r.app.palette.is_none()),
+        "the prompt took the press, so no picker opened"
+    );
+    assert!(
+        root.read_with(&cx, |r, _| r.app.prompt.is_some()),
+        "the prompt is still open"
+    );
+}
+
+/// With an environment defined the `Env:` item shows at the right end, and a press opens its
+/// picker.
+#[gpui::test]
+fn gui_k1_a_press_on_the_environment_opens_its_picker(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app
+            .tasks
+            .user_environments
+            .insert("Release".into(), Default::default());
+        r.app.environment = Some("Release".into());
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let state = bar(&root, &cx);
+    assert!(bar_text(&state.view).trim_end().ends_with("Env: Release"));
+    let rect = state.view.environment.expect("the environment item");
+    click_at(&mut cx, bar_point(&state, rect.x + 1));
+    assert!(
+        root.read_with(&cx, |r, _| r.app.palette.is_some()),
+        "the environment picker opened"
+    );
+    let view = palette_view(&root, &mut cx);
+    let labels: String = view
+        .rows
+        .iter()
+        .flat_map(|r| r.label.iter().map(|l| l.text.as_str()))
+        .collect();
+    assert!(labels.contains("Release"), "{labels:?}");
+}
+
+/// The bar's row is taken from the side panel and the overlays too: the panel's last row and the
+/// overlay area both end above it.
+#[gpui::test]
+fn gui_k1_the_bar_takes_its_row_from_the_panel_and_overlays(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    let state = bar(&root, &cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let rows = (f32::from(viewport.height) / f32::from(state.metrics.line_height)).floor() as u16;
+    // The side panel's rows fit above the bar (whose top is the window's last row).
+    let side = side_state(&root, &cx);
+    let panel_bottom = side.layout.body_top + gpui::px(ROW_H * side.layout.rows as f32);
+    assert!(
+        panel_bottom <= state.origin.y,
+        "the panel's last row {panel_bottom:?} is above the bar's top {:?}",
+        state.origin.y
+    );
+    // The overlay window (the palette, the cheat sheet) and its editor area stop above it too.
+    let (window, editor) = root.read_with(&cx, |r, _| {
+        let m = r.frame.as_ref().expect("the editor painted").metrics.clone();
+        r.overlay_areas(&m, viewport)
+    });
+    assert_eq!(window.height, rows - 1, "the overlay window ends above the bar");
+    assert_eq!(editor.height, rows - 1, "the editor area ends above the bar");
+}
+
+/// The bottom panel and the terminal area are clamped in the column above the bar, as the TUI's
+/// `layout::compute` clamps them: asking for the whole column leaves the editor its 5 rows, not
+/// the 4 a window that counted the bar's row would.
+#[gpui::test]
+fn gui_k1_the_column_clamps_the_areas_above_the_bar(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_terminal(cx);
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.ui.panel_visible = true;
+        r.app.ui.panel_height = u16::MAX;
+        r.app.ui.terminal_visible = true;
+        r.app.ui.terminal_height = u16::MAX;
+        r.app.request_redraw();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(layout(&root, &cx).size.1, 5, "the editor keeps MIN_EDITOR_HEIGHT");
+}

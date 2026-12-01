@@ -27,6 +27,7 @@ use crate::menu;
 use crate::overlay;
 use crate::panel::{PanelElement, PanelState};
 use crate::side::{self, SideState};
+use crate::status::{StatusElement, StatusState};
 use crate::terminal::{TerminalElement, TerminalState};
 use crate::{font, keys};
 
@@ -65,6 +66,8 @@ pub struct Root {
     pub panel: Option<PanelState>,
     /// What the terminal area showed last (`None` while hidden), for its mouse.
     pub terminal: Option<TerminalState>,
+    /// What the status bar showed last, for its mouse.
+    pub status: Option<StatusState>,
     /// The terminal area's top row in the editor column's cells (its bottom band's start).
     terminal_y: u16,
     /// The strip the hidden terminal area would take (its own cells), for a shell drag.
@@ -122,6 +125,7 @@ impl Root {
             side: None,
             panel: None,
             terminal: None,
+            status: None,
             terminal_y: 0,
             terminal_strip: None,
             panel_drag: false,
@@ -553,6 +557,33 @@ impl Root {
         }
     }
 
+    /// A pointer event over the status bar, resolved from `self.status`: a press on one of its
+    /// items goes to the shared `MouseTarget::Status*` handlers through `status_mouse` (a move is
+    /// for the bar's hover).
+    pub fn status_event(
+        &mut self,
+        kind: MouseEventKind,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.status.clone() else {
+            return;
+        };
+        if matches!(kind, MouseEventKind::Down(_)) {
+            window.focus(&self.focus, cx);
+        }
+        let (x, y) = state.local_cell(position);
+        let target = self.app.status_target(&state.view, x, y);
+        let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
+        action.modifiers = keys::modifiers(&modifiers);
+        self.app.status_mouse(target, action);
+        if kind != MouseEventKind::Moved || self.app.redraw_pending() {
+            self.turn(cx);
+        }
+    }
+
     /// What a pointer at panel-local cell (`x`, `y`) needs beyond its target: the window row and
     /// bottom a border drag reads, the cell a terminal drag reads, the scroll bar track a thumb
     /// drag reads.
@@ -894,37 +925,39 @@ fn ratatui_position(x: i32, y: i32) -> jed::gui::Position {
 impl Root {
     /// The window's cells, and the editor area's (right of the side panel, above the bottom
     /// panel and the terminal area: the cheat sheet and the Keyboard Shortcuts view sit over it).
+    /// The status bar's row is the window's last, so both stop above it.
     pub(crate) fn overlay_areas(&self, m: &Metrics, size: gpui::Size<Pixels>) -> (Rect, Rect) {
         let cols = (f32::from(size.width) / f32::from(m.advance)) as u16;
         let rows = (f32::from(size.height) / f32::from(m.line_height)) as u16;
+        let content = rows.saturating_sub(1);
         let x = self
             .frame
             .as_ref()
             .map_or(0.0, |f| f32::from(f.origin.x) / f32::from(m.advance));
         let x = (x.round() as u16).min(cols);
         (
-            Rect::new(0, 0, cols, rows),
+            Rect::new(0, 0, cols, content),
             Rect::new(
                 x,
                 0,
                 cols - x,
-                rows - self.panel_rows(m, size) - self.terminal_rows(m, size),
+                content - self.panel_rows(m, size) - self.terminal_rows(m, size),
             ),
         )
     }
 
     /// The bottom panel's height in rows (0 while hidden, or when the window is too short for it):
     /// `panel_height` clamped as `layout::compute_with` would (the editor keeps `MIN_EDITOR_HEIGHT`,
-    /// the terminal area is carved off first).
+    /// the terminal area is carved off first), in the column above the status bar.
     fn panel_rows(&self, m: &Metrics, size: gpui::Size<Pixels>) -> u16 {
         let rows = (f32::from(size.height) / f32::from(m.line_height)).floor().max(1.) as u16;
-        self.app.column_heights(rows).1
+        self.app.column_heights(rows.saturating_sub(1)).1
     }
 
     /// The terminal area's height in rows (0 while hidden), clamped the same way.
     fn terminal_rows(&self, m: &Metrics, size: gpui::Size<Pixels>) -> u16 {
         let rows = (f32::from(size.height) / f32::from(m.line_height)).floor().max(1.) as u16;
-        self.app.column_heights(rows).0
+        self.app.column_heights(rows.saturating_sub(1)).0
     }
 
     /// The open overlays as children of `row`.
@@ -974,13 +1007,23 @@ impl Render for Root {
         let system = window.text_system().clone();
         let font = self.editor_font(&system);
         let metrics = Metrics::measure(window, font, self.app.settings.font_size);
-        let layout = side::SideLayout::new(&self.app, metrics.advance, window.viewport_size());
+        let size = window.viewport_size();
+        // The side panel stops above the status bar's row, the window's last.
+        let above = gpui::size(size.width, (size.height - metrics.line_height).max(px(0.)));
+        let layout = side::SideLayout::new(&self.app, metrics.advance, above);
+        // The window is a column: everything else, then the status bar.
+        let root_el = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down));
         let mut row = div()
             .flex()
             .flex_row()
-            .size_full()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .child(side::activity_bar(self, cx));
         self.side = None;
         if let Some(layout) = layout {
@@ -988,7 +1031,6 @@ impl Render for Root {
             self.side = Some(state);
             row = row.child(panel);
         }
-        let size = window.viewport_size();
         // The window's cells (also the app's screen, for the terminal area's border drag and the
         // strip's clamps).
         let cells = (
@@ -996,11 +1038,13 @@ impl Render for Root {
             (f32::from(size.height) / f32::from(metrics.line_height)) as u16,
         );
         self.app.screen = cells;
+        // The column's rows, above the status bar's.
+        let column_rows = cells.1.saturating_sub(1);
         // The right column: the editor, then the bottom panel, then the terminal area under it
         // (each height in rows, clamped so the editor keeps `MIN_EDITOR_HEIGHT`).
         let mut column = div().relative().flex_1().min_w_0().h_full().flex().flex_col();
         column = column.child(div().flex_1().min_h_0().w_full().child(EditorElement::new(cx.entity())));
-        let panel_rows = self.app.column_heights(cells.1).1;
+        let panel_rows = self.app.column_heights(column_rows).1;
         if panel_rows > 0 {
             column = column.child(
                 div()
@@ -1010,7 +1054,7 @@ impl Render for Root {
                     .child(PanelElement::new(cx.entity())),
             );
         }
-        let terminal_rows = self.app.column_heights(cells.1).0;
+        let terminal_rows = self.app.column_heights(column_rows).0;
         self.terminal = None;
         if terminal_rows > 0 {
             column = column.child(
@@ -1021,15 +1065,15 @@ impl Render for Root {
                     .child(TerminalElement::new(cx.entity())),
             );
         }
-        self.terminal_y = cells.1.saturating_sub(self.app.terminal_rows(cells.1));
+        self.terminal_y = column_rows.saturating_sub(self.app.terminal_rows(column_rows));
         self.terminal_strip = if self.app.ui.terminal_visible {
             None
         } else {
-            self.app.terminal_strip(cells.0, cells.1)
+            self.app.terminal_strip(cells.0, column_rows)
         };
         // The hidden area's strip, shaded while a shell tab's drag targets it: a band at the
         // column's bottom (below the panel when it is shown, as the TUI's strip is).
-        if let Some(strip) = self.app.terminal_strip_shade(cells.0, cells.1) {
+        if let Some(strip) = self.app.terminal_strip_shade(cells.0, column_rows) {
             let shade = self.app.theme.neutral("editor.dropBackground");
             let shade_color = shade
                 .bg
@@ -1047,11 +1091,11 @@ impl Render for Root {
         }
         let row = row.child(column);
         let row = self.overlays(row, &metrics, size, cx);
-        let row = match self.app.dialog_view(cells.0, cells.1) {
+        let row = match self.app.dialog_view(cells.0, column_rows) {
             Some(view) => row.child(dialog::dialog(&self.app.theme, &view, &metrics, &self.fields, cx)),
             None => row,
         };
-        match self.app.context_menu_view() {
+        let row = match self.app.context_menu_view() {
             Some(menu) => {
                 let at = self.menu_at.unwrap_or_else(|| {
                     let m = &metrics;
@@ -1069,7 +1113,14 @@ impl Render for Root {
                 self.menu_at = None;
                 row.into_any_element()
             }
-        }
+        };
+        root_el.child(row).child(
+            div()
+                .w_full()
+                .flex_none()
+                .h(metrics.line_height)
+                .child(StatusElement::new(cx.entity())),
+        )
     }
 }
 

@@ -420,8 +420,8 @@ pub enum DragPoint {
         row: u16,
         terminal_top: Option<u16>,
     },
-    /// The pointer's row, and the terminal area's bottom row (exclusive: the status bar's row in
-    /// the TUI, the window's rows in jed-gui, which has no status bar).
+    /// The pointer's row, and the terminal area's bottom row (exclusive: the status bar's row, in
+    /// both frontends).
     TerminalBorder {
         row: u16,
         bottom: u16,

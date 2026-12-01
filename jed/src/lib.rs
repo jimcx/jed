@@ -99,6 +99,8 @@ mod gui_h_tests;
 mod gui_i_tests;
 #[cfg(test)]
 mod gui_j_tests;
+#[cfg(test)]
+mod gui_k_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
@@ -242,6 +244,7 @@ mod spellcheck;
 mod splash;
 #[cfg(test)]
 mod stage_selected_lines_tests;
+mod status_rows;
 mod suggestion;
 mod symbols;
 mod syntax;
@@ -817,6 +820,7 @@ pub mod gui {
     };
     pub use crate::search_view::Input as SearchInput;
     pub use crate::splash::{Item as SplashItem, items as splash_items};
+    pub use crate::status_rows::StatusView;
     pub use crate::tab_bar::{Keys, Op as TabOp, TERMINAL_KEYS, TabBar};
     pub use crate::term_rows::TermRows;
     pub use crate::theme::Theme;

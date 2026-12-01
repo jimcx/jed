@@ -40,6 +40,30 @@ impl TerminalNeutral {
 /// How many backgrounds `Theme::status_bar_auto` picks from: 30 hues × 4 saturation / lightness pairs.
 pub const STATUS_AUTO_SLOTS: u64 = 120;
 
+/// `status_bar_auto`'s foreground and background as `0xRRGGBB`: `slot` (taken modulo) picks a hue
+/// (30, equally spaced) and one of four saturation / lightness pairs at the dark, saturated end.
+fn auto_colours(slot: u64) -> (u32, u32) {
+    const HUES: u64 = 30;
+    // (saturation, lightness): lightness stays low so the white text reads on every hue.
+    const SL: [(f32, f32); 4] = [(1.0, 0.34), (0.9, 0.30), (0.8, 0.27), (0.7, 0.24)];
+    let slot = slot % STATUS_AUTO_SLOTS;
+    let hue = (slot % HUES) as f32 * 360.0 / HUES as f32;
+    let (s, l) = SL[(slot / HUES) as usize];
+    let chroma = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let (r, g, b) = match (hue / 60.0) as u32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    let m = l - chroma / 2.0;
+    let byte = |v: f32| ((v + m) * 255.0).round() as u32;
+    (0xFFFFFF, byte(r) << 16 | byte(g) << 8 | byte(b))
+}
+
 impl std::ops::Deref for Theme {
     type Target = jtui::theme::Theme;
 
@@ -88,27 +112,27 @@ impl Theme {
     /// and one of four saturation / lightness pairs at the dark, saturated end, near the fixed colours.
     /// Computed, not themeable: no theme key, only the terminal's colour depth is used.
     pub fn status_bar_auto(&self, slot: u64) -> Style {
-        const HUES: u64 = 30;
-        // (saturation, lightness): lightness stays low so the white text reads on every hue.
-        const SL: [(f32, f32); 4] = [(1.0, 0.34), (0.9, 0.30), (0.8, 0.27), (0.7, 0.24)];
-        let slot = slot % STATUS_AUTO_SLOTS;
-        let hue = (slot % HUES) as f32 * 360.0 / HUES as f32;
-        let (s, l) = SL[(slot / HUES) as usize];
-        let chroma = (1.0 - (2.0 * l - 1.0).abs()) * s;
-        let x = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
-        let (r, g, b) = match (hue / 60.0) as u32 {
-            0 => (chroma, x, 0.0),
-            1 => (x, chroma, 0.0),
-            2 => (0.0, chroma, x),
-            3 => (0.0, x, chroma),
-            4 => (x, 0.0, chroma),
-            _ => (chroma, 0.0, x),
-        };
-        let m = l - chroma / 2.0;
-        let byte = |v: f32| ((v + m) * 255.0).round() as u32;
-        let hex = byte(r) << 16 | byte(g) << 8 | byte(b);
+        let (fg, bg) = auto_colours(slot);
         let truecolor = self.truecolor();
-        Style::new().fg(rgb(0xFFFFFF, truecolor)).bg(rgb(hex, truecolor))
+        Style::new().fg(rgb(fg, truecolor)).bg(rgb(bg, truecolor))
+    }
+
+    /// `status_bar_auto` as the frontend-neutral style jed-gui draws: the same RGB, or, for a
+    /// terminal without truecolor, the nearest 256-colour as the TUI shows it.
+    pub fn status_bar_auto_neutral(&self, slot: u64) -> Neutral {
+        let (fg, bg) = auto_colours(slot);
+        let shown = |hex: u32| {
+            let c = Rgb::hex(hex);
+            if self.truecolor() {
+                return c;
+            }
+            let index = to_ansi256(c.0, c.1, c.2);
+            match rgb_of(ratatui::style::Color::Indexed(index)) {
+                Some((r, g, b)) => Rgb(r, g, b),
+                None => c,
+            }
+        };
+        Neutral::new().fg(shown(fg)).bg(shown(bg))
     }
 
     /// The built-in dark theme, modelled on VS Code Dark+: `jtui`'s widget entries plus `own_entries`.
@@ -722,6 +746,22 @@ mod tests {
             let style = theme.status_bar_auto(slot);
             assert!(matches!(style.bg, Some(Color::Indexed(_))), "slot {slot}");
             assert!(matches!(style.fg, Some(Color::Indexed(_))), "slot {slot}");
+        }
+    }
+
+    /// The neutral `status_bar_auto_neutral` converts to exactly `status_bar_auto`, at either
+    /// colour depth: the TUI and jed-gui draw the same colours.
+    #[test]
+    fn status_bar_auto_neutral_matches_the_tui_style() {
+        for truecolor in [true, false] {
+            let theme = Theme::dark_plus(truecolor);
+            for slot in 0..STATUS_AUTO_SLOTS {
+                assert_eq!(
+                    theme.status_bar_auto_neutral(slot).to_ratatui(truecolor),
+                    theme.status_bar_auto(slot),
+                    "slot {slot}, truecolor {truecolor}"
+                );
+            }
         }
     }
 

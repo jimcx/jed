@@ -477,8 +477,8 @@ async fn gui_j_terminal_target_resolves_its_hits() {
 }
 
 /// `column_heights` clamps the terminal area and panel heights as `layout::compute_with` would
-/// but without a status-bar row: the area is carved off the column's bottom first, then the
-/// panel, and the editor keeps `MIN_EDITOR_HEIGHT`.
+/// for a column of those rows (above the status bar): the area is carved off the column's bottom
+/// first, then the panel, and the editor keeps `MIN_EDITOR_HEIGHT`.
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_j_column_heights_clamps_the_areas_heights() {
     let (_d, root, state) = dirs();
@@ -514,12 +514,14 @@ async fn gui_j_column_heights_clamps_the_areas_heights() {
     );
 }
 
-/// The terminal area's border drag resizes it to the rows below the pointer: the GUI has no
-/// status bar, so the area's bottom is the window's rows (not one above).
+/// The terminal area's border drag resizes it to the rows below the pointer: the area's bottom
+/// is the status bar's row (exclusive), the window's rows less that one row.
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_j_the_terminal_border_drag_uses_the_windows_bottom() {
     let (_d, root, state) = dirs();
     let mut app = terminal_area(&root, &state).await;
+    // The window is one row taller than the editor column: its last row is the status bar.
+    app.screen = (40, 13);
     let frame = app.workspace_frame(40, 12);
     let tf = app.terminal_frame(40, 12);
     let terminal_y = 12 - app.terminal_rows(12);
@@ -533,7 +535,7 @@ async fn gui_j_the_terminal_border_drag_uses_the_windows_bottom() {
     );
     assert_eq!(
         app.ui.terminal_height, 6,
-        "the rows below the pointer (no status-bar row)"
+        "the rows below the pointer, up to the status bar's row"
     );
 }
 

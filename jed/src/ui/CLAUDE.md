@@ -35,7 +35,7 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `borders.rs` — re-export of `jtui::borders`, the border layer: every `│` / `─` on screen is drawn here, never by a widget (widgets leave the border cells blank and `mod.rs` collects a `Segment` per border; a side section's divider row goes in `SideHits::rules`); junctions where lines meet
 - `panel.rs` — the bottom panel, painted from `panel_rows`' neutral rows (the same model jed-gui draws): `render` asks `App::panel_view` for the rows (tab strip with badges, Problems / Locations lists, a task tab's frame) and hit data and puts them in the buffer; `borders` draws its border row
 - `task.rs` — a shell tab's screen in the editor area, painted from `term_rows::term_rows`' neutral rows (the same model jed-gui draws); `paint_term` (shared with `ui::panel` for a task tab's terminal) and `render_shell` (returns the program's cursor shape when it placed the terminal cursor); a task tab's frame is `panel_rows`'
-- `status.rs` — the status bar: Restricted badge, branch, file, merge conflict count, problem counts, progress, selection occurrences (find closed), position / language
+- `status.rs` — paints `status_rows::status_view`'s neutral row (the bar jed-gui also draws): Restricted badge, branch, file, merge conflict count, problem counts, progress, selection occurrences (find closed), position / language
 - `banner.rs` — the changed-on-disk banner and its buttons
 - `dialog.rs` — paints `dialog_rows::dialog_view` (also jed-gui's): the prompts
 - `splash.rs` — paints `crate::splash::items`: a group with no tabs
