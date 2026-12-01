@@ -316,8 +316,8 @@ impl App {
                 }
             }
             Some(Drag::TerminalBorder) => {
-                if let DragPoint::TerminalBorder { row } = point {
-                    self.ui.terminal_height = border_height(row, self.status_row(), MIN_TERMINAL_HEIGHT);
+                if let DragPoint::TerminalBorder { row, bottom } = point {
+                    self.ui.terminal_height = border_height(row, bottom, MIN_TERMINAL_HEIGHT);
                 }
             }
             Some(Drag::Divider(d)) => {

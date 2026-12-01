@@ -776,7 +776,7 @@ pub mod gui {
     pub use crate::app::MarkdownView;
     pub use crate::app::{
         ActivityItem, App, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent, GroupFrame,
-        Mode, PanelPoint, SideBar, SideExplorer, SidePoint, SideScm, SideTools, Wake, WorkspaceFrame,
+        Mode, PanelPoint, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TerminalFrame, Wake, WorkspaceFrame,
     };
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
@@ -817,7 +817,7 @@ pub mod gui {
     };
     pub use crate::search_view::Input as SearchInput;
     pub use crate::splash::{Item as SplashItem, items as splash_items};
-    pub use crate::tab_bar::{Keys, Op as TabOp, TabBar};
+    pub use crate::tab_bar::{Keys, Op as TabOp, TERMINAL_KEYS, TabBar};
     pub use crate::term_rows::TermRows;
     pub use crate::theme::Theme;
     pub use crate::tools_rows::ToolRow;

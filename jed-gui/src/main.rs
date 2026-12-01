@@ -25,6 +25,7 @@ mod side;
 mod side_review;
 mod side_search;
 mod side_tools;
+mod terminal;
 
 use std::process::ExitCode;
 

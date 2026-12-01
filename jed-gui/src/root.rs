@@ -16,7 +16,7 @@ use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
 use jed::gui::pos::ByteIdx;
 use jed::gui::{
     App, EventSource, GroupId, MouseAction, MouseTarget, Rect, ScrollTarget, SearchInput, SearchPart, SearchPoint,
-    SideHit, SidePoint,
+    SideHit, SidePoint, TerminalFrame,
 };
 use tokio::sync::Notify;
 
@@ -27,6 +27,7 @@ use crate::menu;
 use crate::overlay;
 use crate::panel::{PanelElement, PanelState};
 use crate::side::{self, SideState};
+use crate::terminal::{TerminalElement, TerminalState};
 use crate::{font, keys};
 
 /// What the pointer did over the editor (always with the left button).
@@ -62,6 +63,12 @@ pub struct Root {
     pub side: Option<SideState>,
     /// What the bottom panel showed last (`None` while hidden), for its mouse.
     pub panel: Option<PanelState>,
+    /// What the terminal area showed last (`None` while hidden), for its mouse.
+    pub terminal: Option<TerminalState>,
+    /// The terminal area's top row in the editor column's cells (its bottom band's start).
+    terminal_y: u16,
+    /// The strip the hidden terminal area would take (its own cells), for a shell drag.
+    terminal_strip: Option<Rect>,
     /// A drag that started in the bottom panel is in progress (its moves and release belong to it).
     pub(crate) panel_drag: bool,
     /// Where the side panel's input fields painted their text (cleared as each frame starts).
@@ -114,6 +121,9 @@ impl Root {
             marked: None,
             side: None,
             panel: None,
+            terminal: None,
+            terminal_y: 0,
+            terminal_strip: None,
             panel_drag: false,
             fields: Fields::default(),
             field_drag: None,
@@ -279,7 +289,9 @@ impl Root {
         frame.layout.field_at = field.map_or(0, |f| self.field_offset(f, position));
         let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
         action.modifiers = keys::modifiers(&modifiers);
-        self.app.workspace_mouse(&frame.layout, x, y, action);
+        let terminal = self.terminal_drag_frame();
+        self.app
+            .workspace_mouse_with(&frame.layout, terminal.as_ref(), self.terminal_y, x, y, action);
         if what == Pointer::Right {
             // A tab's menu opens a row below the tab (as in the TUI): placed from its cell; the
             // others at the pointer.
@@ -613,6 +625,78 @@ impl Root {
         }
     }
 
+    /// A pointer event over the terminal area, resolved from `self.terminal`: presses and a move
+    /// (the scroll bar's hover). A drag's moves and release arrive through `pointer`.
+    pub fn terminal_event(
+        &mut self,
+        kind: MouseEventKind,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.terminal.clone() else {
+            return;
+        };
+        if matches!(kind, MouseEventKind::Down(_)) {
+            window.focus(&self.focus, cx);
+        }
+        let Some(frame) = self.frame.clone() else {
+            return;
+        };
+        let (x, ly) = state.local_cell(position);
+        let y = ly + i32::from(self.terminal_y);
+        let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
+        action.modifiers = keys::modifiers(&modifiers);
+        self.app
+            .workspace_mouse_with(&frame.layout, Some(&state.view), self.terminal_y, x, y, action);
+        if kind != MouseEventKind::Moved || self.app.redraw_pending() {
+            self.turn(cx);
+        }
+    }
+
+    /// The wheel over the terminal area: `notches` (positive: content moves down, scrolling up).
+    pub fn terminal_wheel(&mut self, notches: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(state) = self.terminal.clone() else {
+            return;
+        };
+        let Some(frame) = self.frame.clone() else {
+            return;
+        };
+        self.wheel_residue += notches;
+        let whole = self.wheel_residue.trunc();
+        self.wheel_residue -= whole;
+        let (x, ly) = state.local_cell(position);
+        let y = ly + i32::from(self.terminal_y);
+        let kind = if whole > 0. {
+            MouseEventKind::ScrollUp
+        } else {
+            MouseEventKind::ScrollDown
+        };
+        for _ in 0..(whole.abs() as usize).min(30) {
+            let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
+            action.modifiers = jed::gui::crossterm::event::KeyModifiers::NONE;
+            self.app
+                .workspace_mouse_with(&frame.layout, Some(&state.view), self.terminal_y, x, y, action);
+        }
+        if whole != 0. {
+            self.turn(cx);
+        }
+    }
+
+    /// The terminal area's frame for a drag's resolution: the shown area's, or (while it is
+    /// hidden) a frame carrying only the strip a dragged shell would dock on.
+    fn terminal_drag_frame(&self) -> Option<TerminalFrame> {
+        if let Some(t) = &self.terminal {
+            Some(t.view.clone())
+        } else {
+            self.terminal_strip.map(|strip| TerminalFrame {
+                strip: Some(strip),
+                ..TerminalFrame::default()
+            })
+        }
+    }
+
     /// Drops the typeset previews and sideways scrolls of groups not in `shown` (closed, or
     /// showing another tab).
     pub(crate) fn forget_markdown(&mut self, shown: &[GroupId]) {
@@ -789,7 +873,9 @@ impl Root {
         for _ in 0..(whole.abs() as usize).min(30) {
             let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
             action.modifiers = keys::modifiers(&modifiers);
-            self.app.workspace_mouse(&frame.layout, x, y, action);
+            let terminal = self.terminal_drag_frame();
+            self.app
+                .workspace_mouse_with(&frame.layout, terminal.as_ref(), self.terminal_y, x, y, action);
         }
         if whole != 0. {
             self.turn(cx);
@@ -807,7 +893,7 @@ fn ratatui_position(x: i32, y: i32) -> jed::gui::Position {
 
 impl Root {
     /// The window's cells, and the editor area's (right of the side panel, above the bottom
-    /// panel: the cheat sheet and the Keyboard Shortcuts view sit over it).
+    /// panel and the terminal area: the cheat sheet and the Keyboard Shortcuts view sit over it).
     pub(crate) fn overlay_areas(&self, m: &Metrics, size: gpui::Size<Pixels>) -> (Rect, Rect) {
         let cols = (f32::from(size.width) / f32::from(m.advance)) as u16;
         let rows = (f32::from(size.height) / f32::from(m.line_height)) as u16;
@@ -818,24 +904,27 @@ impl Root {
         let x = (x.round() as u16).min(cols);
         (
             Rect::new(0, 0, cols, rows),
-            Rect::new(x, 0, cols - x, rows - self.panel_rows(m, size)),
+            Rect::new(
+                x,
+                0,
+                cols - x,
+                rows - self.panel_rows(m, size) - self.terminal_rows(m, size),
+            ),
         )
     }
 
     /// The bottom panel's height in rows (0 while hidden, or when the window is too short for it):
-    /// `panel_height` clamped so the editor keeps `MIN_EDITOR_HEIGHT`, the value `render` gives
-    /// the `PanelElement`.
+    /// `panel_height` clamped as `layout::compute_with` would (the editor keeps `MIN_EDITOR_HEIGHT`,
+    /// the terminal area is carved off first).
     fn panel_rows(&self, m: &Metrics, size: gpui::Size<Pixels>) -> u16 {
-        if !self.app.ui.panel_visible {
-            return 0;
-        }
-        let total_rows = (f32::from(size.height) / f32::from(m.line_height)).floor().max(1.) as u16;
-        let max = total_rows.saturating_sub(jed::gui::MIN_EDITOR_HEIGHT);
-        self.app
-            .ui
-            .panel_height
-            .min(max)
-            .max(jed::gui::MIN_PANEL_HEIGHT.min(max))
+        let rows = (f32::from(size.height) / f32::from(m.line_height)).floor().max(1.) as u16;
+        self.app.column_heights(rows).1
+    }
+
+    /// The terminal area's height in rows (0 while hidden), clamped the same way.
+    fn terminal_rows(&self, m: &Metrics, size: gpui::Size<Pixels>) -> u16 {
+        let rows = (f32::from(size.height) / f32::from(m.line_height)).floor().max(1.) as u16;
+        self.app.column_heights(rows).0
     }
 
     /// The open overlays as children of `row`.
@@ -900,25 +989,45 @@ impl Render for Root {
             row = row.child(panel);
         }
         let size = window.viewport_size();
-        // The right column: the editor, then the bottom panel under it (its height in rows,
-        // clamped so the editor keeps `MIN_EDITOR_HEIGHT`).
-        let mut column = div().relative().flex_1().min_w_0().h_full().flex().flex_col();
-        column = column.child(div().flex_1().min_h_0().w_full().child(EditorElement::new(cx.entity())));
-        let rows = self.panel_rows(&metrics, size);
-        if rows > 0 {
-            column = column.child(
-                div()
-                    .w_full()
-                    .flex_none()
-                    .h(metrics.line_height * f32::from(rows))
-                    .child(PanelElement::new(cx.entity())),
-            );
-        }
-        let row = row.child(column);
+        // The window's cells (also the app's screen, for the terminal area's border drag and the
+        // strip's clamps).
         let cells = (
             (f32::from(size.width) / f32::from(metrics.advance)) as u16,
             (f32::from(size.height) / f32::from(metrics.line_height)) as u16,
         );
+        self.app.screen = cells;
+        // The right column: the editor, then the bottom panel, then the terminal area under it
+        // (each height in rows, clamped so the editor keeps `MIN_EDITOR_HEIGHT`).
+        let mut column = div().relative().flex_1().min_w_0().h_full().flex().flex_col();
+        column = column.child(div().flex_1().min_h_0().w_full().child(EditorElement::new(cx.entity())));
+        let panel_rows = self.app.column_heights(cells.1).1;
+        if panel_rows > 0 {
+            column = column.child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .h(metrics.line_height * f32::from(panel_rows))
+                    .child(PanelElement::new(cx.entity())),
+            );
+        }
+        let terminal_rows = self.app.column_heights(cells.1).0;
+        self.terminal = None;
+        if terminal_rows > 0 {
+            column = column.child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .h(metrics.line_height * f32::from(terminal_rows))
+                    .child(TerminalElement::new(cx.entity())),
+            );
+        }
+        self.terminal_y = cells.1.saturating_sub(self.app.terminal_rows(cells.1));
+        self.terminal_strip = if self.app.ui.terminal_visible {
+            None
+        } else {
+            self.app.terminal_strip(cells.0, cells.1)
+        };
+        let row = row.child(column);
         let row = self.overlays(row, &metrics, size, cx);
         let row = match self.app.dialog_view(cells.0, cells.1) {
             Some(view) => row.child(dialog::dialog(&self.app.theme, &view, &metrics, &self.fields, cx)),

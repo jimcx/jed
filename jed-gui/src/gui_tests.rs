@@ -3081,3 +3081,53 @@ fn gui_j_c_the_overlays_stay_over_the_editor_not_the_panel(cx: &mut TestAppConte
         editor.bottom()
     );
 }
+
+// gui-j3: the terminal area. A shell in it paints its screen below the bottom panel.
+
+/// A window over a scratch app with a shell open in the terminal area (its run settled).
+fn open_terminal(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let (root, mut cx, dir) = open(cx, "hello");
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.tasks.shell = "/bin/sh".into();
+        r.app.run_command(Command::NewShell);
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    until(&root, &mut cx, |a| {
+        a.terminals
+            .active_group()
+            .active_shell()
+            .is_some_and(|s| s.run.status().is_running())
+    });
+    (root, cx, dir)
+}
+
+/// The terminal area paints below the panel: its group's content is `Shell`, its grid has one row
+/// of runs per editor row (below the border row), and the app's screen matches the window's cells.
+#[gpui::test]
+fn gui_j_d_a_shell_in_the_terminal_area_paints_its_screen(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, cx, _dir) = open_terminal(cx);
+    let state = root
+        .read_with(&cx, |r, _| r.terminal.clone())
+        .expect("the terminal area painted");
+    assert_eq!(state.view.groups.len(), 1);
+    let g = &state.view.groups[0];
+    assert_eq!(g.content, jed::gui::GroupContent::Shell);
+    assert!(g.editor.y >= 1, "the groups sit below the border row");
+    assert!(
+        root.read_with(&cx, |r, _| g.id == r.app.terminals.active),
+        "the group is the terminal area's active group"
+    );
+    let term = g.shell.as_ref().expect("the frame holds the shell's rows");
+    assert_eq!(
+        term.rows.len(),
+        usize::from(g.editor.height),
+        "one row of runs per editor row"
+    );
+    assert!(
+        root.read_with(&cx, |r, _| r.app.ui.terminal_visible),
+        "the area is shown"
+    );
+}

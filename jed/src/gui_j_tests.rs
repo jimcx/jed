@@ -2,7 +2,9 @@
 //! through `fit_terminal` and `group_shell` lays its screen out as neutral rows (the terminal
 //! cells' colours, the mouse selection, the search bar and the cursor), and keys reach the shell's
 //! run; gui-j2 — the bottom panel's neutral model (`App::panel_view`) and the pointer over it
-//! (`App::panel_target`), from the same pieces the TUI's `ui::panel` / `ui::task` draw.
+//! (`App::panel_target`), from the same pieces the TUI's `ui::panel` / `ui::task` draw; gui-j3 — the
+//! terminal area's model (`App::terminal_frame` / `terminal_target` / `terminal_strip` /
+//! `column_heights`) and the pointer / drag over it (`workspace_mouse_with`).
 
 use std::path::Path;
 
@@ -11,12 +13,16 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 
-use crate::app::App;
+use crate::app::tab_drag::TabDrop;
+use crate::app::{App, Drag, GroupContent, TerminalFrame};
+use crate::command::Command;
 use crate::fixes_tests;
+use crate::group::is_terminal_group;
 use crate::layout::{PanelTab, task_area};
 use crate::milestone12_tests;
-use crate::mouse_target::{MouseAction, MouseTarget, PanelHit, TermPoint};
+use crate::mouse_target::{DragPoint, EditorHit, MouseAction, MouseTarget, PanelHit, TermPoint, ViewPoint};
 use crate::shell_tests::{dirs, draw, screen_text, shell_app};
+use crate::tab_bar::Op as TabOp;
 
 /// A workspace app with the fake shell open in the active editor group, at its prompt on a
 /// 40 x 8 screen.
@@ -330,4 +336,283 @@ async fn gui_j_the_problems_list_formats_its_rows() {
         "clang(-Wunused-variable) [Ln 6, Col 5]",
         "the tail: {problem:?}"
     );
+}
+
+// ---- gui-j3: the terminal area ----
+
+/// The active shell of the terminal area, its run's screen text.
+fn area_shell_text(app: &App) -> String {
+    app.terminals
+        .active_group()
+        .active_shell()
+        .unwrap()
+        .run
+        .screen()
+        .screen()
+        .contents()
+}
+
+/// A workspace app with the fake shell open in the terminal area at its prompt (drawn at 40 x 12).
+async fn terminal_area(root: &Path, state: &Path) -> App {
+    let mut app = shell_app(root, state);
+    app.tasks.shell = jterm::testing::fake_shell();
+    app.test_execute(Command::NewShell);
+    draw(&mut app, 40, 12);
+    assert!(
+        app.settle(|a| area_shell_text(a).contains(jterm::testing::FAKE_PROMPT))
+            .await,
+        "the area shell reached its prompt:\n{}",
+        area_shell_text(&app)
+    );
+    app
+}
+
+/// `terminal_frame` lays the terminal area's groups out below the border row: each group's tab
+/// bar carries its `TERMINAL_KEYS` letter and a `Shell` content, and its dividers are marked
+/// `terminal`.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_terminal_frame_lays_out_the_areas_groups() {
+    let (_d, root, state) = dirs();
+    let mut app = terminal_area(&root, &state).await;
+    app.test_execute(Command::SplitRight);
+    app.test_execute(Command::NewShell);
+    assert_eq!(app.terminals.len(), 2, "two groups, side by side");
+    let frame = app.terminal_frame(40, 12);
+    assert_eq!(frame.groups.len(), 2);
+    let ids = app.terminals.ids();
+    for (i, g) in frame.groups.iter().enumerate() {
+        assert_eq!(g.bar.y, 1, "the bar sits on the row below the border: {g:?}");
+        assert_eq!(
+            g.editor.y,
+            g.bar.y + g.bar.height,
+            "the editor sits below the bar: {g:?}"
+        );
+        assert_eq!(g.id, ids[i], "in reading order");
+        assert!(is_terminal_group(g.id));
+        assert_eq!(g.content, GroupContent::Shell);
+        let label: Vec<&str> = g
+            .tab_bar
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                TabOp::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(label.contains(&["t", "y"][i]), "the key label {i}: {label:?}");
+    }
+    assert!(frame.dividers.iter().all(|d| d.terminal));
+}
+
+/// `group_shell` fetches a terminal-area group's shell from `app.terminals` (its run, laid out,
+/// cursor shown while the area is focused).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_group_shell_fetches_the_areas_shell() {
+    let (_d, root, state) = dirs();
+    let mut app = terminal_area(&root, &state).await;
+    let id = app.terminals.active;
+    app.fit_terminal(app.terminals.active_group().active_shell().unwrap().run.id, 12, 40);
+    app.terminals.active_group().active_shell().unwrap().run.write(b"hello");
+    assert!(
+        app.settle(|a| area_shell_text(a).contains("hello")).await,
+        "the shell echoed the input:\n{}",
+        area_shell_text(&app)
+    );
+    let term = app.group_shell(id, 40, 12).expect("the area shell's rows");
+    let drawn: String = term
+        .rows
+        .iter()
+        .flat_map(|r| r.iter().map(|run| run.text.as_str()))
+        .collect();
+    assert!(drawn.contains("hello"), "{drawn:?}");
+    assert!(term.cursor.is_some(), "focused: the terminal cursor");
+}
+
+/// `terminal_target` resolves the area's own cells: the border row, a tab, a divider and a
+/// shell's screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_terminal_target_resolves_its_hits() {
+    let (_d, root, state) = dirs();
+    let mut app = terminal_area(&root, &state).await;
+    app.test_execute(Command::SplitRight);
+    app.test_execute(Command::NewShell);
+    let frame = app.terminal_frame(40, 12);
+    assert_eq!(app.terminal_target(&frame, 5, 0), MouseTarget::TerminalBorder);
+    let g = &frame.groups[0];
+    let t = g.tab_bar.hit.tabs[0];
+    assert_eq!(
+        app.terminal_target(&frame, i32::from(t.x0 + 1), i32::from(g.bar.y)),
+        MouseTarget::Tab(g.id, t.index)
+    );
+    let d = frame.dividers[0].rect;
+    assert!(
+        matches!(
+            app.terminal_target(&frame, i32::from(d.x), i32::from(d.y)),
+            MouseTarget::Divider(_)
+        ),
+        "the divider"
+    );
+    let hit = app.terminal_target(&frame, i32::from(g.editor.x + 2), i32::from(g.editor.y + 1));
+    let MouseTarget::Editor(EditorHit {
+        group,
+        view: ViewPoint::Terminal(tp),
+        ..
+    }) = hit
+    else {
+        panic!("the shell's screen: {hit:?}");
+    };
+    assert_eq!(group, g.id);
+    assert_eq!(
+        (tp.col, tp.row),
+        (2, 1),
+        "the cell counts from the shell's own top-left, below the border row"
+    );
+    assert_eq!((tp.width, tp.height), (g.editor.width, g.editor.height));
+    assert!(tp.inside, "the pointer is inside the shell");
+}
+
+/// `column_heights` clamps the terminal area and panel heights as `layout::compute_with` would
+/// but without a status-bar row: the area is carved off the column's bottom first, then the
+/// panel, and the editor keeps `MIN_EDITOR_HEIGHT`.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_column_heights_clamps_the_areas_heights() {
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    app.ui.terminal_visible = true;
+    app.ui.terminal_height = 12;
+    app.ui.panel_visible = true;
+    app.ui.panel_height = 10;
+    assert_eq!(app.column_heights(40), (12, 10), "both fit below the editor's minimum");
+    assert_eq!(
+        app.column_heights(12),
+        (7, 0),
+        "the terminal takes the bottom; the panel gets none"
+    );
+    app.ui.terminal_visible = false;
+    assert_eq!(
+        app.column_heights(12),
+        (0, 7),
+        "hidden: the panel takes the column's bottom"
+    );
+    assert_eq!(app.column_heights(40), (0, 10));
+    app.ui.panel_visible = false;
+    app.ui.terminal_visible = true;
+    assert_eq!(
+        app.column_heights(10),
+        (5, 0),
+        "the terminal keeps the editor's minimum height"
+    );
+    assert_eq!(
+        app.column_heights(7),
+        (2, 0),
+        "below the minimums the editor keeps its height"
+    );
+}
+
+/// The terminal area's border drag resizes it to the rows below the pointer: the GUI has no
+/// status bar, so the area's bottom is the window's rows (not one above).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_the_terminal_border_drag_uses_the_windows_bottom() {
+    let (_d, root, state) = dirs();
+    let mut app = terminal_area(&root, &state).await;
+    let frame = app.workspace_frame(40, 12);
+    let tf = app.terminal_frame(40, 12);
+    let terminal_y = 12 - app.terminal_rows(12);
+    app.drag_start(Drag::TerminalBorder);
+    let point = app.workspace_drag_point(&frame, Some(&tf), terminal_y, 5, 6);
+    assert_eq!(point, DragPoint::TerminalBorder { row: 6, bottom: 12 });
+    app.drag_move(
+        &MouseTarget::Nothing,
+        point,
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (5, 6)),
+    );
+    assert_eq!(
+        app.ui.terminal_height, 6,
+        "the rows below the pointer (no status-bar row)"
+    );
+}
+
+/// A press over the terminal area resolves through `workspace_mouse_with`'s window-row shift: the
+/// shell's second row, third column selects that screen cell (a shift off by one selects another
+/// row).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_a_press_over_the_area_selects_the_right_screen_cell() {
+    let (_d, root, state) = dirs();
+    let mut app = terminal_area(&root, &state).await;
+    let frame = app.workspace_frame(40, 12);
+    let tf = app.terminal_frame(40, 12);
+    let terminal_y = 12 - app.terminal_rows(12);
+    let g = &tf.groups[0];
+    let (x, y) = (
+        i32::from(g.editor.x + 2),
+        i32::from(terminal_y) + i32::from(g.editor.y + 1),
+    );
+    app.workspace_mouse_with(
+        &frame,
+        Some(&tf),
+        terminal_y,
+        x,
+        y,
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left), (x as u16, y as u16)),
+    );
+    let sel = app
+        .terminals
+        .active_group()
+        .active_shell()
+        .unwrap()
+        .run
+        .selection()
+        .expect("the press seeded a selection");
+    assert_eq!(sel.anchor, (1, 2), "the shell's second row, third column");
+    assert_eq!(sel.anchor, sel.head, "a press without a drag selects an empty range");
+}
+
+/// `fit_terminal` resizes the terminal area's shell (the same run path as an editor-group shell).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_fit_terminal_resizes_the_areas_shell() {
+    let (_d, root, state) = dirs();
+    let mut app = terminal_area(&root, &state).await;
+    let id = app.terminals.active_group().active_shell().unwrap().run.id;
+    app.fit_terminal(id, 7, 33);
+    let size = crate::tasks::select::size(
+        app.terminals
+            .active_group()
+            .active_shell()
+            .unwrap()
+            .run
+            .screen()
+            .screen(),
+    );
+    assert_eq!(size, (7, 33));
+}
+
+/// A shell dragged (from an editor group) while the area is hidden finds the strip drop target
+/// (`TabDrop::TerminalStrip`) over where the area would show.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_j_a_shell_drag_finds_the_hidden_areas_strip() {
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    app.tasks.shell = jterm::testing::fake_shell();
+    app.new_shell_in_editor();
+    draw(&mut app, 40, 20);
+    assert!(!app.ui.terminal_visible);
+    let f = app.workspace_frame(40, 20);
+    let tab = f.groups[0].tab_bar.hit.tabs[0];
+    let (tx, ty) = (tab.x0 + 1, f.groups[0].bar.y);
+    app.workspace_mouse(
+        &f,
+        i32::from(tx),
+        i32::from(ty),
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left), (tx, ty)),
+    );
+    assert!(app.dragging_tab(), "the press on the tab arms the drag");
+    // The hidden area's strip (its own cells), below the editor's 20 rows in a 24-row column.
+    let strip = app.terminal_strip(40, 24).expect("the hidden area's strip");
+    let tf = TerminalFrame {
+        strip: Some(strip),
+        size: (40, strip.height),
+        ..TerminalFrame::default()
+    };
+    let point = app.workspace_drag_point(&f, Some(&tf), f.size.1, 5, i32::from(f.size.1));
+    assert_eq!(point, DragPoint::Tab(Some(TabDrop::TerminalStrip)));
 }

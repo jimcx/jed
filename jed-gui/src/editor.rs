@@ -351,17 +351,7 @@ impl Element for EditorElement {
                     });
                 }
                 let theme = &root.app.theme;
-                let bar = g
-                    .tab_bar
-                    .ops
-                    .iter()
-                    .map(|op| {
-                        let keys = match op {
-                            TabOp::Fill { style, .. } | TabOp::Text { style, .. } => style,
-                        };
-                        (op.clone(), keys.neutral(theme))
-                    })
-                    .collect();
+                let bar = resolve_tab_bar(&g.tab_bar.ops, theme);
                 let splash = if g.content == GroupContent::Splash {
                     splash_items(g.editor.width, g.editor.height)
                         .into_iter()
@@ -527,20 +517,7 @@ impl Element for EditorElement {
                     paint_text(label, usize::from(*x), &b.button, &b.base, at, m, window, cx);
                 }
             }
-            for (op, style) in &g.bar {
-                match op {
-                    TabOp::Fill { rect, .. } => {
-                        if let Some(bg) = style.bg {
-                            window.paint_quad(fill(cell_bounds(laid.frame.origin, m, *rect), hsla(bg)));
-                        }
-                    }
-                    TabOp::Text { x, y, text, max, .. } => {
-                        let text = clip_cells(text, usize::from(*max));
-                        let at = (laid.frame.origin.x, laid.frame.origin.y + m.line_height * f32::from(*y));
-                        paint_text(&text, usize::from(*x), style, &Style::new(), at, m, window, cx);
-                    }
-                }
-            }
+            paint_tab_bar(&g.bar, laid.frame.origin, m, window, cx);
         }
         for d in &laid.dividers {
             window.paint_quad(fill(*d, laid.divider_color));
@@ -859,6 +836,42 @@ pub(crate) fn paint_cells_with(
             _ => (point(px(0.), px(0.)), size(px(2.), m.line_height)),
         };
         window.paint_quad(fill(gpui::Bounds::new(at + offset, extent), cursor_color));
+    }
+}
+
+/// A tab bar's ops with their styles resolved (shared with the terminal area's element).
+pub(crate) fn resolve_tab_bar(ops: &[TabOp], theme: &jed::gui::Theme) -> Vec<(TabOp, Style)> {
+    ops.iter()
+        .map(|op| {
+            let keys = match op {
+                TabOp::Fill { style, .. } | TabOp::Text { style, .. } => style,
+            };
+            (op.clone(), keys.neutral(theme))
+        })
+        .collect()
+}
+
+/// Paints a tab bar's resolved ops at `origin` (shared with the terminal area's element).
+pub(crate) fn paint_tab_bar(
+    bar: &[(TabOp, Style)],
+    origin: Point<Pixels>,
+    m: &Metrics,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for (op, style) in bar {
+        match op {
+            TabOp::Fill { rect, .. } => {
+                if let Some(bg) = style.bg {
+                    window.paint_quad(fill(cell_bounds(origin, m, *rect), hsla(bg)));
+                }
+            }
+            TabOp::Text { x, y, text, max, .. } => {
+                let text = clip_cells(text, usize::from(*max));
+                let at = (origin.x, origin.y + m.line_height * f32::from(*y));
+                paint_text(&text, usize::from(*x), style, &Style::new(), at, m, window, cx);
+            }
+        }
     }
 }
 

@@ -626,7 +626,10 @@ impl App {
                 row: y,
                 terminal_top: self.hits.regions.terminal.map(|t| t.y),
             },
-            Drag::TerminalBorder => DragPoint::TerminalBorder { row: y },
+            Drag::TerminalBorder => DragPoint::TerminalBorder {
+                row: y,
+                bottom: self.status_row(),
+            },
             Drag::Divider(d) => DragPoint::Divider(d.ratio_at(x, y)),
             Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column => {
                 DragPoint::Text(self.text_point(self.groups.active, x, y, true))
