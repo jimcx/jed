@@ -1,10 +1,11 @@
-//! `jed-gui`: jed in a native window drawn with gpui. The window shows the active group's active
-//! text tab: the same `App` as the terminal UI runs behind it, driven by gpui's keys, mouse and
-//! input method; the other tab kinds, tabs, panels and popups come in later subtasks.
+//! `jed-gui`: jed in a native window drawn with gpui. One window draws every view the terminal UI
+//! has (the editor, tabs and groups, the side panel, the bottom panel, the terminal area, popups,
+//! dialogs, the overlays and the status bar) over the same `App`, driven by gpui's keys, mouse
+//! and input method.
 //!
 //! Start-up is `jed::gui::load` (the command line, settings, keymap), a tokio runtime held
 //! entered for the app's whole life (background work spawns on it), then gpui's event loop with
-//! one window whose `Root` view owns the `App`.
+//! one window whose `Root` view owns the `App`. `docs/dev/gui.md` is the reference.
 
 mod dialog;
 mod editor;

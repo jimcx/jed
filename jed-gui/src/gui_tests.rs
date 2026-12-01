@@ -1,7 +1,8 @@
-//! gui-e's "done when", on the gpui side: a window over a scratch `App` (`Loaded::scratch` in a
-//! temp dir) takes typing, keymap keys, an input method's composition and commit, a click and a
-//! drag, and lays out 60k selections, all through the real `Root` view, editor element and input
-//! handler in gpui's test platform (a no-op text system with 8.4 px cells).
+//! Every GUI subtask's "done when" on the gpui side: each test runs the real `Root`, elements and
+//! handlers in gpui's test platform (a no-op text system with 8.4 px cells) over a scratch `App`
+//! (`Loaded::scratch` in a temp dir), driving commands, keys, the input method and the mouse.
+//! `docs/dev/testing.md#the-gpui-window-harness-jed-gui` has the helpers; `docs/dev/gui.md` the
+//! elements they drive.
 
 use gpui::{AppContext as _, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point};
 use jed::gui::{Command, Loaded, Motion};
@@ -4024,4 +4025,65 @@ fn gui_k3_each_area_paints_its_tui_theme_key(cx: &mut TestAppContext) {
             "the thumb paints the slider's colour"
         );
     });
+}
+
+// gui-k4: the task's done-when on one window — every area paints at once.
+
+/// The whole window: the side panel, the editor, the bottom panel (Problems) and a shell in the
+/// terminal area, stacked above the status bar's last row, all laid out in one frame.
+#[gpui::test]
+fn gui_k4_the_whole_window_paints_side_panel_panel_terminal_and_status(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_terminal(cx);
+    run(&root, &mut cx, Command::ToggleProblems);
+    let side = side_state(&root, &cx);
+    let (panel, terminal, status) = root.read_with(&cx, |r, _| {
+        (
+            r.panel.clone().expect("the bottom panel painted"),
+            r.terminal.clone().expect("the terminal area painted"),
+            r.status.clone().expect("the status bar painted"),
+        )
+    });
+    // Every area has its geometry and shows what it should.
+    assert!(side.layout.width > gpui::px(0.), "the side panel has width");
+    assert!(side.layout.rows > 0, "the side panel has body rows");
+    assert_eq!(status.view.area.height, 1, "the bar is one row");
+    let l = layout(&root, &cx);
+    assert_eq!(l.groups[0].content, jed::gui::GroupContent::Text, "the editor");
+    let strip: String = panel.view.rows[1].iter().map(|r| r.text.as_str()).collect();
+    assert!(strip.contains("PROBLEMS"), "{strip:?}");
+    assert_eq!(
+        terminal.view.groups[0].content,
+        jed::gui::GroupContent::Shell,
+        "the terminal area's shell"
+    );
+    // The stacking: the panel, then the terminal area, then the bar, the window's last row; the
+    // side panel stops above the bar too.
+    let row = |m: &crate::editor::Metrics| m.line_height;
+    let below = |y: Pixels, m: &crate::editor::Metrics, rows: u16| y + row(m) * f32::from(rows);
+    assert!(
+        below(panel.origin.y, &panel.metrics, panel.view.area.height) <= terminal.origin.y,
+        "the panel above the terminal area"
+    );
+    assert!(
+        below(terminal.origin.y, &terminal.metrics, terminal.view.size.1) <= status.origin.y,
+        "the terminal area above the bar"
+    );
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert_eq!(
+        status.origin.y + row(&status.metrics),
+        viewport.height,
+        "the bar is the window's last row"
+    );
+    assert!(
+        side.layout.body_top + gpui::px(ROW_H * side.layout.rows as f32) <= status.origin.y,
+        "the side panel above the bar"
+    );
+    let window_rows = (f32::from(viewport.height) / f32::from(row(&status.metrics))).floor() as u16;
+    assert_eq!(
+        l.size.1 + panel.view.area.height + terminal.view.size.1,
+        window_rows - 1,
+        "the column's rows are the window's less the bar's"
+    );
 }
