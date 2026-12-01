@@ -11,8 +11,8 @@ use gpui::{
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
 use jed::gui::{
-    CursorStyle, DiffRows, EditorGrid, EditorRows, GroupBarViews, GroupContent, HexRows, Rect, Run, TabOp, TermRows,
-    WorkspaceFrame, splash_items,
+    CursorStyle, DiffRows, EditorGrid, EditorRows, GroupBarViews, GroupContent, HexRows, Rect, Run, SIDE_STEP, TabOp,
+    TermRows, WHEEL_LINES, WorkspaceFrame, splash_items,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -51,6 +51,15 @@ impl Metrics {
         let cols = (bounds.size.width / self.advance).floor().max(1.) as usize;
         let rows = (bounds.size.height / self.line_height).floor().max(1.) as usize;
         (cols, rows)
+    }
+}
+
+/// A gpui scroll delta as the core's fractional lines, `(columns, rows)`: a line delta is whole
+/// notches (`WHEEL_LINES` rows, `SIDE_STEP` columns), pixels divide by the cell.
+pub fn scroll_lines(delta: ScrollDelta, advance: Pixels, line_height: Pixels) -> (f32, f32) {
+    match delta {
+        ScrollDelta::Lines(l) => (l.x * SIDE_STEP as f32, l.y * WHEEL_LINES as f32),
+        ScrollDelta::Pixels(p) => (p.x / advance, p.y / line_height),
     }
 }
 
@@ -133,7 +142,9 @@ impl EditorElement {
                 _ => return,
             };
             if phase == DispatchPhase::Bubble && whole.contains(&ev.position) {
-                root.update(cx, |r, cx| r.pointer(what, ev.position, ev.modifiers, window, cx));
+                root.update(cx, |r, cx| {
+                    r.pointer(what, ev.position, ev.modifiers, ev.click_count as u8, window, cx)
+                });
             }
         });
         let root = self.root.clone();
@@ -144,14 +155,14 @@ impl EditorElement {
             let dragging = ev.pressed_button == Some(MouseButton::Left);
             if dragging || whole.contains(&ev.position) {
                 let kind = if dragging { Pointer::Drag } else { Pointer::Moved };
-                root.update(cx, |r, cx| r.pointer(kind, ev.position, ev.modifiers, window, cx));
+                root.update(cx, |r, cx| r.pointer(kind, ev.position, ev.modifiers, 0, window, cx));
             }
         });
         let root = self.root.clone();
         window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
                 root.update(cx, |r, cx| {
-                    r.pointer(Pointer::Up, ev.position, ev.modifiers, window, cx)
+                    r.pointer(Pointer::Up, ev.position, ev.modifiers, 0, window, cx)
                 });
             }
         });
@@ -159,11 +170,8 @@ impl EditorElement {
         window.on_mouse_event(move |ev: &ScrollEvent, phase, _window, cx| {
             if phase == DispatchPhase::Bubble && whole.contains(&ev.position) {
                 // Positive is content moving down (scrolling up).
-                let lines = match ev.delta {
-                    ScrollDelta::Lines(l) => l.y,
-                    ScrollDelta::Pixels(p) => p.y / f.metrics.line_height,
-                };
-                root.update(cx, |r, cx| r.wheel(lines, ev.position, ev.modifiers, cx));
+                let (dx, dy) = scroll_lines(ev.delta, f.metrics.advance, f.metrics.line_height);
+                root.update(cx, |r, cx| r.wheel(dx, dy, ev.position, ev.modifiers, cx));
             }
         });
     }

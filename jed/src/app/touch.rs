@@ -280,8 +280,8 @@ impl App {
 
     /// A swipe over a view scrolls what it shows by the rows and columns moved, the content
     /// following the finger, as the wheel does: a text, diff or hex tab's lines, a shell's
-    /// scrollback (or, for a program that reports the mouse, one wheel event per row), the
-    /// Explorer's rows.
+    /// scrollback (or, for a program that reports the mouse, one line per row, the core's
+    /// fraction making one wheel event per notch), the Explorer's rows.
     fn swipe_view(&mut self, target: &MouseTarget, term: Option<TermPoint>, dx: isize, dy: isize) {
         let (rows, cols) = (-dy, -dx);
         let g = match target {

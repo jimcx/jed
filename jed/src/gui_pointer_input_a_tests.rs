@@ -17,7 +17,7 @@ async fn gui_pointer_input_a_a_frontends_click_count_selects_the_word_or_line() 
     let (_d, mut app) = text_app("alpha beta\ngamma delta\n");
     let t = text_target(&mut app, 0, 7);
     // A platform that counted the clicks itself says so; the core never counts by cell.
-    let counted = |count: u8| MouseAction::new(MouseEventKind::Down(MouseButton::Left), count);
+    let counted = |count: u8| MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), count);
     app.mouse_on(t.clone(), counted(2));
     assert_eq!(
         selection(&mut app),
@@ -47,7 +47,7 @@ async fn gui_pointer_input_a_the_wheel_scrolls_the_rows_the_event_names() {
             y,
             unit: WheelUnit::Lines,
         },
-        ..MouseAction::new(MouseEventKind::Moved, 0)
+        ..MouseAction::new(MouseEventKind::Moved.into(), 0)
     };
     app.mouse_on(t.clone(), wheel(5.0));
     assert_eq!(

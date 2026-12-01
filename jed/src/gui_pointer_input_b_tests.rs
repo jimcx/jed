@@ -29,14 +29,17 @@ async fn gui_pointer_input_b_the_terminal_right_click_anchors_at_its_cell() {
     );
 }
 
-/// A cell-less action (the GUI's seam: `MouseAction::new(kind, 0)`, no cell) still reaches an
-/// overlay row: the press path needs no cell (the count is the one-click test below).
+/// A cell-less action (`MouseAction::new(kind, 0)`, no cell) still reaches an overlay row: the
+/// press path needs no cell (the count is the one-click test below).
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_pointer_input_b_a_cell_less_action_clicks_an_overlay_row() {
     let (_d, mut app) = crate::gui_c_tests::text_app("one two\n");
     app.test_execute(Command::KeyboardShortcuts);
     let row = app.keys.as_ref().expect("the view").rows.len() / 2;
-    app.mouse_on(MouseTarget::Keys(OverlayPart::Row(row)), MouseAction::new(DOWN, 0));
+    app.mouse_on(
+        MouseTarget::Keys(OverlayPart::Row(row)),
+        MouseAction::new(DOWN.into(), 0),
+    );
     assert_eq!(
         app.keys.as_ref().unwrap().selected,
         row,
@@ -45,14 +48,13 @@ async fn gui_pointer_input_b_a_cell_less_action_clicks_an_overlay_row() {
 }
 
 /// A cell-less left press with no count is one click where the count picks the behaviour: Shift
-/// extends from the existing anchor (an uncounted 0 would place a new one). This is the GUI's
-/// seam until `gui_pointer_input-d` passes the platform's count.
+/// extends from the existing anchor (an uncounted 0 would place a new one).
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_pointer_input_b_a_cell_less_shift_press_extends_as_one_click() {
     let (_d, mut app) = crate::gui_c_tests::text_app("alpha beta\n");
     let from = crate::gui_c_tests::text_target(&mut app, 0, 0);
-    app.mouse_on(from, MouseAction::new(DOWN, 1));
-    let mut shift = MouseAction::new(DOWN, 0);
+    app.mouse_on(from, MouseAction::new(DOWN.into(), 1));
+    let mut shift = MouseAction::new(DOWN.into(), 0);
     shift.modifiers = KeyModifiers::SHIFT;
     let to = crate::gui_c_tests::text_target(&mut app, 0, 7);
     app.mouse_on(to, shift);
@@ -69,7 +71,7 @@ async fn gui_pointer_input_b_a_cell_less_shift_press_extends_as_one_click() {
 async fn gui_pointer_input_b_a_cell_less_right_press_has_no_invented_anchor() {
     let (_d, mut app) = crate::gui_c_tests::text_app("alpha beta\n");
     let target = crate::gui_c_tests::text_target(&mut app, 0, 7);
-    app.mouse_on(target, MouseAction::new(RIGHT, 0));
+    app.mouse_on(target, MouseAction::new(RIGHT.into(), 0));
     let menu = app.context_menu_view().expect("the editor's menu");
     assert_eq!(menu.anchor, (0, 0));
 }

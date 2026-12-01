@@ -13,11 +13,11 @@ use gpui::{
     AsyncApp, Bounds, Context, FocusHandle, Focusable, Font, Hsla, IntoElement, KeyDownEvent, Modifiers, Pixels, Point,
     Render, Task, TextSystem, WeakEntity, Window, div, point, prelude::*, px,
 };
-use jed::gui::crossterm::event::{Event, MouseButton, MouseEventKind};
+use jed::gui::crossterm::event::Event;
 use jed::gui::pos::ByteIdx;
 use jed::gui::{
-    App, EventSource, GroupId, MouseAction, MouseTarget, Pointer as MousePointer, Rect, ScrollTarget, SearchInput,
-    SearchPart, SearchPoint, SideHit, SidePoint, TerminalFrame,
+    App, Button, EventSource, GroupId, MouseAction, MouseTarget, Pointer as MousePointer, PointerKind, Rect,
+    ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint, TerminalFrame, WheelUnit,
 };
 use tokio::sync::Notify;
 
@@ -92,8 +92,6 @@ pub struct Root {
     pub(crate) turns: u32,
     /// Wakes the loop task to rebuild its deadline: input changed the app's timers.
     poke: Arc<Notify>,
-    /// Wheel movement not yet worth a whole notch.
-    pub(crate) wheel_residue: f32,
     shut_down: bool,
     /// Each group's Markdown preview as last typeset (gui-i4), the sideways scroll of its wide
     /// tables, and the group a selection drag of one is in.
@@ -157,7 +155,6 @@ impl Root {
             #[cfg(test)]
             turns: 0,
             poke,
-            wheel_residue: 0.,
             shut_down: false,
             md: HashMap::new(),
             md_x: HashMap::new(),
@@ -286,12 +283,14 @@ impl Root {
         }
     }
 
-    /// The pointer at `position` (window pixels) over the editor.
+    /// The pointer at `position` (window pixels) over the editor. `clicks` is the platform's
+    /// click count for a press (its double-click interval and distance).
     pub fn pointer(
         &mut self,
         what: Pointer,
         position: Point<Pixels>,
         modifiers: Modifiers,
+        clicks: u8,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -349,13 +348,18 @@ impl Root {
             return;
         }
         let (x, y) = frame.window_cell_at(position);
-        let kind = match what {
-            Pointer::Down => MouseEventKind::Down(MouseButton::Left),
-            Pointer::Drag => MouseEventKind::Drag(MouseButton::Left),
-            Pointer::Moved => MouseEventKind::Moved,
-            Pointer::Up => MouseEventKind::Up(MouseButton::Left),
-            Pointer::Right => MouseEventKind::Down(MouseButton::Right),
-            Pointer::Middle => MouseEventKind::Down(MouseButton::Middle),
+        let (kind, click_count) = match what {
+            Pointer::Down => (PointerKind::Down(Button::Left), clicks),
+            Pointer::Drag => (
+                PointerKind::Move {
+                    button: Some(Button::Left),
+                },
+                0,
+            ),
+            Pointer::Moved => (PointerKind::Move { button: None }, 0),
+            Pointer::Up => (PointerKind::Up(Button::Left), 0),
+            Pointer::Right => (PointerKind::Down(Button::Right), clicks),
+            Pointer::Middle => (PointerKind::Down(Button::Middle), clicks),
         };
         // Over (or dragging in) a find input: where in its text the pointer is.
         let field = self.app.find_dragging().or_else(|| {
@@ -366,7 +370,7 @@ impl Root {
             )
         });
         frame.layout.field_at = field.map_or(0, |f| self.field_offset(f, position));
-        let mut action = MouseAction::new(kind, 0);
+        let mut action = MouseAction::new(kind, click_count);
         action.modifiers = keys::modifiers(&modifiers);
         let terminal = self.terminal_drag_frame();
         // The same target the app resolves for the event, for the pointer's shape.
@@ -393,17 +397,18 @@ impl Root {
     }
 
     /// A press on something the side panel or the activity bar drew (`target`, from the
-    /// element's own handler).
+    /// element's own handler), with the platform's click count.
     pub fn side_down(
         &mut self,
         target: MouseTarget,
         position: Point<Pixels>,
         modifiers: Modifiers,
+        clicks: u8,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        self.side_event(MouseEventKind::Down(MouseButton::Left), target, position, modifiers, cx);
+        self.side_event(PointerKind::Down(Button::Left), clicks, target, position, modifiers, cx);
     }
 
     /// A right press on a side row (`target`): the app opens the row's menu when it has one, and
@@ -413,12 +418,14 @@ impl Root {
         target: MouseTarget,
         position: Point<Pixels>,
         modifiers: Modifiers,
+        clicks: u8,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
         self.side_event(
-            MouseEventKind::Down(MouseButton::Right),
+            PointerKind::Down(Button::Right),
+            clicks,
             target,
             position,
             modifiers,
@@ -429,18 +436,27 @@ impl Root {
     }
 
     /// A press on a side list's scroll bar track at `position`: `top` and `len` are the track's.
+    #[allow(clippy::too_many_arguments)]
     pub fn side_bar_down(
         &mut self,
         target: ScrollTarget,
         top: Pixels,
         len: u16,
         position: Point<Pixels>,
+        clicks: u8,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let along = f32::from(position.y - top).clamp(0., f32::from(len)) as u16;
         if let Some(bar) = self.app.side_bar_point(target, along, len) {
-            self.side_down(MouseTarget::ScrollBar(bar), position, Modifiers::default(), window, cx);
+            self.side_down(
+                MouseTarget::ScrollBar(bar),
+                position,
+                Modifiers::default(),
+                clicks,
+                window,
+                cx,
+            );
         }
     }
 
@@ -477,7 +493,7 @@ impl Root {
 
     /// The pointer on the open context menu's item `item` (`None`: its padding): a press runs the
     /// item, a move selects it.
-    pub fn menu_event(&mut self, kind: MouseEventKind, item: Option<usize>, cx: &mut Context<Self>) {
+    pub fn menu_event(&mut self, kind: PointerKind, clicks: u8, item: Option<usize>, cx: &mut Context<Self>) {
         // A menu item is clickable: a hand; its padding the default.
         let pointer = if item.is_some() {
             MousePointer::Named("pointer")
@@ -485,10 +501,10 @@ impl Root {
             MousePointer::Default
         };
         self.set_pointer_shape(pointer, cx);
-        let action = MouseAction::new(kind, 0);
+        let action = MouseAction::new(kind, clicks);
         self.app
             .side_mouse(MouseTarget::ContextMenu { item }, SidePoint::default(), action);
-        if kind != MouseEventKind::Moved || self.app.redraw_pending() {
+        if !matches!(kind, PointerKind::Move { .. }) || self.app.redraw_pending() {
             self.turn(cx);
         }
     }
@@ -500,6 +516,7 @@ impl Root {
         input: SearchInput,
         position: Point<Pixels>,
         modifiers: Modifiers,
+        clicks: u8,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -510,7 +527,7 @@ impl Root {
             list_row: None,
             row: None,
         })));
-        self.side_down(target, position, modifiers, window, cx);
+        self.side_down(target, position, modifiers, clicks, window, cx);
     }
 
     /// The byte offset in `input`'s text under `position` (0 when it painted no text).
@@ -529,7 +546,7 @@ impl Root {
             return;
         };
         self.set_pointer(&target, cx);
-        let action = MouseAction::new(MouseEventKind::Moved, 0);
+        let action = MouseAction::new(PointerKind::Move { button: None }, 0);
         self.app.side_mouse(target, SidePoint::default(), action);
         // A move that changed nothing (the same row hovered) needs no frame.
         if self.app.redraw_pending() {
@@ -545,17 +562,20 @@ impl Root {
         };
         let kind = match what {
             Pointer::Down | Pointer::Right | Pointer::Middle => return,
-            Pointer::Drag => MouseEventKind::Drag(MouseButton::Left),
-            Pointer::Moved => MouseEventKind::Moved,
-            Pointer::Up => MouseEventKind::Up(MouseButton::Left),
+            Pointer::Drag => PointerKind::Move {
+                button: Some(Button::Left),
+            },
+            Pointer::Moved => PointerKind::Move { button: None },
+            Pointer::Up => PointerKind::Up(Button::Left),
         };
         let target = state.layout.target_at(position, &state);
-        self.side_event(kind, target, position, modifiers, cx);
+        self.side_event(kind, 0, target, position, modifiers, cx);
     }
 
     fn side_event(
         &mut self,
-        kind: MouseEventKind,
+        kind: PointerKind,
+        clicks: u8,
         target: MouseTarget,
         position: Point<Pixels>,
         modifiers: Modifiers,
@@ -565,7 +585,7 @@ impl Root {
         self.set_pointer_shape(pointer, cx);
         let Some(state) = self.side else {
             // Only the activity bar is there.
-            let mut action = MouseAction::new(kind, 0);
+            let mut action = MouseAction::new(kind, clicks);
             action.modifiers = keys::modifiers(&modifiers);
             self.app.side_mouse(target, SidePoint::default(), action);
             self.turn(cx);
@@ -581,45 +601,41 @@ impl Root {
         }
         if let Some(input) = self.field_drag {
             point.field = self.field_offset(input, position);
-            if kind == MouseEventKind::Up(MouseButton::Left) {
+            if kind == PointerKind::Up(Button::Left) {
                 self.field_drag = None;
             }
         }
-        let mut action = MouseAction::new(kind, 0);
+        let mut action = MouseAction::new(kind, clicks);
         action.modifiers = keys::modifiers(&modifiers);
         self.app.side_mouse(target, point, action);
         self.turn(cx);
     }
 
-    /// The wheel over the side panel: `notches` as for the editor's.
-    pub fn side_wheel(&mut self, notches: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
+    /// The wheel over the side panel: `dx` columns and `dy` rows in lines (positive: content down).
+    pub fn side_wheel(&mut self, dx: f32, dy: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.note_input();
         let Some(state) = self.side else {
             return;
         };
-        self.wheel_residue += notches;
-        let whole = self.wheel_residue.trunc();
-        self.wheel_residue -= whole;
-        let kind = if whole > 0. {
-            MouseEventKind::ScrollUp
-        } else {
-            MouseEventKind::ScrollDown
-        };
         let target = state.layout.target_at(position, &state);
-        for _ in 0..(whole.abs() as usize).min(30) {
-            let action = MouseAction::new(kind, 0);
-            self.app.side_mouse(target.clone(), SidePoint::default(), action);
-        }
-        if whole != 0. {
-            self.turn(cx);
-        }
+        let action = MouseAction::new(
+            PointerKind::Wheel {
+                x: dx,
+                y: -dy,
+                unit: WheelUnit::Lines,
+            },
+            0,
+        );
+        self.app.side_mouse(target, SidePoint::default(), action);
+        self.turn(cx);
     }
 
     /// A pointer event over the bottom panel, resolved from `self.panel`: presses, a move (the
     /// scroll bar's hover) and, while a drag started there, its moves and release.
     pub fn panel_event(
         &mut self,
-        kind: MouseEventKind,
+        kind: PointerKind,
+        clicks: u8,
         position: Point<Pixels>,
         modifiers: Modifiers,
         window: &mut Window,
@@ -628,20 +644,20 @@ impl Root {
         let Some(state) = self.panel.clone() else {
             return;
         };
-        if matches!(kind, MouseEventKind::Down(_)) {
+        if matches!(kind, PointerKind::Down(_)) {
             window.focus(&self.focus, cx);
         }
         let (x, y) = state.local_cell(position);
         let target = self.app.panel_target(&state.view, x, y);
         self.set_pointer(&target, cx);
         let point = self.panel_point(&state, x, y);
-        let mut action = MouseAction::new(kind, 0);
+        let mut action = MouseAction::new(kind, clicks);
         action.modifiers = keys::modifiers(&modifiers);
         self.app.panel_mouse(target, point, action);
-        if matches!(kind, MouseEventKind::Down(_)) {
+        if matches!(kind, PointerKind::Down(_)) {
             self.panel_drag = self.app.panel_dragging();
         }
-        if kind != MouseEventKind::Moved || self.app.redraw_pending() {
+        if !matches!(kind, PointerKind::Move { .. }) || self.app.redraw_pending() {
             self.turn(cx);
         }
     }
@@ -651,7 +667,8 @@ impl Root {
     /// for the bar's hover).
     pub fn status_event(
         &mut self,
-        kind: MouseEventKind,
+        kind: PointerKind,
+        clicks: u8,
         position: Point<Pixels>,
         modifiers: Modifiers,
         window: &mut Window,
@@ -660,16 +677,16 @@ impl Root {
         let Some(state) = self.status.clone() else {
             return;
         };
-        if matches!(kind, MouseEventKind::Down(_)) {
+        if matches!(kind, PointerKind::Down(_)) {
             window.focus(&self.focus, cx);
         }
         let (x, y) = state.local_cell(position);
         let target = self.app.status_target(&state.view, x, y);
         self.set_pointer(&target, cx);
-        let mut action = MouseAction::new(kind, 0);
+        let mut action = MouseAction::new(kind, clicks);
         action.modifiers = keys::modifiers(&modifiers);
         self.app.status_mouse(target, action);
-        if kind != MouseEventKind::Moved || self.app.redraw_pending() {
+        if !matches!(kind, PointerKind::Move { .. }) || self.app.redraw_pending() {
             self.turn(cx);
         }
     }
@@ -700,8 +717,10 @@ impl Root {
     /// The pointer during a drag that began in the bottom panel, resolved against the last layout.
     fn panel_pointer(&mut self, what: Pointer, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
         let kind = match what {
-            Pointer::Drag => MouseEventKind::Drag(jed::gui::crossterm::event::MouseButton::Left),
-            Pointer::Up => MouseEventKind::Up(jed::gui::crossterm::event::MouseButton::Left),
+            Pointer::Drag => PointerKind::Move {
+                button: Some(Button::Left),
+            },
+            Pointer::Up => PointerKind::Up(Button::Left),
             _ => return,
         };
         let Some(state) = self.panel.clone() else {
@@ -721,38 +740,34 @@ impl Root {
         self.turn(cx);
     }
 
-    /// The wheel over the bottom panel: `notches` (positive: content moves down, scrolling up).
-    pub fn panel_wheel(&mut self, notches: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
+    /// The wheel over the bottom panel: `dx` columns and `dy` rows in lines (positive: content
+    /// down).
+    pub fn panel_wheel(&mut self, dx: f32, dy: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.note_input();
         let Some(state) = self.panel.clone() else {
             return;
         };
-        self.wheel_residue += notches;
-        let whole = self.wheel_residue.trunc();
-        self.wheel_residue -= whole;
         let (x, y) = state.local_cell(position);
-        let kind = if whole > 0. {
-            MouseEventKind::ScrollUp
-        } else {
-            MouseEventKind::ScrollDown
-        };
-        for _ in 0..(whole.abs() as usize).min(30) {
-            let target = self.app.panel_target(&state.view, x, y);
-            let point = self.panel_point(&state, x, y);
-            let mut action = MouseAction::new(kind, 0);
-            action.modifiers = jed::gui::crossterm::event::KeyModifiers::NONE;
-            self.app.panel_mouse(target, point, action);
-        }
-        if whole != 0. {
-            self.turn(cx);
-        }
+        let target = self.app.panel_target(&state.view, x, y);
+        let point = self.panel_point(&state, x, y);
+        let action = MouseAction::new(
+            PointerKind::Wheel {
+                x: dx,
+                y: -dy,
+                unit: WheelUnit::Lines,
+            },
+            0,
+        );
+        self.app.panel_mouse(target, point, action);
+        self.turn(cx);
     }
 
     /// A pointer event over the terminal area, resolved from `self.terminal`: presses and a move
     /// (the scroll bar's hover). A drag's moves and release arrive through `pointer`.
     pub fn terminal_event(
         &mut self,
-        kind: MouseEventKind,
+        kind: PointerKind,
+        clicks: u8,
         position: Point<Pixels>,
         modifiers: Modifiers,
         window: &mut Window,
@@ -761,7 +776,7 @@ impl Root {
         let Some(state) = self.terminal.clone() else {
             return;
         };
-        if matches!(kind, MouseEventKind::Down(_)) {
+        if matches!(kind, PointerKind::Down(_)) {
             window.focus(&self.focus, cx);
         }
         let Some(frame) = self.frame.clone() else {
@@ -771,17 +786,18 @@ impl Root {
         let y = ly + i32::from(self.terminal_y);
         let target = self.app.terminal_target(&state.view, x, ly);
         self.set_pointer(&target, cx);
-        let mut action = MouseAction::new(kind, 0);
+        let mut action = MouseAction::new(kind, clicks);
         action.modifiers = keys::modifiers(&modifiers);
         self.app
             .workspace_mouse_with(&frame.layout, Some(&state.view), self.terminal_y, x, y, action);
-        if kind != MouseEventKind::Moved || self.app.redraw_pending() {
+        if !matches!(kind, PointerKind::Move { .. }) || self.app.redraw_pending() {
             self.turn(cx);
         }
     }
 
-    /// The wheel over the terminal area: `notches` (positive: content moves down, scrolling up).
-    pub fn terminal_wheel(&mut self, notches: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
+    /// The wheel over the terminal area: `dx` columns and `dy` rows in lines (positive: content
+    /// down).
+    pub fn terminal_wheel(&mut self, dx: f32, dy: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.note_input();
         let Some(state) = self.terminal.clone() else {
             return;
@@ -789,25 +805,19 @@ impl Root {
         let Some(frame) = self.frame.clone() else {
             return;
         };
-        self.wheel_residue += notches;
-        let whole = self.wheel_residue.trunc();
-        self.wheel_residue -= whole;
         let (x, ly) = state.local_cell(position);
         let y = ly + i32::from(self.terminal_y);
-        let kind = if whole > 0. {
-            MouseEventKind::ScrollUp
-        } else {
-            MouseEventKind::ScrollDown
-        };
-        for _ in 0..(whole.abs() as usize).min(30) {
-            let mut action = MouseAction::new(kind, 0);
-            action.modifiers = jed::gui::crossterm::event::KeyModifiers::NONE;
-            self.app
-                .workspace_mouse_with(&frame.layout, Some(&state.view), self.terminal_y, x, y, action);
-        }
-        if whole != 0. {
-            self.turn(cx);
-        }
+        let action = MouseAction::new(
+            PointerKind::Wheel {
+                x: dx,
+                y: -dy,
+                unit: WheelUnit::Lines,
+            },
+            0,
+        );
+        self.app
+            .workspace_mouse_with(&frame.layout, Some(&state.view), self.terminal_y, x, y, action);
+        self.turn(cx);
     }
 
     /// The terminal area's frame for a drag's resolution: the shown area's, or (while it is
@@ -956,7 +966,7 @@ impl Root {
 
     /// The wheel over a Markdown preview scrolls it (sideways with Shift, by tables'
     /// overflow): true when `position` is over one.
-    fn markdown_wheel(&mut self, notches: f32, position: Point<Pixels>, modifiers: Modifiers, frame: &Frame) -> bool {
+    fn markdown_wheel(&mut self, dy: f32, position: Point<Pixels>, modifiers: Modifiers, frame: &Frame) -> bool {
         if self.app.mouse_taken() || self.app.context_menu.is_some() {
             return false;
         }
@@ -966,7 +976,7 @@ impl Root {
         let Some(lay) = self.md.get(&g).cloned() else {
             return true;
         };
-        let step = frame.metrics.line_height * 3. * notches;
+        let step = frame.metrics.line_height * dy;
         if modifiers.shift {
             let x = (self.md_x.get(&g).copied().unwrap_or_default() - step).clamp(px(0.), lay.max_scroll_x());
             self.md_x.insert(g, x);
@@ -978,35 +988,30 @@ impl Root {
         true
     }
 
-    /// The wheel over the editor: `notches` (positive: content moves down, scrolling up).
-    pub fn wheel(&mut self, notches: f32, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
+    /// The wheel over the editor: `dx` columns and `dy` rows in lines (positive: content down).
+    pub fn wheel(&mut self, dx: f32, dy: f32, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
         self.note_input();
         let Some(frame) = self.frame.clone() else {
             return;
         };
-        if self.markdown_wheel(notches, position, modifiers, &frame) {
+        if self.markdown_wheel(dy, position, modifiers, &frame) {
             self.turn(cx);
             return;
         }
-        self.wheel_residue += notches;
-        let whole = self.wheel_residue.trunc();
-        self.wheel_residue -= whole;
         let (x, y) = frame.window_cell_at(position);
-        let kind = if whole > 0. {
-            MouseEventKind::ScrollUp
-        } else {
-            MouseEventKind::ScrollDown
-        };
-        for _ in 0..(whole.abs() as usize).min(30) {
-            let mut action = MouseAction::new(kind, 0);
-            action.modifiers = keys::modifiers(&modifiers);
-            let terminal = self.terminal_drag_frame();
-            self.app
-                .workspace_mouse_with(&frame.layout, terminal.as_ref(), self.terminal_y, x, y, action);
-        }
-        if whole != 0. {
-            self.turn(cx);
-        }
+        let mut action = MouseAction::new(
+            PointerKind::Wheel {
+                x: dx,
+                y: -dy,
+                unit: WheelUnit::Lines,
+            },
+            0,
+        );
+        action.modifiers = keys::modifiers(&modifiers);
+        let terminal = self.terminal_drag_frame();
+        self.app
+            .workspace_mouse_with(&frame.layout, terminal.as_ref(), self.terminal_y, x, y, action);
+        self.turn(cx);
     }
 }
 

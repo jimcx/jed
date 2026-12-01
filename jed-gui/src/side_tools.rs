@@ -79,6 +79,7 @@ pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> An
                         MouseTarget::SidePanel(SideHit::Tools(Some(Some(key.clone())))),
                         ev.position,
                         ev.modifiers,
+                        ev.click_count as u8,
                         window,
                         cx,
                     );

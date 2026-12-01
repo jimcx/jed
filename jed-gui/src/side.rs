@@ -8,8 +8,8 @@
 //! Source Control list) counted in `ROW_H` rows, as `side_sections::split` divides them.
 
 use gpui::{
-    AnyElement, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, ScrollDelta,
-    Size, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Size,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use jed::gui::jtui::style::Style;
 use jed::gui::{
@@ -265,7 +265,14 @@ pub fn activity_bar(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                        root.side_down(MouseTarget::Icon(panel), ev.position, ev.modifiers, window, cx);
+                        root.side_down(
+                            MouseTarget::Icon(panel),
+                            ev.position,
+                            ev.modifiers,
+                            ev.click_count as u8,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 )
@@ -311,6 +318,7 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
                             scm_target(ScmPart::Refresh, None),
                             ev.position,
                             ev.modifiers,
+                            ev.click_count as u8,
                             window,
                             cx,
                         );
@@ -427,7 +435,14 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|root, ev: &gpui::MouseDownEvent, window, cx| {
-                root.side_down(MouseTarget::SideBorder, ev.position, ev.modifiers, window, cx);
+                root.side_down(
+                    MouseTarget::SideBorder,
+                    ev.position,
+                    ev.modifiers,
+                    ev.click_count as u8,
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
             }),
         )
@@ -459,7 +474,14 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
                 SidePanel::Review => SideHit::Review(None),
                 _ => SideHit::Plain,
             };
-            root.side_context(MouseTarget::SidePanel(blank), ev.position, ev.modifiers, window, cx);
+            root.side_context(
+                MouseTarget::SidePanel(blank),
+                ev.position,
+                ev.modifiers,
+                ev.click_count as u8,
+                window,
+                cx,
+            );
             cx.stop_propagation();
         }),
     )
@@ -471,7 +493,14 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
                 SidePanel::Review => SideHit::Review(None),
                 _ => SideHit::Plain,
             };
-            root.side_down(MouseTarget::SidePanel(blank), ev.position, ev.modifiers, window, cx);
+            root.side_down(
+                MouseTarget::SidePanel(blank),
+                ev.position,
+                ev.modifiers,
+                ev.click_count as u8,
+                window,
+                cx,
+            );
             cx.stop_propagation();
         }),
     )
@@ -491,12 +520,10 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
             root.side_move(MouseTarget::SidePanel(SideHit::Search(None)), cx);
         }
     }))
-    .on_scroll(cx.listener(|root, ev: &gpui::ScrollEvent, _window, cx| {
-        let notches = match ev.delta {
-            ScrollDelta::Lines(l) => l.y,
-            ScrollDelta::Pixels(p) => p.y / px(ROW_H),
-        };
-        root.side_wheel(notches, ev.position, cx);
+    .on_scroll(cx.listener(move |root, ev: &gpui::ScrollEvent, _window, cx| {
+        // The side rows are `ROW_H` tall.
+        let (dx, dy) = crate::editor::scroll_lines(ev.delta, layout.advance, px(ROW_H));
+        root.side_wheel(dx, dy, ev.position, cx);
         cx.stop_propagation();
     }));
     (el.into_any_element(), state)
@@ -583,7 +610,7 @@ fn bar_elements(root: &mut Root, state: &SideState, cx: &mut Context<Root>) -> V
         let top = geom.top;
         let (target, len) = (geom.target, geom.len);
         let down = cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_bar_down(target, top, len, ev.position, window, cx);
+            root.side_bar_down(target, top, len, ev.position, ev.click_count as u8, window, cx);
             cx.stop_propagation();
         });
         let moved = cx.listener(move |root, ev: &gpui::MouseMoveEvent, _window, cx| {
@@ -672,7 +699,14 @@ fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &m
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                root.side_down(divider.clone(), ev.position, ev.modifiers, window, cx);
+                root.side_down(
+                    divider.clone(),
+                    ev.position,
+                    ev.modifiers,
+                    ev.click_count as u8,
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
             }),
         );
@@ -696,7 +730,14 @@ fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &m
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-                root.side_down(header.clone(), ev.position, ev.modifiers, window, cx);
+                root.side_down(
+                    header.clone(),
+                    ev.position,
+                    ev.modifiers,
+                    ev.click_count as u8,
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
             }),
         );
@@ -828,7 +869,14 @@ fn history_row(
     el.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_down(target.clone(), ev.position, ev.modifiers, window, cx);
+            root.side_down(
+                target.clone(),
+                ev.position,
+                ev.modifiers,
+                ev.click_count as u8,
+                window,
+                cx,
+            );
             cx.stop_propagation();
         }),
     )
@@ -932,6 +980,7 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
                         scm_target(part.clone(), Some(key.clone())),
                         ev.position,
                         ev.modifiers,
+                        ev.click_count as u8,
                         window,
                         cx,
                     );
@@ -1053,14 +1102,28 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
     el.on_mouse_down(
         MouseButton::Right,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_context(menu.clone(), ev.position, ev.modifiers, window, cx);
+            root.side_context(
+                menu.clone(),
+                ev.position,
+                ev.modifiers,
+                ev.click_count as u8,
+                window,
+                cx,
+            );
             cx.stop_propagation();
         }),
     )
     .on_mouse_down(
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_down(down.clone(), ev.position, ev.modifiers, window, cx);
+            root.side_down(
+                down.clone(),
+                ev.position,
+                ev.modifiers,
+                ev.click_count as u8,
+                window,
+                cx,
+            );
             cx.stop_propagation();
         }),
     )
@@ -1121,14 +1184,28 @@ fn explorer_row(theme: &Theme, row: &ExplorerRow, focused: bool, cx: &mut Contex
     el.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_down(MouseTarget::ExplorerRow(index), ev.position, ev.modifiers, window, cx);
+            root.side_down(
+                MouseTarget::ExplorerRow(index),
+                ev.position,
+                ev.modifiers,
+                ev.click_count as u8,
+                window,
+                cx,
+            );
             cx.stop_propagation();
         }),
     )
     .on_mouse_down(
         MouseButton::Right,
         cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
-            root.side_context(MouseTarget::ExplorerRow(index), ev.position, ev.modifiers, window, cx);
+            root.side_context(
+                MouseTarget::ExplorerRow(index),
+                ev.position,
+                ev.modifiers,
+                ev.click_count as u8,
+                window,
+                cx,
+            );
             cx.stop_propagation();
         }),
     )

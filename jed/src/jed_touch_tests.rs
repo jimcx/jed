@@ -892,11 +892,12 @@ async fn jed_touch_b_a_shell_that_reports_the_mouse_gets_wheel_events_and_taps()
     let (mut app, area) = shell_touch_app(&root, &state, true).await;
     let (x, y) = (area.x + 2, area.y + 3);
     app.mouse(DOWN, x, y);
-    app.mouse(DRAG, x, y + 2);
-    app.mouse(UP, x, y + 2);
-    // The finger moving down is the wheel up (button 64), once per row; nothing was clicked.
+    app.mouse(DRAG, x, y + 3);
+    app.mouse(UP, x, y + 3);
+    // The finger moving down is the wheel up (button 64): its rows accumulate in the core and
+    // a whole notch (`WHEEL_LINES` lines) is one event; nothing was clicked.
     assert!(
-        app.settle(|a| crate::shell_tests::screen_text(a).matches("^[[<64;").count() == 2)
+        app.settle(|a| crate::shell_tests::screen_text(a).matches("^[[<64;").count() == 1)
             .await,
         "wheel events:\n{}",
         crate::shell_tests::screen_text(&app)

@@ -7,8 +7,7 @@ use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, relative,
 };
-use jed::gui::crossterm::event::{MouseButton as CursorButton, MouseEventKind};
-use jed::gui::{CursorStyle, StatusView};
+use jed::gui::{Button, CursorStyle, PointerKind, StatusView};
 
 use crate::editor::{Metrics, hsla, paint_cells_with};
 use crate::root::Root;
@@ -51,11 +50,13 @@ impl StatusElement {
                 return;
             }
             let kind = match ev.button {
-                MouseButton::Left => MouseEventKind::Down(CursorButton::Left),
-                MouseButton::Middle => MouseEventKind::Down(CursorButton::Middle),
+                MouseButton::Left => PointerKind::Down(Button::Left),
+                MouseButton::Middle => PointerKind::Down(Button::Middle),
                 _ => return,
             };
-            root.update(cx, |r, cx| r.status_event(kind, ev.position, ev.modifiers, window, cx));
+            root.update(cx, |r, cx| {
+                r.status_event(kind, ev.click_count as u8, ev.position, ev.modifiers, window, cx)
+            });
         });
         let root = self.root.clone();
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
@@ -63,7 +64,14 @@ impl StatusElement {
                 return;
             }
             root.update(cx, |r, cx| {
-                r.status_event(MouseEventKind::Moved, ev.position, ev.modifiers, window, cx)
+                r.status_event(
+                    PointerKind::Move { button: None },
+                    0,
+                    ev.position,
+                    ev.modifiers,
+                    window,
+                    cx,
+                )
             });
         });
     }

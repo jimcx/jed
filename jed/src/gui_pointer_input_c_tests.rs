@@ -25,7 +25,7 @@ fn wheel(dx: f32, dy: f32) -> MouseAction {
             y: dy,
             unit: WheelUnit::Lines,
         },
-        ..MouseAction::new(MouseEventKind::Moved, 0)
+        ..MouseAction::new(MouseEventKind::Moved.into(), 0)
     }
 }
 

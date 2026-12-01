@@ -705,7 +705,7 @@ mod tests {
                     gesture: jtui::touch::Press::new((0, 0)),
                     deadline: at,
                     event: crate::mouse_target::MouseAction::new(
-                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left).into(),
                         1,
                     ),
                 })

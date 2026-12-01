@@ -48,6 +48,8 @@ pub(super) enum ScrollKey {
     CodeActions,
     Hover,
     TabBar(GroupId),
+    /// A shell or task program's wheel: the lines not yet a whole notch (`terminal_mouse`).
+    Terminal(RunId),
 }
 
 impl ScrollKey {
@@ -334,7 +336,7 @@ impl App {
 
     /// An event over `target`, no drag armed (a press, the wheel, a move; a drag's moves and
     /// release go to `drag_move` / `drag_end`). The press's count is the action's: a frontend
-    /// that never sets one (a pixel one before `gui_pointer_input-d`) clicks singly.
+    /// that never sets one (count 0) clicks singly.
     pub fn mouse_on(&mut self, target: MouseTarget, action: MouseAction) {
         self.mouse_on_with(target, action, false, None)
     }
@@ -549,6 +551,30 @@ impl App {
         if matches!(a.kind, PointerKind::Up(_)) {
             self.drag = None;
         }
+        // A wheel's lines become one xterm wheel event per notch, as in `terminal_mouse`.
+        if let PointerKind::Wheel { y, .. } = a.kind
+            && y != 0.0
+        {
+            let (_, rows) = self
+                .wheel_frac
+                .take(ScrollKey::Terminal(run), 0.0, y / WHEEL_LINES as f32);
+            if rows != 0
+                && let Some(program) = self.terminal_run_by_id(run)
+                && program.status().is_running()
+            {
+                let bytes = {
+                    let screen = program.screen();
+                    let s = screen.screen();
+                    mouse::encode(&cell_event(tp, a), s.mouse_protocol_mode(), s.mouse_protocol_encoding())
+                };
+                if let Some(bytes) = bytes {
+                    for _ in 0..rows.unsigned_abs() {
+                        program.write_mouse(bytes.clone(), false);
+                    }
+                }
+            }
+            return true;
+        }
         if let Some(run) = self.terminal_run_by_id(run)
             && run.status().is_running()
         {
@@ -603,21 +629,68 @@ impl App {
         if self.drag.is_some() {
             return false;
         }
+        // The wheel over a program gets whole notches: its lines accumulate in the core's
+        // fraction, so a trackpad's small deltas add up. A full-screen program without mouse
+        // reporting (less, man) gets a cursor key per line; an xterm mouse report one wheel
+        // event per `WHEEL_LINES` lines.
+        if let PointerKind::Wheel { y, .. } = a.kind
+            && y != 0.0
+        {
+            let Some((run, tp)) = self.terminal_run_for(target) else {
+                return false;
+            };
+            if !run.status().is_running() {
+                return false;
+            }
+            let id = run.id;
+            let cursor = run.alternate_scroll();
+            let reporting = {
+                let screen = run.screen();
+                let s = screen.screen();
+                s.mouse_protocol_mode() != MouseProtocolMode::None && s.scrollback() == 0
+            };
+            if cursor.is_none() && !reporting {
+                return false;
+            }
+            let (_, rows) = if cursor.is_some() {
+                self.wheel_frac.take(ScrollKey::Terminal(id), 0.0, y)
+            } else {
+                self.wheel_frac
+                    .take(ScrollKey::Terminal(id), 0.0, y / WHEEL_LINES as f32)
+            };
+            let Some(run) = self.terminal_run_by_id(id) else {
+                return true;
+            };
+            if let Some(app_cursor) = cursor {
+                if rows != 0
+                    && let Some(bytes) = mouse::alternate_scroll(a.kind.into(), app_cursor, rows.unsigned_abs())
+                {
+                    run.write(&bytes);
+                }
+            } else if rows != 0 {
+                let bytes = {
+                    let screen = run.screen();
+                    let s = screen.screen();
+                    mouse::encode(
+                        &cell_event(&tp, a),
+                        s.mouse_protocol_mode(),
+                        s.mouse_protocol_encoding(),
+                    )
+                };
+                if let Some(bytes) = bytes {
+                    // One xterm wheel event per whole notch.
+                    for _ in 0..rows.unsigned_abs() {
+                        run.write_mouse(bytes.clone(), false);
+                    }
+                }
+            }
+            return true;
+        }
         let Some((run, tp)) = self.terminal_run_for(target) else {
             return false;
         };
         if !run.status().is_running() {
             return false;
-        }
-        // A full-screen program without mouse reporting (less, man): the wheel sends cursor keys.
-        if let PointerKind::Wheel { y, .. } = a.kind
-            && y != 0.0
-            && let Some(app_cursor) = run.alternate_scroll()
-        {
-            if let Some(bytes) = mouse::alternate_scroll(a.kind.into(), app_cursor, y.abs() as usize) {
-                run.write(&bytes);
-            }
-            return true;
         }
         let bytes = {
             let screen = run.screen();
@@ -766,7 +839,7 @@ impl App {
     /// (the terminal resolver's touch presses and the menu anchor): a pixel frontend places its
     /// own menus and passes `None`.
     pub(super) fn mouse_on_with(&mut self, target: MouseTarget, a: MouseAction, replay: bool, at: Option<(u16, u16)>) {
-        // A left press with no count (a frontend that doesn't count clicks yet) is one click:
+        // A left press with no count (a frontend that doesn't count clicks) is one click:
         // 0 means "not counted", never "no click".
         let a = if a.kind == PointerKind::Down(Button::Left) && a.click_count == 0 {
             MouseAction { click_count: 1, ..a }

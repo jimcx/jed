@@ -6,18 +6,16 @@
 //! the TUI resolves (an input, a row, a bar). The palette's input is a `FieldElement`. While a
 //! prompt is up the backdrop has no handlers: the prompt swallows the mouse.
 
-use gpui::ScrollDelta;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
     StatefulInteractiveElement, Styled, deferred, div, px,
 };
-use jed::gui::crossterm::event::MouseEventKind;
 use jed::gui::{
-    CheatLine, CheatView, KeysPane, LabelRun, MouseTarget, OverlayPart, PalettePart, PaletteView, Rect, ScrollTarget,
-    SideBar, Theme,
+    Button, CheatLine, CheatView, KeysPane, LabelRun, MouseTarget, OverlayPart, PalettePart, PaletteView, PointerKind,
+    Rect, ScrollTarget, SideBar, Theme,
 };
 
-use crate::editor::Metrics;
+use crate::editor::{Metrics, scroll_lines};
 use crate::field::{FieldColors, FieldElement, FieldKey, Fields};
 use crate::root::Root;
 use crate::side::{BarGeom, colors, painted, thumb_element};
@@ -89,7 +87,14 @@ fn backdrop(
             el = el.on_mouse_down(
                 button,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
-                    root.overlay_press(kind, Part::Outside, ev.position, ev.modifiers.shift, cx);
+                    root.overlay_press(
+                        kind,
+                        Part::Outside,
+                        ev.position,
+                        ev.modifiers.shift,
+                        ev.click_count as u8,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             );
@@ -107,12 +112,10 @@ fn wheel<E: InteractiveElement + StatefulInteractiveElement>(
     cx: &mut Context<Root>,
 ) -> E {
     let line = m.line_height;
+    let advance = m.advance;
     el.on_scroll(cx.listener(move |root, ev: &gpui::ScrollEvent, _w, cx| {
-        let n = match ev.delta {
-            ScrollDelta::Lines(l) => l.y,
-            ScrollDelta::Pixels(p) => p.y / line,
-        };
-        root.overlay_wheel(kind, n, cx);
+        let (dx, dy) = scroll_lines(ev.delta, advance, line);
+        root.overlay_wheel(kind, dx, dy, cx);
         cx.stop_propagation();
     }))
 }
@@ -162,7 +165,14 @@ fn boxed(cells: &Cells, r: Rect, id: &'static str, kind: Kind, cx: &mut Context<
         el = el.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
-                root.overlay_press(kind, Part::Inside, ev.position, ev.modifiers.shift, cx);
+                root.overlay_press(
+                    kind,
+                    Part::Inside,
+                    ev.position,
+                    ev.modifiers.shift,
+                    ev.click_count as u8,
+                    cx,
+                );
                 cx.stop_propagation();
             }),
         );
@@ -227,7 +237,14 @@ pub fn palette(
         input = input.on_mouse_down(
             MouseButton::Left,
             cx.listener(|root, ev: &gpui::MouseDownEvent, _w, cx| {
-                root.overlay_press(Kind::Palette, Part::Input, ev.position, ev.modifiers.shift, cx);
+                root.overlay_press(
+                    Kind::Palette,
+                    Part::Input,
+                    ev.position,
+                    ev.modifiers.shift,
+                    ev.click_count as u8,
+                    cx,
+                );
                 cx.stop_propagation();
             }),
         );
@@ -288,7 +305,14 @@ pub fn palette(
             line = line.cursor_pointer().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
-                    root.overlay_press(Kind::Palette, Part::Row(index), ev.position, ev.modifiers.shift, cx);
+                    root.overlay_press(
+                        Kind::Palette,
+                        Part::Row(index),
+                        ev.position,
+                        ev.modifiers.shift,
+                        ev.click_count as u8,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             );
@@ -329,7 +353,7 @@ fn bar(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
-                    root.overlay_bar_down(kind, geom, ev.position, cx);
+                    root.overlay_bar_down(kind, geom, ev.position, ev.click_count as u8, cx);
                     cx.stop_propagation();
                 }),
             )
@@ -465,7 +489,14 @@ pub fn keys_view(
             line = line.cursor_pointer().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
-                    root.overlay_press(Kind::Keys, Part::Row(index), ev.position, ev.modifiers.shift, cx);
+                    root.overlay_press(
+                        Kind::Keys,
+                        Part::Row(index),
+                        ev.position,
+                        ev.modifiers.shift,
+                        ev.click_count as u8,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             );
@@ -492,34 +523,30 @@ pub fn keys_view(
 }
 
 impl Root {
-    /// The wheel over an overlay: `notches` as for the editor's (positive scrolls up).
-    pub fn overlay_wheel(&mut self, kind: Kind, notches: f32, cx: &mut Context<Self>) {
+    /// The wheel over an overlay: `dx` columns and `dy` rows in lines (positive: content down).
+    pub fn overlay_wheel(&mut self, kind: Kind, dx: f32, dy: f32, cx: &mut Context<Self>) {
         self.note_input();
-        self.wheel_residue += notches;
-        let whole = self.wheel_residue.trunc();
-        self.wheel_residue -= whole;
-        let kind_ev = if whole > 0. {
-            MouseEventKind::ScrollUp
-        } else {
-            MouseEventKind::ScrollDown
-        };
-        for _ in 0..(whole.abs() as usize).min(30) {
-            let action = jed::gui::MouseAction::new(kind_ev, 0);
-            self.app
-                .overlay_pointer(Part::Inside.target(kind, 0), jed::gui::SidePoint::default(), action);
-        }
-        if whole != 0. {
-            self.turn(cx);
-        }
+        let action = jed::gui::MouseAction::new(
+            PointerKind::Wheel {
+                x: dx,
+                y: -dy,
+                unit: jed::gui::WheelUnit::Lines,
+            },
+            0,
+        );
+        self.app
+            .overlay_pointer(Part::Inside.target(kind, 0), jed::gui::SidePoint::default(), action);
+        self.turn(cx);
     }
 
-    /// A press at `position` on `part` of overlay `kind`.
+    /// A press at `position` on `part` of overlay `kind`, with the platform's click count.
     pub fn overlay_press(
         &mut self,
         kind: Kind,
         part: Part,
         position: Point<Pixels>,
         shift: bool,
+        clicks: u8,
         cx: &mut Context<Self>,
     ) {
         let offset = if part == Part::Input {
@@ -527,8 +554,7 @@ impl Root {
         } else {
             0
         };
-        let mut action =
-            jed::gui::MouseAction::new(MouseEventKind::Down(jed::gui::crossterm::event::MouseButton::Left), 0);
+        let mut action = jed::gui::MouseAction::new(PointerKind::Down(Button::Left), clicks);
         if shift {
             action.modifiers |= jed::gui::crossterm::event::KeyModifiers::SHIFT;
         }
@@ -544,12 +570,18 @@ impl Root {
     }
 
     /// A press on an overlay's bar track at `position`.
-    pub fn overlay_bar_down(&mut self, kind: Kind, geom: BarGeom, position: Point<Pixels>, cx: &mut Context<Self>) {
+    pub fn overlay_bar_down(
+        &mut self,
+        kind: Kind,
+        geom: BarGeom,
+        position: Point<Pixels>,
+        clicks: u8,
+        cx: &mut Context<Self>,
+    ) {
         self.overlay_bar = Some(geom);
         let along = f32::from(position.y - geom.top).clamp(0., f32::from(geom.len)) as u16;
         if let Some(bar) = self.app.side_bar_point(geom.target, along, geom.len) {
-            let action =
-                jed::gui::MouseAction::new(MouseEventKind::Down(jed::gui::crossterm::event::MouseButton::Left), 0);
+            let action = jed::gui::MouseAction::new(PointerKind::Down(Button::Left), clicks);
             self.app.overlay_pointer(
                 kind.target(OverlayPart::Bar(bar)),
                 jed::gui::SidePoint::default(),
@@ -564,7 +596,7 @@ impl Root {
     pub fn overlay_bar_move(&mut self, kind: Kind, geom: BarGeom, position: Point<Pixels>, cx: &mut Context<Self>) {
         let along = f32::from(position.y - geom.top).clamp(0., f32::from(geom.len)) as u16;
         if let Some(bar) = self.app.side_bar_point(geom.target, along, geom.len) {
-            let action = jed::gui::MouseAction::new(MouseEventKind::Moved, 0);
+            let action = jed::gui::MouseAction::new(PointerKind::Move { button: None }, 0);
             self.app.overlay_pointer(
                 kind.target(OverlayPart::Bar(bar)),
                 jed::gui::SidePoint::default(),
@@ -583,9 +615,11 @@ impl Root {
         self.note_input();
         use crate::root::Pointer;
         let kind = match what {
-            Pointer::Drag => MouseEventKind::Drag(jed::gui::crossterm::event::MouseButton::Left),
-            Pointer::Up => MouseEventKind::Up(jed::gui::crossterm::event::MouseButton::Left),
-            Pointer::Moved => MouseEventKind::Moved,
+            Pointer::Drag => PointerKind::Move {
+                button: Some(Button::Left),
+            },
+            Pointer::Up => PointerKind::Up(Button::Left),
+            Pointer::Moved => PointerKind::Move { button: None },
             _ => return,
         };
         let Some(target) = self.app.overlay_drag_target() else {

@@ -8,8 +8,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Styled, anchored,
     deferred, div, px,
 };
-use jed::gui::crossterm::event::MouseEventKind;
-use jed::gui::{MenuRowView, MenuView, Theme};
+use jed::gui::{Button, MenuRowView, MenuView, PointerKind, Theme};
 
 use crate::root::Root;
 use crate::side::{colors, painted};
@@ -51,12 +50,8 @@ pub fn menu_popup(theme: &Theme, menu: MenuView, at: Point<Pixels>, cx: &mut Con
     // A press on the menu's padding is the menu's: nothing under it sees it.
     .on_mouse_down(
         MouseButton::Left,
-        cx.listener(|root, _ev: &gpui::MouseDownEvent, _w, cx| {
-            root.menu_event(
-                MouseEventKind::Down(jed::gui::crossterm::event::MouseButton::Left),
-                None,
-                cx,
-            );
+        cx.listener(|root, ev: &gpui::MouseDownEvent, _w, cx| {
+            root.menu_event(PointerKind::Down(Button::Left), ev.click_count as u8, None, cx);
             cx.stop_propagation();
         }),
     );
@@ -111,17 +106,13 @@ pub fn menu_popup(theme: &Theme, menu: MenuView, at: Point<Pixels>, cx: &mut Con
                 item = item
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |root, _ev: &gpui::MouseDownEvent, _w, cx| {
-                            root.menu_event(
-                                MouseEventKind::Down(jed::gui::crossterm::event::MouseButton::Left),
-                                Some(i),
-                                cx,
-                            );
+                        cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
+                            root.menu_event(PointerKind::Down(Button::Left), ev.click_count as u8, Some(i), cx);
                             cx.stop_propagation();
                         }),
                     )
                     .on_mouse_move(cx.listener(move |root, _ev: &gpui::MouseMoveEvent, _w, cx| {
-                        root.menu_event(MouseEventKind::Moved, Some(i), cx);
+                        root.menu_event(PointerKind::Move { button: None }, 0, Some(i), cx);
                         cx.stop_propagation();
                     }));
                 list = list.child(item);

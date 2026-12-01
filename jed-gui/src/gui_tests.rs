@@ -86,8 +86,10 @@ fn cell_point(root: &Entity<Root>, cx: &VisualTestContext, col: usize, row: usiz
 }
 
 fn pointer(root: &Entity<Root>, cx: &mut VisualTestContext, what: Pointer, at: Point<Pixels>) {
+    // A press is one click here; the platform's own counts arrive through `press`.
+    let clicks = u8::from(matches!(what, Pointer::Down | Pointer::Right | Pointer::Middle));
     root.update_in(cx, |r, window, cx| {
-        r.pointer(what, at, Modifiers::default(), window, cx)
+        r.pointer(what, at, Modifiers::default(), clicks, window, cx)
     });
 }
 
@@ -426,12 +428,71 @@ fn gui_e_the_wheel_scrolls(cx: &mut TestAppContext) {
     };
     assert_eq!(top(&root, &mut cx), 0);
     let at = cell_point(&root, &cx, 1, 1);
-    root.update_in(&mut cx, |r, _, cx| r.wheel(-2.0, at, Modifiers::default(), cx));
+    root.update_in(&mut cx, |r, _, cx| r.wheel(0., -6.0, at, Modifiers::default(), cx));
     cx.run_until_parked();
     assert!(top(&root, &mut cx) > 0, "two notches down scrolled");
     let before = top(&root, &mut cx);
-    root.update_in(&mut cx, |r, _, cx| r.wheel(-0.4, at, Modifiers::default(), cx));
-    assert_eq!(top(&root, &mut cx), before, "less than a notch does nothing yet");
+    root.update_in(&mut cx, |r, _, cx| r.wheel(0., -0.4, at, Modifiers::default(), cx));
+    root.update_in(&mut cx, |r, _, cx| r.wheel(0., -0.4, at, Modifiers::default(), cx));
+    assert_eq!(top(&root, &mut cx), before, "less than a line does nothing yet");
+    root.update_in(&mut cx, |r, _, cx| r.wheel(0., -0.4, at, Modifiers::default(), cx));
+    assert_eq!(top(&root, &mut cx), before + 1, "the fractions add up to a row");
+}
+
+/// The platform's click count is what the core reads: a double click selects the word, a triple
+/// click the line (fed through real gpui `MouseDownEvent`s).
+#[gpui::test]
+fn gui_pointer_input_d_platform_click_counts_select_the_word_and_line(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "alpha beta\ngamma delta\n");
+    let at = cell_point(&root, &cx, 7, 0);
+    press(&mut cx, at, 2);
+    cx.run_until_parked();
+    assert_eq!(
+        selection(&root, &cx),
+        (6, 10),
+        "the platform's double click selects the word"
+    );
+    press(&mut cx, at, 3);
+    release(&mut cx, at);
+    cx.run_until_parked();
+    assert_eq!(selection(&root, &cx), (0, 11), "a triple click selects the line");
+}
+
+/// A trackpad's pixel deltas arrive as fractional lines and add up in the core: three 0.4-line
+/// events cross one row; a line delta is still a whole notch (`WHEEL_LINES` rows).
+#[gpui::test]
+fn gui_pointer_input_d_fractional_wheel_deltas_accumulate_in_the_core(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"line\n".repeat(200));
+    let top = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+        root.update(cx, |r, _| r.app.active_mut().map_or(0, |(_, v)| v.top_line()))
+    };
+    let at = cell_point(&root, &cx, 1, 1);
+    let line_height = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().metrics.line_height);
+    let pixels = |cx: &mut VisualTestContext, p: gpui::Pixels| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), p)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    assert_eq!(top(&root, &mut cx), 0);
+    pixels(&mut cx, -line_height * 0.4);
+    pixels(&mut cx, -line_height * 0.4);
+    assert_eq!(top(&root, &mut cx), 0, "two 0.4-line events are no whole row");
+    pixels(&mut cx, -line_height * 0.4);
+    assert_eq!(top(&root, &mut cx), 1, "a third crosses it");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Lines(point(0., -1.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(top(&root, &mut cx), 4, "a line delta is one notch of three rows");
 }
 
 // gui-f: tabs and groups. The window draws every group's tab bar and editor, takes the pointer on
@@ -665,20 +726,11 @@ fn gui_g_explorer_rows_take_clicks(cx: &mut TestAppContext) {
     click_at(&mut cx, at);
     let selected = root.read_with(&cx, |r, _| r.app.explorer.selected.clone().unwrap());
     assert!(selected.ends_with("a.txt"), "{selected:?}");
-    // gpui reports the second press's count (`press` sends 2); the GUI hands it on in
-    // `gui_pointer_input-d`, so until then the multi-click goes in through the shared seam, the
-    // way `jed/src/gui_g_tests.rs` drives it.
-    root.update(&mut cx, |r, cx| {
-        r.app.side_mouse(
-            jed::gui::MouseTarget::ExplorerRow(2),
-            jed::gui::SidePoint::default(),
-            jed::gui::MouseAction::new(
-                jed::gui::crossterm::event::MouseEventKind::Down(jed::gui::crossterm::event::MouseButton::Left),
-                2,
-            ),
-        );
-        r.turn(cx);
-    });
+    // gpui reports the second press's platform count (`press` sends 2): the GUI hands it on and
+    // the core reads it as the double click.
+    press(&mut cx, at, 2);
+    release(&mut cx, at);
+    cx.run_until_parked();
     assert_eq!(root.read_with(&cx, |r, _| r.app.ui.focus), jed::gui::Focus::Editor);
 }
 
@@ -1366,7 +1418,7 @@ fn gui_g_wheel_scrolls_the_tree_and_falls_through_to_the_editor(cx: &mut TestApp
     until(&root, &mut cx, |a| a.explorer.row_count() == 120);
     let tree = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.explorer.scroll);
     let list = row_point(&root, &cx, 2);
-    root.update_in(&mut cx, |r, _, cx| r.side_wheel(-3., list, cx));
+    root.update_in(&mut cx, |r, _, cx| r.side_wheel(0., -9., list, cx));
     cx.run_until_parked();
     assert!(tree(&root, &cx) > 0, "the wheel over the tree scrolled it");
     let editor_top = |root: &Entity<Root>, cx: &mut VisualTestContext| {
@@ -1374,12 +1426,12 @@ fn gui_g_wheel_scrolls_the_tree_and_falls_through_to_the_editor(cx: &mut TestApp
     };
     assert_eq!(editor_top(&root, &mut cx), 0, "the side wheel left the editor");
     let (before, editor) = (tree(&root, &cx), cell_point(&root, &cx, 1, 1));
-    root.update_in(&mut cx, |r, _, cx| r.wheel(-3., editor, Modifiers::default(), cx));
+    root.update_in(&mut cx, |r, _, cx| r.wheel(0., -9., editor, Modifiers::default(), cx));
     cx.run_until_parked();
     assert_eq!(tree(&root, &cx), before, "the wheel over the editor leaves the tree");
     assert!(editor_top(&root, &mut cx) > 0, "the wheel over the editor scrolled it");
     let up = root.update_in(&mut cx, |r, _, cx| {
-        r.side_wheel(3., list, cx);
+        r.side_wheel(0., 9., list, cx);
         r.app.explorer.scroll
     });
     assert!(up < before, "a notch up scrolls back");
@@ -1409,7 +1461,7 @@ fn gui_g_wheel_scrolls_search_results_and_the_bar_drags(cx: &mut TestAppContext)
     assert_eq!(top(&root, &cx), 0);
     let region = region_of(&root, &cx, |k| matches!(k, side::RegionKind::SearchList));
     let list = row_point(&root, &cx, region.first + 2);
-    root.update_in(&mut cx, |r, _, cx| r.side_wheel(-4., list, cx));
+    root.update_in(&mut cx, |r, _, cx| r.side_wheel(0., -12., list, cx));
     cx.run_until_parked();
     let wheeled = top(&root, &cx);
     assert!(wheeled > 0, "the wheel scrolled the results");
@@ -1458,7 +1510,7 @@ fn gui_g_wheel_scrolls_a_history_section(cx: &mut TestAppContext) {
     };
     assert_eq!(top(&root, &mut cx), 0);
     let at = row_point(&root, &cx, g.first + 3);
-    root.update_in(&mut cx, |r, _, cx| r.side_wheel(-3., at, cx));
+    root.update_in(&mut cx, |r, _, cx| r.side_wheel(0., -9., at, cx));
     cx.run_until_parked();
     assert!(top(&root, &mut cx) > 0, "the wheel over the history rows scrolled them");
     assert_eq!(root.read_with(&cx, |r, _| r.app.explorer.scroll), 0, "and not the tree");
@@ -1536,7 +1588,7 @@ fn gui_g_wheel_over_tools_stays_in_the_panel(cx: &mut TestAppContext) {
     run(&root, &mut cx, Command::ShowTools);
     cx.run_until_parked();
     let at = row_point(&root, &cx, 0);
-    root.update_in(&mut cx, |r, _, cx| r.side_wheel(-3., at, cx));
+    root.update_in(&mut cx, |r, _, cx| r.side_wheel(0., -9., at, cx));
     cx.run_until_parked();
     let (top, tools) = root.update(&mut cx, |r, _| {
         (
@@ -1658,7 +1710,7 @@ fn gui_h_the_wheel_scrolls_the_completion_list_and_not_the_editor(cx: &mut TestA
         root.update(cx, |r, _| r.app.active_mut().map_or(0, |(_, v)| v.top_line()))
     };
     let before = top(&root, &mut cx);
-    root.update_in(&mut cx, |r, _, cx| r.wheel(-2.0, inside, Modifiers::default(), cx));
+    root.update_in(&mut cx, |r, _, cx| r.wheel(0., -6.0, inside, Modifiers::default(), cx));
     cx.run_until_parked();
     let after = layout(&root, &cx).popups.completion.clone().expect("still open");
     assert!(after.top > 0, "the list scrolled");
@@ -1692,7 +1744,7 @@ fn gui_h_hover_is_laid_out_above_its_anchor_and_scrolls_with_the_wheel(cx: &mut 
     let cursor_row = f.groups.iter().find(|g| g.active).unwrap().editor.y + 20;
     assert_eq!(v.rect.y + v.rect.height, cursor_row, "above the anchor's row");
     let inside = workspace_cell(&root, &cx, v.inner.x + 2, v.inner.y + 1);
-    root.update_in(&mut cx, |r, _, cx| r.wheel(-1.0, inside, Modifiers::default(), cx));
+    root.update_in(&mut cx, |r, _, cx| r.wheel(0., -3.0, inside, Modifiers::default(), cx));
     cx.run_until_parked();
     let v = layout(&root, &cx).popups.hover.clone().unwrap();
     assert!(v.more_above, "scrolled");
@@ -3940,7 +3992,8 @@ fn gui_k3_each_area_gives_its_pointer_shape(cx: &mut TestAppContext) {
     let at = bar_point(&state, rect.x + 1);
     root.update_in(&mut cx, |r, window, cx| {
         r.status_event(
-            jed::gui::crossterm::event::MouseEventKind::Moved,
+            jed::gui::PointerKind::Move { button: None },
+            0,
             at,
             Modifiers::default(),
             window,
@@ -3955,7 +4008,14 @@ fn gui_k3_each_area_gives_its_pointer_shape(cx: &mut TestAppContext) {
     // The side panel's sash.
     let at = point(gpui::px(40.), gpui::px(40.));
     root.update_in(&mut cx, |r, window, cx| {
-        r.side_down(jed::gui::MouseTarget::SideBorder, at, Modifiers::default(), window, cx)
+        r.side_down(
+            jed::gui::MouseTarget::SideBorder,
+            at,
+            Modifiers::default(),
+            1,
+            window,
+            cx,
+        )
     });
     assert_eq!(
         root.read_with(&cx, |r, _| r.pointer),

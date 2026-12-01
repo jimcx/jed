@@ -79,7 +79,7 @@ Rules for one area or feature, moved out of the root `CLAUDE.md` (which keeps th
 
 ## Mouse moves
 
-- **Mouse moves:** `handle_event` does not set `needs_redraw` for a buttonless move (`MouseEventKind::Moved`, i.e. `PointerKind::Move { button: None }`; mouse capture reports every pointer move); a handler a move reaches (hover rows, popups, tooltips, thumb colour) sets it itself, only when what it shows changed. Pointer shape needs none (sent outside the frame). Tests: `review_followups_tests`.
+- **Mouse moves:** `handle_event` does not set `needs_redraw` for a buttonless move (`PointerKind::Move { button: None }`; mouse capture reports every pointer move); a handler a move reaches (hover rows, popups, tooltips, thumb colour) sets it itself, only when what it shows changed. Pointer shape needs none (sent outside the frame). Tests: `review_followups_tests`.
 
 ## Scroll bars
 

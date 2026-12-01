@@ -110,9 +110,9 @@ async fn gui_j_mouse_selects_the_shell() {
     let f = app.workspace_frame(40, 8);
     let ed = f.groups[0].editor;
     app.group_shell(f.groups[0].id, ed.width, ed.height);
-    let mut mouse = |kind, col: u16, row: u16| {
+    let mut mouse = |kind: MouseEventKind, col: u16, row: u16| {
         let (x, y) = (ed.x + col, ed.y + row);
-        app.workspace_mouse(&f, i32::from(x), i32::from(y), MouseAction::new(kind, 0));
+        app.workspace_mouse(&f, i32::from(x), i32::from(y), MouseAction::new(kind.into(), 0));
     };
     // Drag across the screen's second row (below the prompt row), from column 2 to 6.
     mouse(MouseEventKind::Down(MouseButton::Left), 2, 1);
@@ -537,7 +537,7 @@ async fn gui_j_the_terminal_border_drag_uses_the_windows_bottom() {
     app.drag_move(
         &MouseTarget::Nothing,
         point,
-        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0),
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0),
     );
     assert_eq!(
         app.ui.terminal_height, 6,
@@ -566,7 +566,7 @@ async fn gui_j_a_press_over_the_area_selects_the_right_screen_cell() {
         terminal_y,
         x,
         y,
-        MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0),
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 0),
     );
     let sel = app
         .terminals
@@ -616,7 +616,7 @@ async fn gui_j_a_shell_drag_finds_the_hidden_areas_strip() {
         &f,
         i32::from(tx),
         i32::from(ty),
-        MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0),
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 0),
     );
     assert!(app.dragging_tab(), "the press on the tab arms the drag");
     // The hidden area's strip (its own cells), below the editor's 20 rows in a 24-row column.
@@ -739,7 +739,7 @@ async fn gui_j_the_border_drags_refit_the_column() {
             row: 5,
             terminal_top: Some(16),
         },
-        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0),
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0),
     );
     assert_eq!(app.ui.panel_height, 11, "the rows below the pointer");
     // The terminal border drag: its top row follows the pointer, to the window's bottom.
@@ -747,7 +747,7 @@ async fn gui_j_the_border_drags_refit_the_column() {
     app.drag_move(
         &MouseTarget::Nothing,
         DragPoint::TerminalBorder { row: 6, bottom: 16 },
-        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0),
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0),
     );
     assert_eq!(app.ui.terminal_height, 10, "the rows below the pointer");
     app.ui.terminal_visible = true;
@@ -804,7 +804,7 @@ async fn gui_j_the_strip_shades_only_while_a_shell_drag_targets_it() {
         &f,
         i32::from(tx),
         i32::from(ty),
-        MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0),
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 0),
     );
     assert!(app.dragging_tab(), "the press on the tab arms the drag");
     assert_eq!(
@@ -816,7 +816,7 @@ async fn gui_j_the_strip_shades_only_while_a_shell_drag_targets_it() {
     app.drag_move(
         &MouseTarget::Nothing,
         DragPoint::Tab(Some(TabDrop::TerminalStrip)),
-        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0),
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0),
     );
     assert_eq!(app.terminal_strip_shade(40, 24), Some(strip), "the strip shades");
 }

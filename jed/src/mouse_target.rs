@@ -19,9 +19,9 @@ use crate::search_view::Input;
 use crate::tasks::RunId;
 
 /// Terminal rows a wheel step scrolls (one wheel notch).
-pub(crate) const WHEEL_LINES: isize = 3;
+pub const WHEEL_LINES: isize = 3;
 /// Columns a sideways wheel step scrolls (and a diff's Left / Right).
-pub(crate) const SIDE_STEP: isize = 4;
+pub const SIDE_STEP: isize = 4;
 
 /// A pointer button, the back / forward ones included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,12 +152,11 @@ pub struct MouseAction {
 }
 
 impl MouseAction {
-    /// A terminal event's action, with `click_count` (0 for a kind that is no click, or a left
-    /// press not counted yet). jed-gui builds its actions this way until it passes its own
-    /// pointer kinds (`gui_pointer_input-d`).
-    pub fn new(kind: MouseEventKind, click_count: u8) -> Self {
+    /// An action of `kind`, with `click_count` (0 for a kind that is no click, or a left press not
+    /// counted yet: the core reads it as one).
+    pub fn new(kind: PointerKind, click_count: u8) -> Self {
         MouseAction {
-            kind: kind.into(),
+            kind,
             modifiers: KeyModifiers::NONE,
             click_count,
             outside_side: false,
@@ -663,8 +662,8 @@ mod tests {
     }
 
     #[test]
-    fn the_temporary_constructor_carries_the_kind_and_the_count() {
-        let a = MouseAction::new(MouseEventKind::Down(MouseButton::Left), 2);
+    fn the_constructor_carries_the_kind_and_the_count() {
+        let a = MouseAction::new(PointerKind::Down(Button::Left), 2);
         assert_eq!(a.kind, PointerKind::Down(Button::Left));
         assert_eq!(a.click_count, 2);
         assert_eq!(a.modifiers, KeyModifiers::NONE);

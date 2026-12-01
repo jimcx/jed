@@ -65,7 +65,7 @@ fn rows_text(d: &DiffRows) -> Vec<String> {
 }
 
 fn mouse(app: &mut App, f: &WorkspaceFrame, kind: MouseEventKind, (x, y): (u16, u16)) {
-    app.workspace_mouse(f, i32::from(x), i32::from(y), MouseAction::new(kind, 0));
+    app.workspace_mouse(f, i32::from(x), i32::from(y), MouseAction::new(kind.into(), 0));
 }
 
 /// The window cell of the diff's local cell `at` (the editor area's origin added).

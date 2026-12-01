@@ -176,7 +176,7 @@ fn click(app: &mut App, frame: &crate::app::WorkspaceFrame, col: usize, row: usi
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
     ] {
-        let action = crate::mouse_target::MouseAction::new(kind, 0);
+        let action = crate::mouse_target::MouseAction::new(kind.into(), 0);
         app.workspace_mouse(frame, at.0 as i32, at.1 as i32, action);
     }
 }

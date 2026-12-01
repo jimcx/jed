@@ -6,13 +6,16 @@
 
 use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, fill, relative,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, Window, fill, relative,
 };
-use jed::gui::crossterm::event::{MouseButton as CursorButton, MouseEventKind};
 use jed::gui::jtui::style::Style;
-use jed::gui::{CursorStyle, GroupBarViews, GroupContent, Rect, TabOp, TermRows, TerminalFrame, splash_items};
+use jed::gui::{
+    Button, CursorStyle, GroupBarViews, GroupContent, PointerKind, Rect, TabOp, TermRows, TerminalFrame, splash_items,
+};
 
-use crate::editor::{Metrics, cell_bounds, hsla, paint_cells_with, paint_tab_bar, paint_text, resolve_tab_bar};
+use crate::editor::{
+    Metrics, cell_bounds, hsla, paint_cells_with, paint_tab_bar, paint_text, resolve_tab_bar, scroll_lines,
+};
 use crate::root::Root;
 
 /// Where the last terminal-area paint laid the area, kept by the `Root` to turn pixels into cells.
@@ -54,12 +57,12 @@ impl TerminalElement {
                 return;
             }
             let kind = match ev.button {
-                MouseButton::Left => MouseEventKind::Down(CursorButton::Left),
-                MouseButton::Middle => MouseEventKind::Down(CursorButton::Middle),
+                MouseButton::Left => PointerKind::Down(Button::Left),
+                MouseButton::Middle => PointerKind::Down(Button::Middle),
                 _ => return,
             };
             root.update(cx, |r, cx| {
-                r.terminal_event(kind, ev.position, ev.modifiers, window, cx)
+                r.terminal_event(kind, ev.click_count as u8, ev.position, ev.modifiers, window, cx)
             });
         });
         let root = self.root.clone();
@@ -68,7 +71,14 @@ impl TerminalElement {
                 return;
             }
             root.update(cx, |r, cx| {
-                r.terminal_event(MouseEventKind::Moved, ev.position, ev.modifiers, window, cx)
+                r.terminal_event(
+                    PointerKind::Move { button: None },
+                    0,
+                    ev.position,
+                    ev.modifiers,
+                    window,
+                    cx,
+                )
             });
         });
         let (root, m) = (self.root.clone(), metrics);
@@ -76,11 +86,8 @@ impl TerminalElement {
             if phase != DispatchPhase::Bubble || !whole.contains(&ev.position) {
                 return;
             }
-            let lines = match ev.delta {
-                ScrollDelta::Lines(l) => l.y,
-                ScrollDelta::Pixels(p) => p.y / m.line_height,
-            };
-            root.update(cx, |r, cx| r.terminal_wheel(lines, ev.position, cx));
+            let (dx, dy) = scroll_lines(ev.delta, m.advance, m.line_height);
+            root.update(cx, |r, cx| r.terminal_wheel(dx, dy, ev.position, cx));
         });
     }
 }

@@ -7,12 +7,11 @@
 
 use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, relative,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, Window, relative,
 };
-use jed::gui::crossterm::event::{MouseButton as CursorButton, MouseEventKind};
-use jed::gui::{CursorStyle, PanelView, Rect};
+use jed::gui::{Button, CursorStyle, PanelView, PointerKind, Rect};
 
-use crate::editor::{Metrics, cell_bounds, hsla, paint_cells_with};
+use crate::editor::{Metrics, cell_bounds, hsla, paint_cells_with, scroll_lines};
 use crate::root::Root;
 
 /// Where the last panel paint laid the panel, kept by the `Root` to turn pixels into cells.
@@ -58,11 +57,13 @@ impl PanelElement {
                 return;
             }
             let kind = match ev.button {
-                MouseButton::Left => MouseEventKind::Down(CursorButton::Left),
-                MouseButton::Middle => MouseEventKind::Down(CursorButton::Middle),
+                MouseButton::Left => PointerKind::Down(Button::Left),
+                MouseButton::Middle => PointerKind::Down(Button::Middle),
                 _ => return,
             };
-            root.update(cx, |r, cx| r.panel_event(kind, ev.position, ev.modifiers, window, cx));
+            root.update(cx, |r, cx| {
+                r.panel_event(kind, ev.click_count as u8, ev.position, ev.modifiers, window, cx)
+            });
         });
         let root = self.root.clone();
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
@@ -70,7 +71,14 @@ impl PanelElement {
                 return;
             }
             root.update(cx, |r, cx| {
-                r.panel_event(MouseEventKind::Moved, ev.position, ev.modifiers, window, cx)
+                r.panel_event(
+                    PointerKind::Move { button: None },
+                    0,
+                    ev.position,
+                    ev.modifiers,
+                    window,
+                    cx,
+                )
             });
         });
         let (root, m) = (self.root.clone(), metrics);
@@ -78,11 +86,8 @@ impl PanelElement {
             if phase != DispatchPhase::Bubble || !whole.contains(&ev.position) {
                 return;
             }
-            let lines = match ev.delta {
-                ScrollDelta::Lines(l) => l.y,
-                ScrollDelta::Pixels(p) => p.y / m.line_height,
-            };
-            root.update(cx, |r, cx| r.panel_wheel(lines, ev.position, cx));
+            let (dx, dy) = scroll_lines(ev.delta, m.advance, m.line_height);
+            root.update(cx, |r, cx| r.panel_wheel(dx, dy, ev.position, cx));
         });
     }
 }

@@ -40,7 +40,7 @@ fn frame(app: &mut App) -> WorkspaceFrame {
 }
 
 fn mouse(app: &mut App, f: &WorkspaceFrame, kind: MouseEventKind, (x, y): (u16, u16)) {
-    app.workspace_mouse(f, i32::from(x), i32::from(y), MouseAction::new(kind, 0));
+    app.workspace_mouse(f, i32::from(x), i32::from(y), MouseAction::new(kind.into(), 0));
 }
 
 fn click(app: &mut App, f: &WorkspaceFrame, at: (u16, u16)) {
@@ -683,7 +683,7 @@ mod dialog {
         app.side_mouse(
             MouseTarget::Icon(other),
             Default::default(),
-            MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0),
+            MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 0),
         );
         assert_eq!((app.ui.side_visible, app.ui.side_panel), (visible, panel));
         assert!(app.prompt.is_some());
@@ -724,7 +724,7 @@ mod overlays {
     use crate::overlay_rows::CheatLine;
 
     fn point(app: &mut App, target: MouseTarget, kind: MouseEventKind) {
-        app.overlay_pointer(target, SidePoint::default(), MouseAction::new(kind, 0));
+        app.overlay_pointer(target, SidePoint::default(), MouseAction::new(kind.into(), 0));
     }
 
     fn down(app: &mut App, target: MouseTarget) {
@@ -788,7 +788,7 @@ mod overlays {
         down(&mut app, MouseTarget::Palette(PalettePart::Input(2)));
         assert_eq!(app.palette.as_ref().unwrap().field.cursor, 2);
         assert!(app.overlay_dragging());
-        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0);
+        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0);
         app.overlay_pointer(
             MouseTarget::Palette(PalettePart::Inside),
             SidePoint {
@@ -824,7 +824,7 @@ mod overlays {
         app.side_mouse(
             MouseTarget::Icon(crate::layout::SidePanel::Search),
             Default::default(),
-            MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0),
+            MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 0),
         );
         assert_eq!(app.ui.side_panel, panel);
     }
@@ -961,13 +961,13 @@ mod overlays {
         app.overlay_pointer(
             MouseTarget::Keys(OverlayPart::Inside),
             to,
-            MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0),
+            MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0),
         );
         assert!(app.keys.as_ref().unwrap().top > 0, "the drag moved the list");
         app.overlay_pointer(
             MouseTarget::Keys(OverlayPart::Inside),
             to,
-            MouseAction::new(MouseEventKind::Up(MouseButton::Left), 0),
+            MouseAction::new(MouseEventKind::Up(MouseButton::Left).into(), 0),
         );
         assert!(!app.overlay_dragging());
     }
