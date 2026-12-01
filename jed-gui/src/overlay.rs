@@ -504,7 +504,7 @@ impl Root {
             MouseEventKind::ScrollDown
         };
         for _ in 0..(whole.abs() as usize).min(30) {
-            let action = jed::gui::MouseAction::new(kind_ev, (0, 0));
+            let action = jed::gui::MouseAction::new(kind_ev, 0);
             self.app
                 .overlay_pointer(Part::Inside.target(kind, 0), jed::gui::SidePoint::default(), action);
         }
@@ -527,10 +527,8 @@ impl Root {
         } else {
             0
         };
-        let mut action = jed::gui::MouseAction::new(
-            MouseEventKind::Down(jed::gui::crossterm::event::MouseButton::Left),
-            self.cell_of(position),
-        );
+        let mut action =
+            jed::gui::MouseAction::new(MouseEventKind::Down(jed::gui::crossterm::event::MouseButton::Left), 0);
         if shift {
             action.modifiers |= jed::gui::crossterm::event::KeyModifiers::SHIFT;
         }
@@ -550,10 +548,8 @@ impl Root {
         self.overlay_bar = Some(geom);
         let along = f32::from(position.y - geom.top).clamp(0., f32::from(geom.len)) as u16;
         if let Some(bar) = self.app.side_bar_point(geom.target, along, geom.len) {
-            let action = jed::gui::MouseAction::new(
-                MouseEventKind::Down(jed::gui::crossterm::event::MouseButton::Left),
-                self.cell_of(position),
-            );
+            let action =
+                jed::gui::MouseAction::new(MouseEventKind::Down(jed::gui::crossterm::event::MouseButton::Left), 0);
             self.app.overlay_pointer(
                 kind.target(OverlayPart::Bar(bar)),
                 jed::gui::SidePoint::default(),
@@ -568,7 +564,7 @@ impl Root {
     pub fn overlay_bar_move(&mut self, kind: Kind, geom: BarGeom, position: Point<Pixels>, cx: &mut Context<Self>) {
         let along = f32::from(position.y - geom.top).clamp(0., f32::from(geom.len)) as u16;
         if let Some(bar) = self.app.side_bar_point(geom.target, along, geom.len) {
-            let action = jed::gui::MouseAction::new(MouseEventKind::Moved, (0, 0));
+            let action = jed::gui::MouseAction::new(MouseEventKind::Moved, 0);
             self.app.overlay_pointer(
                 kind.target(OverlayPart::Bar(bar)),
                 jed::gui::SidePoint::default(),
@@ -603,20 +599,8 @@ impl Root {
             point.bar_along = f32::from(position.y - g.top) as i32;
             point.bar_len = g.len;
         }
-        let action = jed::gui::MouseAction::new(kind, self.cell_of(position));
+        let action = jed::gui::MouseAction::new(kind, 0);
         self.app.overlay_pointer(target, point, action);
         self.turn(cx);
-    }
-
-    /// The window cell under `position` (for click counting).
-    fn cell_of(&self, position: Point<Pixels>) -> (u16, u16) {
-        match &self.frame {
-            Some(f) => {
-                let x = (f32::from(position.x) / f32::from(f.metrics.advance)).max(0.) as u16;
-                let y = (f32::from(position.y) / f32::from(f.metrics.line_height)).max(0.) as u16;
-                (x, y)
-            }
-            None => (0, 0),
-        }
     }
 }

@@ -46,7 +46,7 @@ fn names(app: &mut App, height: usize) -> Vec<String> {
 }
 
 fn mouse(app: &mut App, kind: MouseEventKind, target: MouseTarget, width: u16) {
-    app.side_mouse(target, SidePoint::width(width), MouseAction::new(kind, (0, 0)));
+    app.side_mouse(target, SidePoint::width(width), MouseAction::new(kind, 0));
 }
 
 fn click(app: &mut App, target: MouseTarget) {
@@ -125,18 +125,17 @@ async fn gui_g_clicking_rows_selects_expands_and_opens() {
     let ex = app.side_explorer(10);
     assert!(ex.rows[0].expanded && ex.rows[1].depth == 1 && ex.rows[1].name == "inner.txt");
 
-    // The same cell twice in a row is a double click.
-    let at = (0, 2);
-    for kind in [
-        MouseEventKind::Down(MouseButton::Left),
-        MouseEventKind::Up(MouseButton::Left),
-        MouseEventKind::Down(MouseButton::Left),
-        MouseEventKind::Up(MouseButton::Left),
+    // A second press is a double click, the count its platform reports.
+    for (kind, count) in [
+        (MouseEventKind::Down(MouseButton::Left), 1),
+        (MouseEventKind::Up(MouseButton::Left), 0),
+        (MouseEventKind::Down(MouseButton::Left), 2),
+        (MouseEventKind::Up(MouseButton::Left), 0),
     ] {
         app.side_mouse(
             MouseTarget::ExplorerRow(2),
             SidePoint::default(),
-            MouseAction::new(kind, at),
+            MouseAction::new(kind, count),
         );
     }
     assert!(app.settle(|a| a.groups.active_group().tabs.len() == 1).await);
@@ -326,7 +325,7 @@ fn drag(app: &mut App, kind: MouseEventKind, to_bottom: u16, body: u16) {
     app.side_mouse(
         MouseTarget::SidePanel(SideHit::Plain),
         at(to_bottom, body),
-        MouseAction::new(kind, (0, 0)),
+        MouseAction::new(kind, 0),
     );
 }
 
@@ -692,7 +691,7 @@ mod search_and_tools {
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_g_search_input_press_and_drag_set_the_caret_and_selection() {
         let (_dir, mut app) = search_app().await;
-        let down = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (0, 0));
+        let down = MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0);
         let at = |field| SidePoint {
             field,
             ..SidePoint::default()
@@ -700,13 +699,13 @@ mod search_and_tools {
         app.side_mouse(target(SearchPart::Input(Input::Query, 1), None, None), at(0), down);
         assert_eq!(app.search_view.query.cursor, 1);
         assert!(app.side_dragging());
-        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0));
+        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0);
         app.side_mouse(MouseTarget::Nothing, at(3), drag);
         assert_eq!(app.search_view.query.selection(), Some(1..3));
         let s = app.side_search(20, 40);
         assert_eq!(s.query.selection, Some(1..3));
         assert!(s.focused && s.input == Input::Query);
-        let up = MouseAction::new(MouseEventKind::Up(MouseButton::Left), (0, 0));
+        let up = MouseAction::new(MouseEventKind::Up(MouseButton::Left), 0);
         app.side_mouse(MouseTarget::Nothing, at(3), up);
         assert!(!app.side_dragging());
     }
@@ -929,7 +928,7 @@ mod review_menus_and_bars {
             0,
         );
         assert!(app.side_dragging(), "a review divider drag is a side drag");
-        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0));
+        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0);
         let m = app.side_review(30, 40);
         let (body, below) = (30 - m.top.len() as u16, m.pending.as_ref().unwrap().height as u16);
         app.side_mouse(
@@ -951,7 +950,7 @@ mod review_menus_and_bars {
     async fn gui_g_review_wheel_scrolls_the_list_it_is_over() {
         let (_dir, mut app) = review_app(60, 40, 0).await;
         app.side_review(24, 40);
-        let wheel = MouseAction::new(MouseEventKind::ScrollDown, (0, 0));
+        let wheel = MouseAction::new(MouseEventKind::ScrollDown, 0);
         app.side_mouse(part(ReviewPart::ConvList(Some((0, 41)))), SidePoint::default(), wheel);
         let m = app.side_review(24, 40);
         assert!(m.conv.as_ref().unwrap().top > 0, "the conversations scrolled");
@@ -984,13 +983,13 @@ mod review_menus_and_bars {
         let on = app.side_bar_point(target, 1, 220).unwrap();
         assert_eq!(on.thumb, Some(true));
         // A press on the track below the thumb scrolls there and starts a drag; the drag goes on.
-        let press = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (0, 0));
+        let press = MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0);
         app.side_mouse(MouseTarget::ScrollBar(off), SidePoint::default(), press);
         let first = app.explorer.scroll;
         assert!(first > 0 && app.side_dragging());
         let grab = app.side_bar(target, 220).unwrap();
         assert!(grab.dragged, "the thumb reads as dragged");
-        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0));
+        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0);
         app.side_mouse(
             MouseTarget::Nothing,
             SidePoint {
@@ -1014,10 +1013,12 @@ mod review_menus_and_bars {
         app.side_mouse(
             MouseTarget::ExplorerRow(1),
             SidePoint::default(),
-            MouseAction::new(MouseEventKind::Down(MouseButton::Right), (4, 3)),
+            MouseAction::new(MouseEventKind::Down(MouseButton::Right), 0),
         );
         let view = app.context_menu_view().expect("a right press on a row opens its menu");
-        assert_eq!(view.anchor, (4, 3), "where the pointer was");
+        // The action carries no cell: the pixel frontend places the menu at its own `menu_at`
+        // (jed-gui's `side_context`), so the shared anchor is the origin.
+        assert_eq!(view.anchor, (0, 0));
         let selected = view
             .rows
             .iter()
@@ -1066,7 +1067,7 @@ mod review_menus_and_bars {
                 row: Some(k.clone()),
             })))
         };
-        let moved = MouseAction::new(MouseEventKind::Moved, (0, 0));
+        let moved = MouseAction::new(MouseEventKind::Moved, 0);
         app.side_mouse(over(&a), SidePoint::default(), moved);
         assert!(app.take_redraw(), "the first hover wants a frame");
         app.side_mouse(over(&a), SidePoint::default(), moved);

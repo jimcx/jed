@@ -19,7 +19,8 @@ use crate::group::{Tab, is_terminal_group};
 use crate::layout::GroupId;
 use crate::mouse_target::{Button, DragPoint, MouseAction, MouseTarget, PointerKind, TermPoint, ViewPoint, WheelUnit};
 
-/// A touch hold in progress: where it began and whether the finger has moved since.
+/// A touch hold in progress: where it began (from the press's own gesture, the action carrying no
+/// cell) and whether the finger has moved since.
 #[derive(Debug, Clone)]
 pub(super) struct TouchHold {
     pub(super) target: MouseTarget,
@@ -122,12 +123,13 @@ impl App {
         matches!(target, MouseTarget::Editor(_) | MouseTarget::ExplorerRow(_))
     }
 
-    /// A finger lands on a bar or a view (`hit`, pressed by `m`): remember the press and start its
-    /// hold timer.
-    pub(super) fn touch_press(&mut self, target: MouseTarget, a: MouseAction) {
+    /// A finger lands on a bar or a view (`target`, pressed by `a` at cell `at`): remember the
+    /// press and start its hold timer. The cell is the terminal resolver's, the action carrying
+    /// none.
+    pub(super) fn touch_press(&mut self, target: MouseTarget, a: MouseAction, at: (u16, u16)) {
         self.drag_start(Drag::Press {
             target,
-            gesture: Press::new(a.at),
+            gesture: Press::new(at),
             deadline: Instant::now() + HOLD,
             event: a,
         });
@@ -153,14 +155,14 @@ impl App {
     /// button would (a lifted tab dropped where it was). The hold when it took the release: the
     /// caller then replays the release the ordinary way (it drops a lifted tab where it was, no
     /// move) and opens the menu.
-    pub(super) fn touch_hold_event(&mut self, a: &MouseAction) -> Option<TouchHold> {
+    pub(super) fn touch_hold_event(&mut self, a: &MouseAction, at: (u16, u16)) -> Option<TouchHold> {
         match a.kind {
             PointerKind::Down(Button::Left) => self.touch_hold = None,
             PointerKind::Move {
                 button: Some(Button::Left),
             } => {
                 if let Some(h) = &mut self.touch_hold
-                    && a.at != h.at
+                    && at != h.at
                 {
                     h.moved = true;
                 }
@@ -169,7 +171,7 @@ impl App {
                 let h = self.touch_hold.take()?;
                 // A release in another cell is a drag even when the terminal sent no motion; a
                 // prompt that opened meanwhile has the release.
-                if h.moved || a.at != h.at || self.prompt.is_some() {
+                if h.moved || at != h.at || self.prompt.is_some() {
                     return None;
                 }
                 return Some(h);
@@ -205,13 +207,13 @@ impl App {
         if gesture.held() != Gesture::Lifted {
             return;
         }
-        let (target, a) = (target.clone(), *event);
+        let (target, a, at) = (target.clone(), *event, gesture.origin());
         if Self::is_view_hit(&target) {
             self.drag = None;
-            self.route_mouse(target.clone(), a, true);
+            self.route_mouse(target.clone(), a, at, true);
             self.touch_hold = Some(TouchHold {
                 target,
-                at: a.at,
+                at,
                 moved: false,
             });
             self.needs_redraw = true;
@@ -230,7 +232,7 @@ impl App {
         }));
         self.touch_hold = Some(TouchHold {
             target: MouseTarget::Tab(group, index),
-            at: a.at,
+            at,
             moved: false,
         });
         self.needs_redraw = true;
@@ -249,7 +251,7 @@ impl App {
             return;
         };
         if Self::is_view_hit(&target) {
-            self.swipe_view(&target, *at, *term, dx as isize, dy as isize);
+            self.swipe_view(&target, *term, dx as isize, dy as isize);
             return;
         }
         // The tabs follow the finger, column for column: moving left brings later tabs in.
@@ -280,7 +282,7 @@ impl App {
     /// following the finger, as the wheel does: a text, diff or hex tab's lines, a shell's
     /// scrollback (or, for a program that reports the mouse, one wheel event per row), the
     /// Explorer's rows.
-    fn swipe_view(&mut self, target: &MouseTarget, at: (u16, u16), term: Option<TermPoint>, dx: isize, dy: isize) {
+    fn swipe_view(&mut self, target: &MouseTarget, term: Option<TermPoint>, dx: isize, dy: isize) {
         let (rows, cols) = (-dy, -dx);
         let g = match target {
             MouseTarget::ExplorerRow(_) => {
@@ -306,7 +308,6 @@ impl App {
                 },
                 modifiers: KeyModifiers::NONE,
                 click_count: 0,
-                at,
                 outside_side: false,
             };
             // The wheel event goes to the shell where the finger is.
@@ -387,12 +388,12 @@ impl App {
         }
         if Self::is_view_hit(&target) {
             // A tap is the plain click (cursor, shell click, diff button, double / triple tap).
-            self.route_mouse(target.clone(), event, true);
+            self.route_mouse(target.clone(), event, *at, true);
             let up = MouseAction {
                 kind: PointerKind::Up(Button::Left),
                 ..event
             };
-            self.route_mouse(target, up, true);
+            self.route_mouse(target, up, *at, true);
             return;
         }
         self.tap(Self::bar_group(&target), &target);

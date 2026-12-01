@@ -46,7 +46,7 @@ fn bar_texts(frame: &WorkspaceFrame, group: usize) -> Vec<String> {
 }
 
 fn act(app: &mut App, frame: &WorkspaceFrame, kind: MouseEventKind, x: u16, y: u16) {
-    app.workspace_mouse(frame, i32::from(x), i32::from(y), MouseAction::new(kind, (x, y)));
+    app.workspace_mouse(frame, i32::from(x), i32::from(y), MouseAction::new(kind, 0));
 }
 
 fn click(app: &mut App, frame: &WorkspaceFrame, x: u16, y: u16) {
@@ -316,14 +316,9 @@ async fn gui_f_a_tab_released_outside_the_window_stays() {
             &frame,
             x,
             y,
-            MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0)),
+            MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0),
         );
-        app.workspace_mouse(
-            &frame,
-            x,
-            y,
-            MouseAction::new(MouseEventKind::Up(MouseButton::Left), (0, 0)),
-        );
+        app.workspace_mouse(&frame, x, y, MouseAction::new(MouseEventKind::Up(MouseButton::Left), 0));
         let after = app.workspace_frame(80, 20);
         assert_eq!(after.groups.len(), 1, "released at ({x}, {y}): no split");
         assert_eq!(

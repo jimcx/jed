@@ -1855,8 +1855,9 @@ impl App {
 
     /// A pointer event at window cell (`x`, `y`) of `frame` (it may lie outside while dragging):
     /// a drag in progress takes its moves and release (`drag_move` / `drag_end`), everything
-    /// else goes to `mouse_on` over what is under the pointer. A press on a group's editor that
-    /// shows no text (the splash, another kind of tab) focuses the group.
+    /// else goes to `mouse_on` over what is under the pointer. The cell anchors the terminal
+    /// frontend's menus; a pixel frontend places its own. A press on a group's editor that shows
+    /// no text (the splash, another kind of tab) focuses the group.
     pub fn workspace_mouse(&mut self, frame: &WorkspaceFrame, x: i32, y: i32, action: MouseAction) {
         self.workspace_mouse_with(frame, None, 0, x, y, action)
     }
@@ -1935,7 +1936,9 @@ impl App {
                         self.focus_group(g.id);
                     }
                 }
-                self.mouse_on(target, action);
+                // The frame cell anchors the terminal frontend's menus (the GUI places its own
+                // at the pixel); the action carries none.
+                self.mouse_on_with(target, action, false, Some(cell_u16(x, y)));
             }
         }
     }

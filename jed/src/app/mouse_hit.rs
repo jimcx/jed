@@ -60,7 +60,6 @@ impl App {
             kind: m.kind.into(),
             modifiers: m.modifiers,
             click_count,
-            at: (m.column, m.row),
             outside_side,
         }
     }

@@ -1,7 +1,8 @@
 //! gui_pointer_input-a ("the vocabulary"): the shared `MouseAction` carries the frontend's own
 //! click count (a pixel platform's double-click interval and distance) and a wheel's size in the
-//! event, so the core counts clicks from the cell only when the frontend did not, and scrolls the
-//! rows the event names rather than a constant. The terminal's mapping and its own counting are
+//! event, so the core takes the frontend's count rather than counting from a cell (`MouseAction.at`
+//! and the core's own counting were dropped in `gui_pointer_input-b`), and scrolls the rows the
+//! event names rather than a constant. The terminal's mapping and its own counting are
 //! unit-tested in `mouse_target.rs` and `app/mouse_hit.rs`; these drive the same core the way a
 //! frontend that counted and measured itself builds an action.
 
@@ -15,12 +16,8 @@ use crate::mouse_target::{MouseAction, PointerKind, WheelUnit};
 async fn gui_pointer_input_a_a_frontends_click_count_selects_the_word_or_line() {
     let (_d, mut app) = text_app("alpha beta\ngamma delta\n");
     let t = text_target(&mut app, 0, 7);
-    // A platform that counted the clicks itself says so. Counting this action's `at` instead
-    // would make every press here a first click (one cell, no frontend interval).
-    let counted = |count: u8| MouseAction {
-        click_count: count,
-        ..MouseAction::new(MouseEventKind::Down(MouseButton::Left), (10, 3))
-    };
+    // A platform that counted the clicks itself says so; the core never counts by cell.
+    let counted = |count: u8| MouseAction::new(MouseEventKind::Down(MouseButton::Left), count);
     app.mouse_on(t.clone(), counted(2));
     assert_eq!(
         selection(&mut app),
@@ -50,7 +47,7 @@ async fn gui_pointer_input_a_the_wheel_scrolls_the_rows_the_event_names() {
             y,
             unit: WheelUnit::Lines,
         },
-        ..MouseAction::new(MouseEventKind::Moved, (0, 0))
+        ..MouseAction::new(MouseEventKind::Moved, 0)
     };
     app.mouse_on(t.clone(), wheel(5.0));
     assert_eq!(

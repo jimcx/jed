@@ -135,31 +135,31 @@ impl From<PointerKind> for MouseEventKind {
     }
 }
 
-/// One pointer event, as the frontend reports it besides what it is over.
+/// One pointer event, as the frontend reports it besides what it is over. It carries no cell: a
+/// terminal frontend keeps the pointer's cell itself (the click tracker) and supplies it to the
+/// few places that need one (a drag's point, a menu anchor); a pixel frontend places its own popups.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MouseAction {
     pub kind: PointerKind,
     pub modifiers: KeyModifiers,
-    /// The press's click count when the frontend counts clicks itself (a pixel platform's double-
-    /// click interval and distance); 0 when it doesn't, and the core counts from `at`.
+    /// The press's click count (1: a single click, 2, 3, …): a pixel platform's own double-click
+    /// interval and distance, or the terminal resolver's counts; 0 for an event that is no click,
+    /// and for a left press the frontend doesn't count yet (the core reads it as one).
     pub click_count: u8,
-    /// Where the pointer is, in the frontend's cells: the fallback for counting clicks (a second
-    /// click counts when it is on the same spot) and for anchoring popups and menus.
-    pub at: (u16, u16),
     /// The touch layout's floating side panel is showing and the pointer is outside it, over
     /// the editor, the bottom panel or the terminal area (a press there hides it).
     pub outside_side: bool,
 }
 
 impl MouseAction {
-    /// A terminal event's action. jed-gui builds its actions this way until it passes its own
+    /// A terminal event's action, with `click_count` (0 for a kind that is no click, or a left
+    /// press not counted yet). jed-gui builds its actions this way until it passes its own
     /// pointer kinds (`gui_pointer_input-d`).
-    pub fn new(kind: MouseEventKind, at: (u16, u16)) -> Self {
+    pub fn new(kind: MouseEventKind, click_count: u8) -> Self {
         MouseAction {
             kind: kind.into(),
             modifiers: KeyModifiers::NONE,
-            click_count: 0,
-            at,
+            click_count,
             outside_side: false,
         }
     }
@@ -663,11 +663,10 @@ mod tests {
     }
 
     #[test]
-    fn the_temporary_constructor_is_a_left_press_counting_no_clicks() {
-        let a = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (3, 4));
+    fn the_temporary_constructor_carries_the_kind_and_the_count() {
+        let a = MouseAction::new(MouseEventKind::Down(MouseButton::Left), 2);
         assert_eq!(a.kind, PointerKind::Down(Button::Left));
-        assert_eq!(a.click_count, 0);
-        assert_eq!(a.at, (3, 4));
+        assert_eq!(a.click_count, 2);
         assert_eq!(a.modifiers, KeyModifiers::NONE);
         assert!(!a.outside_side);
     }

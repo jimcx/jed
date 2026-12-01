@@ -40,7 +40,7 @@ fn frame(app: &mut App) -> WorkspaceFrame {
 }
 
 fn mouse(app: &mut App, f: &WorkspaceFrame, kind: MouseEventKind, (x, y): (u16, u16)) {
-    app.workspace_mouse(f, i32::from(x), i32::from(y), MouseAction::new(kind, (x, y)));
+    app.workspace_mouse(f, i32::from(x), i32::from(y), MouseAction::new(kind, 0));
 }
 
 fn click(app: &mut App, f: &WorkspaceFrame, at: (u16, u16)) {
@@ -146,7 +146,8 @@ async fn gui_h_completion_wheel_scrolls() {
     let v = f.popups.completion.clone().unwrap();
     assert!(v.top > 0 && v.more_above, "scrolled: top {}", v.top);
     assert_eq!(v.rows[0].runs[0].text, format!("item{:02}", v.top));
-    mouse(&mut app, &f, MouseEventKind::ScrollDown, (0, 0));
+    let elsewhere = f.group(app.groups.active).unwrap().editor;
+    mouse(&mut app, &f, MouseEventKind::ScrollDown, (elsewhere.x, elsewhere.y));
     assert!(app.completion.popup.is_none(), "the wheel elsewhere closes it");
 }
 
@@ -682,7 +683,7 @@ mod dialog {
         app.side_mouse(
             MouseTarget::Icon(other),
             Default::default(),
-            MouseAction::new(MouseEventKind::Down(MouseButton::Left), (0, 0)),
+            MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0),
         );
         assert_eq!((app.ui.side_visible, app.ui.side_panel), (visible, panel));
         assert!(app.prompt.is_some());
@@ -722,12 +723,12 @@ mod overlays {
     use crate::mouse_target::{OverlayPart, PalettePart};
     use crate::overlay_rows::CheatLine;
 
-    fn point(app: &mut App, target: MouseTarget, kind: MouseEventKind, at: (u16, u16)) {
-        app.overlay_pointer(target, SidePoint::default(), MouseAction::new(kind, at));
+    fn point(app: &mut App, target: MouseTarget, kind: MouseEventKind) {
+        app.overlay_pointer(target, SidePoint::default(), MouseAction::new(kind, 0));
     }
 
     fn down(app: &mut App, target: MouseTarget) {
-        point(app, target, MouseEventKind::Down(MouseButton::Left), (0, 0));
+        point(app, target, MouseEventKind::Down(MouseButton::Left));
     }
 
     /// The palette's view: where it sits, its rows' match runs and bindings; the wheel scrolls
@@ -745,11 +746,11 @@ mod overlays {
 
         // The wheel scrolls the list (more than a page for an empty query).
         let inside = MouseTarget::Palette(PalettePart::Inside);
-        point(&mut app, inside.clone(), MouseEventKind::ScrollDown, (0, 0));
+        point(&mut app, inside.clone(), MouseEventKind::ScrollDown);
         assert!(app.palette.as_ref().unwrap().scroll > 0);
         let v = app.palette_view(area).unwrap();
         assert_eq!(v.rows[0].index, app.palette.as_ref().unwrap().scroll);
-        point(&mut app, inside, MouseEventKind::ScrollUp, (0, 0));
+        point(&mut app, inside, MouseEventKind::ScrollUp);
         assert_eq!(app.palette.as_ref().unwrap().scroll, 0);
 
         // Typing narrows it and marks the matched chars.
@@ -787,7 +788,7 @@ mod overlays {
         down(&mut app, MouseTarget::Palette(PalettePart::Input(2)));
         assert_eq!(app.palette.as_ref().unwrap().field.cursor, 2);
         assert!(app.overlay_dragging());
-        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0));
+        let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0);
         app.overlay_pointer(
             MouseTarget::Palette(PalettePart::Inside),
             SidePoint {
@@ -801,7 +802,6 @@ mod overlays {
             &mut app,
             MouseTarget::Palette(PalettePart::Inside),
             MouseEventKind::Up(MouseButton::Left),
-            (0, 0),
         );
         assert!(!app.overlay_dragging());
     }
@@ -824,7 +824,7 @@ mod overlays {
         app.side_mouse(
             MouseTarget::Icon(crate::layout::SidePanel::Search),
             Default::default(),
-            MouseAction::new(MouseEventKind::Down(MouseButton::Left), (0, 0)),
+            MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0),
         );
         assert_eq!(app.ui.side_panel, panel);
     }
@@ -848,7 +848,7 @@ mod overlays {
         assert!(v.rect.x >= short.x && v.rect.right() <= short.right());
         assert_eq!(v.track.height, v.rect.height - 2);
         let inside = MouseTarget::CheatSheet(OverlayPart::Inside);
-        point(&mut app, inside, MouseEventKind::ScrollDown, (0, 0));
+        point(&mut app, inside, MouseEventKind::ScrollDown);
         let top = app.cheat_sheet.as_ref().unwrap().top;
         assert!(top > 0, "the wheel scrolled the short sheet");
         let moved = app.cheat_sheet_view(short).unwrap();
@@ -893,14 +893,12 @@ mod overlays {
             &mut app,
             MouseTarget::Keys(OverlayPart::Row(row)),
             MouseEventKind::Down(MouseButton::Left),
-            (5, 5),
         );
         assert_eq!(app.keys.as_ref().unwrap().selected, row);
         point(
             &mut app,
             MouseTarget::Keys(OverlayPart::Inside),
             MouseEventKind::ScrollDown,
-            (0, 0),
         );
         assert!(app.keys.as_ref().unwrap().top > 0);
         let v2 = app.keys_pane(area).unwrap();
@@ -963,13 +961,13 @@ mod overlays {
         app.overlay_pointer(
             MouseTarget::Keys(OverlayPart::Inside),
             to,
-            MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (0, 0)),
+            MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0),
         );
         assert!(app.keys.as_ref().unwrap().top > 0, "the drag moved the list");
         app.overlay_pointer(
             MouseTarget::Keys(OverlayPart::Inside),
             to,
-            MouseAction::new(MouseEventKind::Up(MouseButton::Left), (0, 0)),
+            MouseAction::new(MouseEventKind::Up(MouseButton::Left), 0),
         );
         assert!(!app.overlay_dragging());
     }

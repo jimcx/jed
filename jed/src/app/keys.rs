@@ -134,7 +134,7 @@ impl App {
             PointerKind::Down(_) if *part == OverlayPart::Outside => self.keys = None,
             PointerKind::Down(Button::Left) if let OverlayPart::Bar(bar) = part => self.scrollbar_click(bar),
             PointerKind::Down(Button::Left) if let OverlayPart::Row(index) = part => {
-                let count = self.click_count(a);
+                let count = a.click_count;
                 let mut activate = false;
                 if let Some(view) = &mut self.keys
                     && *index < view.rows.len()

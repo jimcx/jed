@@ -532,7 +532,7 @@ impl App {
                 }
             }
             PointerKind::Down(Button::Left) if let PalettePart::Input(at) = part => {
-                let count = self.click_count(a);
+                let count = a.click_count;
                 if let Some(p) = self.palette.as_mut() {
                     p.field.click(*at, count, a.shift());
                 }

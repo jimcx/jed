@@ -168,16 +168,6 @@ impl App {
         self.screen.1.saturating_sub(1)
     }
 
-    /// The press's click count: the frontend's when it counted (a pixel platform's own
-    /// double-click interval and distance), else counted here from the press's cell (an action
-    /// built without a count, as the GUI's and tests' are until `gui_pointer_input-d`).
-    pub(super) fn click_count(&mut self, a: &MouseAction) -> u8 {
-        if a.click_count != 0 {
-            return a.click_count;
-        }
-        self.clicks.click(Instant::now(), a.at.0, a.at.1)
-    }
-
     /// `m` with its cell clamped to the last frame's screen. A terminal can report the pointer
     /// past the window's edge (in its padding, or dragged outside it): there it still means the
     /// edge's cell, so a press just past the right edge lands on the scroll bars in the last
@@ -203,7 +193,7 @@ impl App {
         let target = self.mouse_target(m.column, m.row, m.kind);
         let action = self.mouse_action(&m);
         let keeps_default = matches!(target, MouseTarget::CheatSheet(_) | MouseTarget::Keys(_));
-        self.route_mouse(target, action, false);
+        self.route_mouse(target, action, (m.column, m.row), false);
         if !keeps_default {
             self.pointer = self.pointer_at(m.column, m.row);
             self.pointer_cell = Some((m.column, m.row));
@@ -212,9 +202,11 @@ impl App {
 
     /// An event the terminal frontend has resolved: a drag in progress takes its moves and
     /// release through `drag_move` / `drag_end` (the pointer resolved by `drag_point`), everything
-    /// else through `mouse_on`. `replay`: a touch press (tap or hold) replayed as the plain click,
-    /// so it skips the touch branches that would record it again.
-    pub(super) fn route_mouse(&mut self, target: MouseTarget, a: MouseAction, replay: bool) {
+    /// else through `mouse_on`. `at` is the event's cell: the terminal resolver keeps it (an action
+    /// carries none) for the drag points, the touch hold and the menu anchors. `replay`: a touch
+    /// press (tap or hold) replayed as the plain click, so it skips the touch branches that would
+    /// record it again.
+    pub(super) fn route_mouse(&mut self, target: MouseTarget, a: MouseAction, at: (u16, u16), replay: bool) {
         // Every event first, as the tab tooltip's rest sees them all (back / forward and a
         // drag's report included); idempotent, so `mouse_on_with` calling it again is harmless.
         if !replay {
@@ -227,13 +219,13 @@ impl App {
             MouseTarget::CheatSheet(_) | MouseTarget::Keys(_) | MouseTarget::Palette(_)
         );
         if overlay {
-            let point = self.drag_point(a.at.0, a.at.1);
+            let point = self.drag_point(at.0, at.1);
             match a.kind {
                 PointerKind::Move {
                     button: Some(Button::Left),
                 } if self.drag.is_some() => self.drag_move(&target, point, a),
                 PointerKind::Up(Button::Left) if self.drag.is_some() => self.drag_end(&target, point, a),
-                _ => self.mouse_on_with(target, a, replay),
+                _ => self.mouse_on_with(target, a, replay, Some(at)),
             }
             return;
         }
@@ -246,17 +238,17 @@ impl App {
                 }
         );
         if back_forward {
-            return self.mouse_on_with(target, a, replay);
+            return self.mouse_on_with(target, a, replay, Some(at));
         }
-        if !replay && let Some(hold) = self.touch_hold_event(&a) {
+        if !replay && let Some(hold) = self.touch_hold_event(&a, at) {
             // The release goes the ordinary way: it drops a lifted tab where it was (no move).
-            self.route_mouse(target, a, true);
+            self.route_mouse(target, a, at, true);
             self.right_click(&hold.target, hold.at);
             self.needs_redraw = true;
             return;
         }
         if matches!(self.drag, Some(Drag::Report { .. })) {
-            let point = self.drag_point(a.at.0, a.at.1);
+            let point = self.drag_point(at.0, at.1);
             if self.drag_report(&point, &a) {
                 return;
             }
@@ -265,15 +257,15 @@ impl App {
             PointerKind::Move {
                 button: Some(Button::Left),
             } if self.drag.is_some() => {
-                let point = self.drag_point(a.at.0, a.at.1);
+                let point = self.drag_point(at.0, at.1);
                 self.drag_move(&target, point, a);
             }
             PointerKind::Up(Button::Left) if self.drag.is_some() => {
-                let point = self.drag_point(a.at.0, a.at.1);
+                let point = self.drag_point(at.0, at.1);
                 self.drag_end(&target, point, a);
             }
-            _ if replay => self.mouse_on_with(target, a, true),
-            _ => self.mouse_on(target, a),
+            _ if replay => self.mouse_on_with(target, a, true, Some(at)),
+            _ => self.mouse_on_with(target, a, false, Some(at)),
         }
     }
 
@@ -284,10 +276,10 @@ impl App {
     }
 
     /// An event over `target`, no drag armed (a press, the wheel, a move; a drag's moves and
-    /// release go to `drag_move` / `drag_end`). Click counting is shared (`App::click_count`:
-    /// the frontend's count when it set one, else counted from `action.at`).
+    /// release go to `drag_move` / `drag_end`). The press's count is the action's: a frontend
+    /// that never sets one (a pixel one before `gui_pointer_input-d`) clicks singly.
     pub fn mouse_on(&mut self, target: MouseTarget, action: MouseAction) {
-        self.mouse_on_with(target, action, false)
+        self.mouse_on_with(target, action, false, None)
     }
 
     /// The overlays that take every mouse event while open (cheat sheet, Keyboard Shortcuts,
@@ -614,7 +606,7 @@ impl App {
         if reports {
             return false;
         }
-        let count = self.click_count(a);
+        let count = a.click_count;
         let Some((run, tp)) = self.terminal_run_for(target) else {
             return false;
         };
@@ -713,8 +705,17 @@ impl App {
     }
 
     /// `replay`: a touch press (tap or hold) replayed as the plain click, so it skips the touch
-    /// branch that would record it again.
-    pub(super) fn mouse_on_with(&mut self, target: MouseTarget, a: MouseAction, replay: bool) {
+    /// branch that would record it again. `at` is the pointer's cell when the frontend kept one
+    /// (the terminal resolver's touch presses and the menu anchor): a pixel frontend places its
+    /// own menus and passes `None`.
+    pub(super) fn mouse_on_with(&mut self, target: MouseTarget, a: MouseAction, replay: bool, at: Option<(u16, u16)>) {
+        // A left press with no count (a frontend that doesn't count clicks yet) is one click:
+        // 0 means "not counted", never "no click".
+        let a = if a.kind == PointerKind::Down(Button::Left) && a.click_count == 0 {
+            MouseAction { click_count: 1, ..a }
+        } else {
+            a
+        };
         if self.overlay_mouse(&target, &a) {
             return;
         }
@@ -762,7 +763,7 @@ impl App {
             if self.inline_rename.is_some() {
                 self.commit_inline_rename();
             }
-            self.touch_press(target, a);
+            self.touch_press(target, a, at.unwrap_or((0, 0)));
             return;
         }
         if self.diff_mouse(&target, &a) || self.hex_mouse(&target, &a) || self.markdown_mouse(&target, &a) {
@@ -799,10 +800,10 @@ impl App {
                 }
                 if !replay && self.touch() && Self::is_bar_hit(&target) {
                     // A finger on a tab bar: a swipe, a tap or a hold, decided as it goes.
-                    self.touch_press(target, a);
+                    self.touch_press(target, a, at.unwrap_or((0, 0)));
                     return;
                 }
-                let count = self.click_count(&a);
+                let count = a.click_count;
                 self.left_click(&target, &a, count);
             }
             PointerKind::Down(Button::Middle) => match target {
@@ -810,7 +811,8 @@ impl App {
                 MouseTarget::PanelTab(PanelTab::Task(id)) | MouseTarget::PanelTabClose(id) => self.close_task(id),
                 _ => {}
             },
-            PointerKind::Down(Button::Right) => self.right_click(&target, a.at),
+            // A pixel frontend places its own menus; the terminal's opens at the pressed cell.
+            PointerKind::Down(Button::Right) => self.right_click(&target, at.unwrap_or((0, 0))),
             // The drag's moves and release arrive through `drag_move` / `drag_end` while one is
             // armed; without one a release only clears what a lost press left.
             PointerKind::Up(Button::Left) => {
@@ -1391,25 +1393,6 @@ mod tests {
             hit_at(&rope, &mut view, text, text.x + 4, text.y + 2, false, 4),
             Some((0, ByteIdx(8), DisplayCol(10)))
         );
-    }
-
-    #[test]
-    fn a_frontends_click_count_wins_over_counting_the_cell() {
-        use crossterm::event::{MouseButton, MouseEventKind};
-
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = crate::milestone_tests::test_app(dir.path(), crate::buffer::Buffer::from_str(""));
-        // A frontend that counted the clicks itself (a platform's interval and distance) says so.
-        let mut counted = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (4, 5));
-        counted.click_count = 2;
-        assert_eq!(app.click_count(&counted), 2);
-        assert_eq!(app.click_count(&counted), 2, "not counted again here");
-        // An action without a count counts from its cell.
-        let uncounted = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (8, 9));
-        assert_eq!(app.click_count(&uncounted), 1);
-        assert_eq!(app.click_count(&uncounted), 2);
-        assert_eq!(app.click_count(&uncounted), 3);
-        assert_eq!(app.click_count(&uncounted), 1, "wraps after a triple click");
     }
 
     #[test]

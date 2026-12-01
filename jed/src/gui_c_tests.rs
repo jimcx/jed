@@ -26,8 +26,9 @@ const DOWN: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
 const DRAG: MouseEventKind = MouseEventKind::Drag(MouseButton::Left);
 const UP: MouseEventKind = MouseEventKind::Up(MouseButton::Left);
 
+/// A single press (or another event: its kind is all the count means to it).
 fn action(kind: MouseEventKind) -> MouseAction {
-    MouseAction::new(kind, (10, 3))
+    MouseAction::new(kind, 1)
 }
 
 fn with(kind: MouseEventKind, modifiers: KeyModifiers) -> MouseAction {
@@ -81,10 +82,11 @@ async fn gui_c_a_click_places_the_cursor_and_counts_make_words_and_lines() {
     let t = text_target(&mut app, 0, 7);
     app.mouse_on(t.clone(), action(DOWN));
     assert_eq!(selection(&mut app), (7, 7));
-    // A second click on the same spot selects the word, a third the line.
-    app.mouse_on(t.clone(), action(DOWN));
+    // A second click on the same spot selects the word, a third the line (the count the
+    // frontend reports, not the core's own).
+    app.mouse_on(t.clone(), MouseAction::new(DOWN, 2));
     assert_eq!(selection(&mut app), (6, 10));
-    app.mouse_on(t, action(DOWN));
+    app.mouse_on(t, MouseAction::new(DOWN, 3));
     assert_eq!(selection(&mut app), (0, 11));
 }
 
@@ -95,7 +97,7 @@ async fn gui_c_shift_click_extends_the_selection() {
     app.mouse_on(from, action(DOWN));
     let to = text_target(&mut app, 1, 3);
     let shift = with(DOWN, KeyModifiers::SHIFT);
-    app.mouse_on(to, MouseAction { at: (30, 9), ..shift });
+    app.mouse_on(to, shift);
     assert_eq!(selection(&mut app), (2, 14));
 }
 
@@ -238,11 +240,11 @@ async fn gui_c_an_explorer_row_click_selects_a_file_and_toggles_a_folder() {
     assert_eq!(app.ui.focus, Focus::SidePanel);
     // A folder: opens on a single click, its children list.
     let dir = index(&app, "sub");
-    app.mouse_on(MouseTarget::ExplorerRow(dir), MouseAction::new(DOWN, (50, 20)));
+    app.mouse_on(MouseTarget::ExplorerRow(dir), MouseAction::new(DOWN, 0));
     assert!(app.settle(|a| names(a).contains(&"inner.txt".to_string())).await);
     // And closes on the next.
     let dir = index(&app, "sub");
-    app.mouse_on(MouseTarget::ExplorerRow(dir), MouseAction::new(DOWN, (50, 25)));
+    app.mouse_on(MouseTarget::ExplorerRow(dir), MouseAction::new(DOWN, 0));
     assert!(app.settle(|a| !names(a).contains(&"inner.txt".to_string())).await);
 }
 
@@ -268,7 +270,7 @@ async fn gui_c_a_word_drag_back_past_its_anchor_keeps_the_whole_word() {
     let (_d, mut app) = text_app("alpha beta\ngamma delta\n");
     let t = text_target(&mut app, 0, 7);
     app.mouse_on(t.clone(), action(DOWN));
-    app.mouse_on(t, action(DOWN));
+    app.mouse_on(t, MouseAction::new(DOWN, 2));
     assert_eq!(selection(&mut app), (6, 10));
     let over = MouseTarget::Nothing;
     // Before the word: the whole word stays selected, the head at the pointer.
@@ -286,8 +288,8 @@ async fn gui_c_a_word_drag_back_past_its_anchor_keeps_the_whole_word() {
 async fn gui_c_a_line_drag_back_past_its_anchor_keeps_the_whole_line() {
     let (_d, mut app) = text_app("alpha beta\ngamma delta\nzeta\n");
     let t = text_target(&mut app, 1, 3);
-    for _ in 0..3 {
-        app.mouse_on(t.clone(), action(DOWN));
+    for count in 1..=3 {
+        app.mouse_on(t.clone(), MouseAction::new(DOWN, count));
     }
     let (start, end) = selection(&mut app);
     assert!(start == 11 && end > 11, "the line is selected: {start}..{end}");
@@ -309,7 +311,7 @@ async fn gui_c_a_press_ends_a_stale_drag_whose_release_never_came() {
     app.mouse_on(press, action(DOWN));
     assert_eq!(selection(&mut app), (1, 1));
     // The release was lost; a press that arms no drag (the side panel's blank space) comes.
-    app.mouse_on(MouseTarget::SidePanel(SideHit::Plain), MouseAction::new(DOWN, (40, 20)));
+    app.mouse_on(MouseTarget::SidePanel(SideHit::Plain), MouseAction::new(DOWN, 0));
     let before = selection(&mut app);
     let tp = point(&mut app, 1, 4);
     app.drag_move(&MouseTarget::Nothing, DragPoint::Text(Some(tp)), action(DRAG));
@@ -403,21 +405,12 @@ async fn gui_c_a_target_older_than_an_edit_clamps_into_the_text() {
     app.test_execute(Command::SelectAll);
     app.test_execute(Command::DeleteLeft);
     assert_eq!(app.active_buffer().unwrap().rope.len(), 0);
-    for (i, count) in [1u8, 2, 3].into_iter().enumerate() {
-        let at = (40 + i as u16 * 7, 12);
-        for _ in 0..count {
-            app.mouse_on(stale.clone(), MouseAction::new(DOWN, at));
-        }
+    for count in [1u8, 2, 3] {
+        app.mouse_on(stale.clone(), MouseAction::new(DOWN, count));
         assert_eq!(selection(&mut app), (0, 0), "click count {count}");
     }
     // A box selection to the stale line clamps too.
-    app.mouse_on(
-        stale,
-        MouseAction {
-            at: (5, 5),
-            ..with(DOWN, KeyModifiers::SHIFT | KeyModifiers::ALT)
-        },
-    );
+    app.mouse_on(stale, with(DOWN, KeyModifiers::SHIFT | KeyModifiers::ALT));
     assert_eq!(selection(&mut app), (0, 0));
 }
 
@@ -459,10 +452,10 @@ async fn gui_c_an_explorer_drag_moves_a_file_into_the_folder_under_the_pointer()
     };
     assert!(app.settle(|a| index(a, "sub").is_some()).await);
     let folder = index(&app, "sub").unwrap();
-    app.mouse_on(MouseTarget::ExplorerRow(folder), MouseAction::new(DOWN, (60, 20)));
+    app.mouse_on(MouseTarget::ExplorerRow(folder), MouseAction::new(DOWN, 0));
     assert!(app.settle(|a| inner(a).is_some()).await);
     let nested = inner(&app).unwrap();
-    app.mouse_on(MouseTarget::ExplorerRow(nested), MouseAction::new(DOWN, (70, 25)));
+    app.mouse_on(MouseTarget::ExplorerRow(nested), MouseAction::new(DOWN, 0));
     let drop = DragPoint::Target(Box::new(MouseTarget::SidePanel(SideHit::Plain)));
     app.drag_move(&over, drop.clone(), action(DRAG));
     app.drag_end(&over, drop, action(UP));

@@ -374,7 +374,7 @@ impl App {
         }
         // A press while a drag is armed means its release was lost (`mouse::left_click`'s note).
         self.drag = None;
-        let count = self.click_count(a);
+        let count = a.click_count;
         let toggles = [F::ToggleCase, F::ToggleWholeWord, F::ToggleRegex, F::ToggleHex];
         match *part {
             FindPart::Toggle(i) => match toggles[i] {

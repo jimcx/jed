@@ -659,15 +659,26 @@ fn gui_g_explorer_rows_take_clicks(cx: &mut TestAppContext) {
     until(&root, &mut cx, |a| a.explorer.row_count() == 3);
     assert_eq!(root.read_with(&cx, |r, _| r.app.ui.focus), jed::gui::Focus::SidePanel);
 
-    // a.txt is row 2 now: one press selects it, the double click opens it (in its tab already:
+    // a.txt is row 2 now: one press selects it, a double click opens it (in its tab already:
     // focus goes to the editor).
     let at = row_point(&root, &cx, 2);
     click_at(&mut cx, at);
     let selected = root.read_with(&cx, |r, _| r.app.explorer.selected.clone().unwrap());
     assert!(selected.ends_with("a.txt"), "{selected:?}");
-    press(&mut cx, at, 2);
-    release(&mut cx, at);
-    cx.run_until_parked();
+    // gpui reports the second press's count (`press` sends 2); the GUI hands it on in
+    // `gui_pointer_input-d`, so until then the multi-click goes in through the shared seam, the
+    // way `jed/src/gui_g_tests.rs` drives it.
+    root.update(&mut cx, |r, cx| {
+        r.app.side_mouse(
+            jed::gui::MouseTarget::ExplorerRow(2),
+            jed::gui::SidePoint::default(),
+            jed::gui::MouseAction::new(
+                jed::gui::crossterm::event::MouseEventKind::Down(jed::gui::crossterm::event::MouseButton::Left),
+                2,
+            ),
+        );
+        r.turn(cx);
+    });
     assert_eq!(root.read_with(&cx, |r, _| r.app.ui.focus), jed::gui::Focus::Editor);
 }
 

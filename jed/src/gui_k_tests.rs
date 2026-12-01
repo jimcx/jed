@@ -233,7 +233,7 @@ async fn gui_k_the_problem_counts_are_clickable() {
         app.status_target(&view, i32::from(rect.x), i32::from(rect.y)),
         MouseTarget::StatusProblems
     );
-    let action = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (rect.x, rect.y));
+    let action = MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0);
     app.mouse_on(MouseTarget::StatusProblems, action);
     assert!(app.ui.panel_visible && app.ui.panel_tab == PanelTab::Problems);
 }
@@ -277,11 +277,11 @@ async fn gui_k_the_items_resolve_to_their_targets() {
     assert_eq!(app.status_target(&view, -1, 0), MouseTarget::Nothing, "left of the bar");
 
     // The indentation item opens the indentation picker, the language item Change Language Mode.
-    let action = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (indent.x, 0));
+    let action = MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0);
     app.mouse_on(MouseTarget::StatusIndentation, action);
     assert!(app.palette.is_some(), "the indentation picker opened");
     app.test_execute(crate::command::Command::Palette(crate::command::PaletteCommand::Close));
-    let action = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (language.x, 0));
+    let action = MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0);
     app.mouse_on(MouseTarget::StatusLanguage, action);
     assert!(app.palette.is_some(), "the language picker opened");
 }
@@ -327,7 +327,7 @@ async fn gui_k_the_environment_item_is_clickable() {
     let text = bar_text(&app.status_view(80));
     assert!(text.trim_end().ends_with("Env: Release"), "{text:?}");
 
-    let action = MouseAction::new(MouseEventKind::Down(MouseButton::Left), (rect.x, 0));
+    let action = MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0);
     app.mouse_on(MouseTarget::StatusEnvironment, action);
     let labels: Vec<_> = app
         .palette
@@ -429,7 +429,7 @@ async fn gui_k_the_horizontal_bar_scrolls_sideways() {
             len: track.width,
             thumb: Some(true),
         }),
-        MouseAction::new(MouseEventKind::Down(MouseButton::Left), at),
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0),
     );
     assert_eq!(app.scrollbar_dragged(), Some(bar_target));
     let point = app.workspace_drag_point(&frame, None, 0, i32::from(at.0) + 5, i32::from(at.1));
@@ -443,7 +443,7 @@ async fn gui_k_the_horizontal_bar_scrolls_sideways() {
     app.drag_move(
         &MouseTarget::Nothing,
         point,
-        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (at.0 + 5, at.1)),
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0),
     );
     assert!(
         app.groups
@@ -483,7 +483,7 @@ async fn gui_k_dragging_the_bar_scrolls_the_view() {
             len: track.height,
             thumb: Some(true),
         }),
-        MouseAction::new(MouseEventKind::Down(MouseButton::Left), (x, y)),
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left), 0),
     );
     assert_eq!(app.scrollbar_dragged(), Some(target));
     let point = app.workspace_drag_point(&frame, None, 0, i32::from(x), i32::from(y) + 4);
@@ -497,7 +497,7 @@ async fn gui_k_dragging_the_bar_scrolls_the_view() {
     app.drag_move(
         &MouseTarget::Nothing,
         point,
-        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), (x, y + 4)),
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left), 0),
     );
     let top = app.groups.active_group().active_tab().map_or(0, |t| t.view.top_line());
     assert!(top > 0, "the drag scrolled the view: top {top}");
@@ -832,7 +832,7 @@ async fn gui_k_the_wheel_over_a_diff_bar_scrolls_the_diff() {
             len: bar.track.height,
             thumb: Some(true),
         }),
-        MouseAction::new(MouseEventKind::ScrollDown, (bar.track.x, bar.track.y + 1)),
+        MouseAction::new(MouseEventKind::ScrollDown, 0),
     );
     let after = app.group().active_diff().unwrap().top;
     assert!(
@@ -863,7 +863,7 @@ async fn gui_k_the_wheel_over_a_hex_bar_scrolls_the_rows() {
             len: bar.track.height,
             thumb: Some(true),
         }),
-        MouseAction::new(MouseEventKind::ScrollDown, (bar.track.x, bar.track.y + 1)),
+        MouseAction::new(MouseEventKind::ScrollDown, 0),
     );
     let after = app.active_hex().unwrap().top;
     assert!(

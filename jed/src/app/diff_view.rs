@@ -1136,7 +1136,7 @@ impl App {
                             let col = cell.dx[right as usize] as usize + d.left_col;
                             let extend = a.shift();
                             d.caret_click(row, right, col, extend);
-                            let count = self.click_count(a);
+                            let count = a.click_count;
                             if let Some(d) = self.groups.get_mut(g).and_then(|g| g.active_diff_mut()) {
                                 match count {
                                     2 => d.select_word(),

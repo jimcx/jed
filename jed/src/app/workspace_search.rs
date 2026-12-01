@@ -706,7 +706,7 @@ mod tests {
                     deadline: at,
                     event: crate::mouse_target::MouseAction::new(
                         crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
-                        (0, 0),
+                        1,
                     ),
                 })
             }

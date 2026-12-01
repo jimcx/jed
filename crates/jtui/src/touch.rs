@@ -57,6 +57,11 @@ impl Press {
         }
     }
 
+    /// Where the finger landed.
+    pub fn origin(&self) -> (u16, u16) {
+        self.origin
+    }
+
     fn within_slop(&self, at: (u16, u16)) -> bool {
         at.0.abs_diff(self.origin.0) <= SLOP && at.1.abs_diff(self.origin.1) <= SLOP
     }

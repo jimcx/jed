@@ -366,7 +366,7 @@ impl Root {
             )
         });
         frame.layout.field_at = field.map_or(0, |f| self.field_offset(f, position));
-        let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
+        let mut action = MouseAction::new(kind, 0);
         action.modifiers = keys::modifiers(&modifiers);
         let terminal = self.terminal_drag_frame();
         // The same target the app resolves for the event, for the pointer's shape.
@@ -485,7 +485,7 @@ impl Root {
             MousePointer::Default
         };
         self.set_pointer_shape(pointer, cx);
-        let action = MouseAction::new(kind, (0, 0));
+        let action = MouseAction::new(kind, 0);
         self.app
             .side_mouse(MouseTarget::ContextMenu { item }, SidePoint::default(), action);
         if kind != MouseEventKind::Moved || self.app.redraw_pending() {
@@ -529,7 +529,7 @@ impl Root {
             return;
         };
         self.set_pointer(&target, cx);
-        let action = MouseAction::new(MouseEventKind::Moved, (0, 0));
+        let action = MouseAction::new(MouseEventKind::Moved, 0);
         self.app.side_mouse(target, SidePoint::default(), action);
         // A move that changed nothing (the same row hovered) needs no frame.
         if self.app.redraw_pending() {
@@ -565,7 +565,7 @@ impl Root {
         self.set_pointer_shape(pointer, cx);
         let Some(state) = self.side else {
             // Only the activity bar is there.
-            let mut action = MouseAction::new(kind, (0, (position.y / px(side::ACTIVITY_W)) as u16));
+            let mut action = MouseAction::new(kind, 0);
             action.modifiers = keys::modifiers(&modifiers);
             self.app.side_mouse(target, SidePoint::default(), action);
             self.turn(cx);
@@ -585,15 +585,7 @@ impl Root {
                 self.field_drag = None;
             }
         }
-        // Clicks count by cell: a row is one cell however the pointer sits in it.
-        let at = match target {
-            MouseTarget::ExplorerRow(i) => (0, i.min(usize::from(u16::MAX)) as u16),
-            _ => (
-                (position.x / layout.advance).max(0.) as u16,
-                (position.y / px(side::ROW_H)).max(0.) as u16,
-            ),
-        };
-        let mut action = MouseAction::new(kind, at);
+        let mut action = MouseAction::new(kind, 0);
         action.modifiers = keys::modifiers(&modifiers);
         self.app.side_mouse(target, point, action);
         self.turn(cx);
@@ -615,7 +607,7 @@ impl Root {
         };
         let target = state.layout.target_at(position, &state);
         for _ in 0..(whole.abs() as usize).min(30) {
-            let action = MouseAction::new(kind, (0, 0));
+            let action = MouseAction::new(kind, 0);
             self.app.side_mouse(target.clone(), SidePoint::default(), action);
         }
         if whole != 0. {
@@ -643,7 +635,7 @@ impl Root {
         let target = self.app.panel_target(&state.view, x, y);
         self.set_pointer(&target, cx);
         let point = self.panel_point(&state, x, y);
-        let mut action = MouseAction::new(kind, (point.x, point.y));
+        let mut action = MouseAction::new(kind, 0);
         action.modifiers = keys::modifiers(&modifiers);
         self.app.panel_mouse(target, point, action);
         if matches!(kind, MouseEventKind::Down(_)) {
@@ -674,7 +666,7 @@ impl Root {
         let (x, y) = state.local_cell(position);
         let target = self.app.status_target(&state.view, x, y);
         self.set_pointer(&target, cx);
-        let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
+        let mut action = MouseAction::new(kind, 0);
         action.modifiers = keys::modifiers(&modifiers);
         self.app.status_mouse(target, action);
         if kind != MouseEventKind::Moved || self.app.redraw_pending() {
@@ -720,7 +712,7 @@ impl Root {
         let target = self.app.panel_target(&state.view, x, y);
         self.set_pointer(&target, cx);
         let point = self.panel_point(&state, x, y);
-        let mut action = MouseAction::new(kind, (point.x, point.y));
+        let mut action = MouseAction::new(kind, 0);
         action.modifiers = keys::modifiers(&modifiers);
         self.app.panel_mouse(target, point, action);
         if what == Pointer::Up {
@@ -747,7 +739,7 @@ impl Root {
         for _ in 0..(whole.abs() as usize).min(30) {
             let target = self.app.panel_target(&state.view, x, y);
             let point = self.panel_point(&state, x, y);
-            let mut action = MouseAction::new(kind, (point.x, point.y));
+            let mut action = MouseAction::new(kind, 0);
             action.modifiers = jed::gui::crossterm::event::KeyModifiers::NONE;
             self.app.panel_mouse(target, point, action);
         }
@@ -779,7 +771,7 @@ impl Root {
         let y = ly + i32::from(self.terminal_y);
         let target = self.app.terminal_target(&state.view, x, ly);
         self.set_pointer(&target, cx);
-        let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
+        let mut action = MouseAction::new(kind, 0);
         action.modifiers = keys::modifiers(&modifiers);
         self.app
             .workspace_mouse_with(&frame.layout, Some(&state.view), self.terminal_y, x, y, action);
@@ -808,7 +800,7 @@ impl Root {
             MouseEventKind::ScrollDown
         };
         for _ in 0..(whole.abs() as usize).min(30) {
-            let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
+            let mut action = MouseAction::new(kind, 0);
             action.modifiers = jed::gui::crossterm::event::KeyModifiers::NONE;
             self.app
                 .workspace_mouse_with(&frame.layout, Some(&state.view), self.terminal_y, x, y, action);
@@ -1006,7 +998,7 @@ impl Root {
             MouseEventKind::ScrollDown
         };
         for _ in 0..(whole.abs() as usize).min(30) {
-            let mut action = MouseAction::new(kind, (x.max(0) as u16, y.max(0) as u16));
+            let mut action = MouseAction::new(kind, 0);
             action.modifiers = keys::modifiers(&modifiers);
             let terminal = self.terminal_drag_frame();
             self.app
