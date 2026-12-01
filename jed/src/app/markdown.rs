@@ -289,18 +289,18 @@ impl App {
             return false;
         };
         let shift = a.shift();
-        // The wheel's fraction: the sideways wheel (or the vertical one with Shift) is columns.
-        // Taken before borrowing the tab below.
+        // The wheel's fraction: the sideways wheel's columns and the vertical rows both apply
+        // (a trackpad event usually carries both); Shift turns the vertical axis into columns
+        // when there is no sideways component. Taken before borrowing the tab below.
         let frac = match a.kind {
             PointerKind::Wheel { x, y, .. } => {
-                let sideways = if x != 0.0 {
-                    x
+                let (dx, dy) = if x != 0.0 {
+                    (x, y)
                 } else if shift {
-                    shift_columns(y)
+                    (shift_columns(y), 0.0)
                 } else {
-                    0.0
+                    (0.0, y)
                 };
-                let (dx, dy) = if sideways != 0.0 { (sideways, 0.0) } else { (0.0, y) };
                 Some(self.wheel_frac.take(ScrollKey::Group(g), dx, dy))
             }
             _ => None,

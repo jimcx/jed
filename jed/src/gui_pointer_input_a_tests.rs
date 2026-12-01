@@ -10,7 +10,7 @@ use crossterm::event::{MouseButton, MouseEventKind};
 
 use crate::app::App;
 use crate::gui_c_tests::{selection, text_app, text_target};
-use crate::mouse_target::{MouseAction, PointerKind, WheelUnit};
+use crate::mouse_target::{MouseAction, PointerKind};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_pointer_input_a_a_frontends_click_count_selects_the_word_or_line() {
@@ -42,11 +42,7 @@ async fn gui_pointer_input_a_the_wheel_scrolls_the_rows_the_event_names() {
     let t = text_target(&mut app, 0, 0);
     let top = |app: &mut App| app.active_mut().unwrap().1.top_line();
     let wheel = |y: f32| MouseAction {
-        kind: PointerKind::Wheel {
-            x: 0.0,
-            y,
-            unit: WheelUnit::Lines,
-        },
+        kind: PointerKind::Wheel { x: 0.0, y },
         ..MouseAction::new(MouseEventKind::Moved.into(), 0)
     };
     app.mouse_on(t.clone(), wheel(5.0));

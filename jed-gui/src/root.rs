@@ -17,7 +17,7 @@ use jed::gui::crossterm::event::Event;
 use jed::gui::pos::ByteIdx;
 use jed::gui::{
     App, Button, EventSource, GroupId, MouseAction, MouseTarget, Pointer as MousePointer, PointerKind, Rect,
-    ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint, TerminalFrame, WheelUnit,
+    ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint, TerminalFrame,
 };
 use tokio::sync::Notify;
 
@@ -618,14 +618,7 @@ impl Root {
             return;
         };
         let target = state.layout.target_at(position, &state);
-        let action = MouseAction::new(
-            PointerKind::Wheel {
-                x: dx,
-                y: -dy,
-                unit: WheelUnit::Lines,
-            },
-            0,
-        );
+        let action = MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
         self.app.side_mouse(target, SidePoint::default(), action);
         self.turn(cx);
     }
@@ -750,14 +743,7 @@ impl Root {
         let (x, y) = state.local_cell(position);
         let target = self.app.panel_target(&state.view, x, y);
         let point = self.panel_point(&state, x, y);
-        let action = MouseAction::new(
-            PointerKind::Wheel {
-                x: dx,
-                y: -dy,
-                unit: WheelUnit::Lines,
-            },
-            0,
-        );
+        let action = MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
         self.app.panel_mouse(target, point, action);
         self.turn(cx);
     }
@@ -807,14 +793,7 @@ impl Root {
         };
         let (x, ly) = state.local_cell(position);
         let y = ly + i32::from(self.terminal_y);
-        let action = MouseAction::new(
-            PointerKind::Wheel {
-                x: dx,
-                y: -dy,
-                unit: WheelUnit::Lines,
-            },
-            0,
-        );
+        let action = MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
         self.app
             .workspace_mouse_with(&frame.layout, Some(&state.view), self.terminal_y, x, y, action);
         self.turn(cx);
@@ -999,14 +978,7 @@ impl Root {
             return;
         }
         let (x, y) = frame.window_cell_at(position);
-        let mut action = MouseAction::new(
-            PointerKind::Wheel {
-                x: dx,
-                y: -dy,
-                unit: WheelUnit::Lines,
-            },
-            0,
-        );
+        let mut action = MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
         action.modifiers = keys::modifiers(&modifiers);
         let terminal = self.terminal_drag_frame();
         self.app

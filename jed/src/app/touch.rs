@@ -17,7 +17,7 @@ use super::tab_drag::TabDrag;
 use super::{App, Focus};
 use crate::group::{Tab, is_terminal_group};
 use crate::layout::GroupId;
-use crate::mouse_target::{Button, DragPoint, MouseAction, MouseTarget, PointerKind, TermPoint, ViewPoint, WheelUnit};
+use crate::mouse_target::{Button, DragPoint, MouseAction, MouseTarget, PointerKind, TermPoint, ViewPoint};
 
 /// A touch hold in progress: where it began (from the press's own gesture, the action carrying no
 /// cell) and whether the finger has moved since.
@@ -304,7 +304,6 @@ impl App {
                 kind: PointerKind::Wheel {
                     x: 0.0,
                     y: rows.signum() as f32,
-                    unit: WheelUnit::Lines,
                 },
                 modifiers: KeyModifiers::NONE,
                 click_count: 0,

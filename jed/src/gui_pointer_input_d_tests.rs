@@ -5,19 +5,20 @@
 //! pixel deltas) is in `jed-gui/src/gui_tests.rs`.
 
 use crate::app::App;
-use crate::mouse_target::{MouseAction, PointerKind, WheelUnit};
+use crate::mouse_target::{DiffPart, DiffPoint, EditorHit, MouseAction, MouseTarget, PointerKind, Special, ViewPoint};
 use crate::shell_tests::{dirs, screen_text, shell_app};
+
+/// A wheel action of `x` columns and `y` rows in fractional lines (negative up / left).
+fn wheel_xy(x: f32, y: f32) -> MouseAction {
+    MouseAction {
+        kind: PointerKind::Wheel { x, y },
+        ..MouseAction::new(PointerKind::Move { button: None }, 0)
+    }
+}
 
 /// A vertical wheel action of `y` lines (negative up).
 fn wheel(y: f32) -> MouseAction {
-    MouseAction {
-        kind: PointerKind::Wheel {
-            x: 0.0,
-            y,
-            unit: WheelUnit::Lines,
-        },
-        ..MouseAction::new(PointerKind::Move { button: None }, 0)
-    }
+    wheel_xy(0.0, y)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -87,4 +88,29 @@ async fn gui_pointer_input_d_a_programs_wheel_accumulates_whole_notches() {
         screen_text(&app)
     );
     assert_eq!(wheels(&app), 5, "{}", screen_text(&app));
+}
+
+/// A GUI trackpad usually sends both axes at once: a diagonal wheel over a diff scrolls its rows
+/// and its columns, neither dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_pointer_input_d_a_diagonal_wheel_over_a_diff_scrolls_both_ways() {
+    let (_d, mut app) = crate::hscroll_tests::diff_app(200).await;
+    // The draw measures the diff's widest line, which bounds its sideways scroll.
+    crate::shell_tests::draw(&mut app, 100, 24);
+    let group = app.groups.active;
+    let target = MouseTarget::Editor(EditorHit {
+        group,
+        view: ViewPoint::Diff(DiffPoint {
+            part: DiffPart::None,
+            button: None,
+            revert: None,
+            apply: None,
+            cell: None,
+        }),
+        special: Special::None,
+    });
+    app.mouse_on(target, wheel_xy(2.0, 2.0));
+    let d = app.group().active_diff().unwrap();
+    assert_eq!(d.top, 2, "the vertical axis scrolls its rows");
+    assert_eq!(d.left_col, 2, "the sideways axis scrolls its columns");
 }

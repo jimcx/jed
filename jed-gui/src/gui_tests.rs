@@ -495,6 +495,29 @@ fn gui_pointer_input_d_fractional_wheel_deltas_accumulate_in_the_core(cx: &mut T
     assert_eq!(top(&root, &mut cx), 4, "a line delta is one notch of three rows");
 }
 
+/// A sideways pixel delta is columns: gpui's x scrolls the content the same way as its y, so the
+/// GUI negates it and the core reads it as scrolling right.
+#[gpui::test]
+fn gui_pointer_input_d_a_sideways_pixel_wheel_scrolls_the_text_right(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &format!("{}\n", "x".repeat(400)));
+    let left = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+        root.update(cx, |r, _| r.app.active_mut().map_or(0, |(_, v)| v.left_col))
+    };
+    let at = cell_point(&root, &cx, 1, 0);
+    let advance = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().metrics.advance);
+    assert_eq!(left(&root, &mut cx), 0);
+    // Content moving left (negative gpui x) is scrolling right: the columns grow.
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(-advance * 2., gpui::px(0.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(left(&root, &mut cx), 2, "two columns right");
+}
+
 // gui-f: tabs and groups. The window draws every group's tab bar and editor, takes the pointer on
 // tabs, dividers and editors, and drops tabs on edges.
 

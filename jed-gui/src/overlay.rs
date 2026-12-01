@@ -526,14 +526,7 @@ impl Root {
     /// The wheel over an overlay: `dx` columns and `dy` rows in lines (positive: content down).
     pub fn overlay_wheel(&mut self, kind: Kind, dx: f32, dy: f32, cx: &mut Context<Self>) {
         self.note_input();
-        let action = jed::gui::MouseAction::new(
-            PointerKind::Wheel {
-                x: dx,
-                y: -dy,
-                unit: jed::gui::WheelUnit::Lines,
-            },
-            0,
-        );
+        let action = jed::gui::MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
         self.app
             .overlay_pointer(Part::Inside.target(kind, 0), jed::gui::SidePoint::default(), action);
         self.turn(cx);

@@ -33,14 +33,6 @@ pub enum Button {
     Forward,
 }
 
-/// What a wheel's `x` / `y` count: whole rows, or pixels a pixel frontend divides by its line
-/// height.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WheelUnit {
-    Lines,
-    Pixels,
-}
-
 /// What a pointer event is, in both frontends' shared terms.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerKind {
@@ -50,11 +42,11 @@ pub enum PointerKind {
     Move {
         button: Option<Button>,
     },
-    /// The wheel: `x` columns and `y` rows (negative: left / up), in `unit`.
+    /// The wheel: `x` columns and `y` rows (negative: left / up), in fractional lines. A pixel
+    /// frontend divides its pixels by its cell to get them.
     Wheel {
         x: f32,
         y: f32,
-        unit: WheelUnit,
     },
 }
 
@@ -94,22 +86,18 @@ impl From<MouseEventKind> for PointerKind {
             MouseEventKind::ScrollUp => PointerKind::Wheel {
                 x: 0.0,
                 y: -(WHEEL_LINES as f32),
-                unit: WheelUnit::Lines,
             },
             MouseEventKind::ScrollDown => PointerKind::Wheel {
                 x: 0.0,
                 y: WHEEL_LINES as f32,
-                unit: WheelUnit::Lines,
             },
             MouseEventKind::ScrollLeft => PointerKind::Wheel {
                 x: -(SIDE_STEP as f32),
                 y: 0.0,
-                unit: WheelUnit::Lines,
             },
             MouseEventKind::ScrollRight => PointerKind::Wheel {
                 x: SIDE_STEP as f32,
                 y: 0.0,
-                unit: WheelUnit::Lines,
             },
         }
     }
@@ -621,11 +609,7 @@ mod tests {
             PointerKind::from(MouseEventKind::Moved),
             PointerKind::Move { button: None }
         );
-        let wheel = |x, y| PointerKind::Wheel {
-            x,
-            y,
-            unit: WheelUnit::Lines,
-        };
+        let wheel = |x, y| PointerKind::Wheel { x, y };
         assert_eq!(PointerKind::from(MouseEventKind::ScrollUp), wheel(0.0, -3.0));
         assert_eq!(PointerKind::from(MouseEventKind::ScrollDown), wheel(0.0, 3.0));
         assert_eq!(PointerKind::from(MouseEventKind::ScrollLeft), wheel(-4.0, 0.0));
@@ -653,11 +637,7 @@ mod tests {
             assert_eq!(MouseEventKind::from(PointerKind::from(kind)), kind);
         }
         // A wheel's magnitude is not in the terminal protocol: its direction survives.
-        let up = PointerKind::Wheel {
-            x: 0.0,
-            y: -1.5,
-            unit: WheelUnit::Pixels,
-        };
+        let up = PointerKind::Wheel { x: 0.0, y: -1.5 };
         assert_eq!(MouseEventKind::from(up), MouseEventKind::ScrollUp);
     }
 

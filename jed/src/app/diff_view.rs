@@ -1064,18 +1064,19 @@ impl App {
         let ViewPoint::Diff(point) = &e.view else {
             return false;
         };
-        // The wheel's fraction; Shift (or the sideways wheel) turns it into columns, as for a text
-        // tab. Taken before borrowing the diff below.
+        // The wheel's fraction; Shift (or the sideways wheel) turns the vertical axis into
+        // columns, as for a text tab. A trackpad event usually carries both axes: apply both
+        // (the vertical one becomes columns only under Shift with no sideways component). Taken
+        // before borrowing the diff below.
         let frac = match a.kind {
             PointerKind::Wheel { x, y, .. } => {
-                let sideways = if x != 0.0 {
-                    x
+                let (dx, dy) = if x != 0.0 {
+                    (x, y)
                 } else if a.shift() {
-                    shift_columns(y)
+                    (shift_columns(y), 0.0)
                 } else {
-                    0.0
+                    (0.0, y)
                 };
-                let (dx, dy) = if sideways != 0.0 { (sideways, 0.0) } else { (0.0, y) };
                 Some(self.wheel_frac.take(ScrollKey::Group(g), dx, dy))
             }
             _ => None,

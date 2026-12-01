@@ -14,17 +14,13 @@ use crate::gui_c_tests::{text_app, text_target};
 use crate::layout::{ScrollTarget, SidePanel};
 use crate::milestone_tests::test_app;
 use crate::mouse_target::{
-    BarPoint, DiffPart, DiffPoint, EditorHit, MouseAction, MouseTarget, PointerKind, Special, ViewPoint, WheelUnit,
+    BarPoint, DiffPart, DiffPoint, EditorHit, MouseAction, MouseTarget, PointerKind, Special, ViewPoint,
 };
 
 /// A wheel event of `dx` columns and `dy` rows, in fractional lines as a frontend measures them.
 fn wheel(dx: f32, dy: f32) -> MouseAction {
     MouseAction {
-        kind: PointerKind::Wheel {
-            x: dx,
-            y: dy,
-            unit: WheelUnit::Lines,
-        },
+        kind: PointerKind::Wheel { x: dx, y: dy },
         ..MouseAction::new(MouseEventKind::Moved.into(), 0)
     }
 }
