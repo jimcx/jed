@@ -28,8 +28,12 @@ use crate::find_rows::{self, FindView, find_view};
 use crate::hex_rows::{HexRows, Overlay as HexOverlay, hex_rows};
 use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
-use crate::layout::{DiffHit, GroupId, HexHit, ScrollTarget, SidePanel, bar_and_rest};
-use crate::mouse_target::{DragPoint, EditorHit, FindPart, MouseAction, MouseTarget, Special, TextPoint, ViewPoint};
+use crate::layout::{DiffHit, GroupId, HexHit, PanelTab, ScrollTarget, SidePanel, bar_and_rest, task_area};
+use crate::mouse_target::{
+    BarPoint, DragPoint, EditorHit, FindPart, MouseAction, MouseTarget, PanelHit, Special, TextPoint, ViewPoint,
+};
+use crate::panel_rows::{PanelInput, PanelView, panel_view};
+use crate::problems;
 use crate::review_rows::{ReviewEnv, SideReview, side_review};
 use crate::scm_rows::{self, ScmRow, scm_rows};
 use crate::search_rows::{self, SideSearch, field_text, result_rows};
@@ -258,6 +262,132 @@ impl App {
         ))
     }
 
+    /// The bottom panel in `area` (its own cells: the frontend gives it the panel's region), from
+    /// the same `panel_rows` model the TUI paints: the tab strip, the shown list or a task tab's
+    /// terminal, and the hit data. Fits the list and the task run as `ui::panel` / `ui::task` do.
+    /// `None` while the panel is hidden.
+    pub fn panel_view(&mut self, area: Rect) -> Option<PanelView> {
+        if !self.ui.panel_visible {
+            return None;
+        }
+        let tab = self.ui.panel_tab;
+        let focused = self.ui.focus == Focus::Panel && self.prompt.is_none() && self.palette.is_none();
+        let term_focused = focused && self.cheat_sheet.is_none();
+        let files = problems::files(&self.lsp.diagnostics, &self.buffers);
+        let dragged = self.scrollbar_dragged();
+        let hover = self.ui.scrollbar_hover;
+        let input = PanelInput {
+            tab,
+            theme: &self.theme,
+            focused,
+            term_focused,
+            files: &files,
+            locations: self.locations.as_mut(),
+            problems: &mut self.problems.list,
+            tasks: &mut self.tasks,
+            term_search: self.term_search.as_ref(),
+            root: self.workspace.root.as_path(),
+            tab_width: self.settings.tab_width,
+            dragged,
+            hover,
+        };
+        Some(panel_view(input, area))
+    }
+
+    /// What the pointer at panel-local cell (`x`, `y`) of `view` is over: a tab, a task tab's
+    /// `×`, the list's row, the task terminal's cell, the scroll bar, or the border (its top row).
+    pub fn panel_target(&mut self, view: &PanelView, x: i32, y: i32) -> MouseTarget {
+        let (px, py) = cell_u16(x, y);
+        let at = Position { x: px, y: py };
+        if y == 0 {
+            return MouseTarget::PanelBorder;
+        }
+        if let Some((_, id)) = view.closes.iter().find(|(r, _)| r.contains(at)) {
+            return MouseTarget::PanelTabClose(*id);
+        }
+        if let Some((_, tab)) = view.tabs.iter().find(|(r, _)| r.contains(at)) {
+            return MouseTarget::PanelTab(*tab);
+        }
+        if let Some((target, bar)) = &view.scrollbar
+            && bar.track.contains(at)
+        {
+            let along = py.saturating_sub(bar.track.y);
+            return MouseTarget::ScrollBar(BarPoint {
+                target: *target,
+                along,
+                len: bar.track.height,
+                thumb: bar.thumb.map(|t| t.contains(along)),
+            });
+        }
+        let row = view
+            .list
+            .as_ref()
+            .filter(|h| h.list.contains(at))
+            .and_then(|h| h.rows.get((py.saturating_sub(h.list.y)) as usize).cloned());
+        let term = match (self.ui.panel_tab, &view.term) {
+            (PanelTab::Task(_), Some(_)) => Some(term_point(task_area(view.area), px, py)),
+            _ => None,
+        };
+        MouseTarget::Panel(PanelHit { row, term })
+    }
+
+    /// Whether a drag that started in the panel (its border, a scroll bar, a task terminal) is in
+    /// progress: the frontend then sends the pointer's moves and release to `panel_mouse`.
+    pub fn panel_dragging(&self) -> bool {
+        matches!(
+            self.drag,
+            Some(
+                Drag::PanelBorder
+                    | Drag::ScrollBar {
+                        target: ScrollTarget::Panel(_),
+                        ..
+                    }
+                    | Drag::Terminal { .. }
+                    | Drag::Report { .. }
+            )
+        )
+    }
+
+    /// A pointer event over the panel. `target` is what is under the pointer, `at` where it is
+    /// (the window row a drag of the border would resize to, the scroll bar track a thumb drag is
+    /// on). A drag in progress takes its moves and release; everything else goes to `mouse_on`.
+    pub fn panel_mouse(&mut self, target: MouseTarget, at: PanelPoint, action: MouseAction) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        if self.mouse_taken() {
+            return;
+        }
+        if action.kind != MouseEventKind::Moved {
+            self.needs_redraw = true;
+        }
+        self.note_input();
+        self.input_turn(|app| {
+            let point = match app.drag {
+                Some(Drag::PanelBorder) => DragPoint::PanelBorder {
+                    row: at.row,
+                    terminal_top: Some(at.bottom),
+                },
+                Some(Drag::ScrollBar {
+                    target: ScrollTarget::Panel(_),
+                    ..
+                }) => DragPoint::ScrollBar {
+                    along: at.bar_along,
+                    len: at.bar_len,
+                },
+                Some(Drag::Terminal { .. } | Drag::Report { .. }) => {
+                    DragPoint::Terminal(term_point(task_area(at.area), at.x, at.y))
+                }
+                _ => DragPoint::None,
+            };
+            match action.kind {
+                MouseEventKind::Drag(MouseButton::Left) if app.panel_dragging() => {
+                    app.drag_move(&target, point, action)
+                }
+                MouseEventKind::Up(MouseButton::Left) if app.panel_dragging() => app.drag_end(&target, point, action),
+                _ => app.mouse_on(target, action),
+            }
+        });
+    }
+
     /// What group `group`'s active Markdown preview shows: its blocks for the frontend to
     /// typeset, its scroll in pixels and selection. Takes the scroll-to-source request (`follow`)
     /// the tab holds. `None` when the active tab is not a preview.
@@ -387,6 +517,26 @@ impl App {
     #[doc(hidden)]
     pub fn demo_shell(&mut self) {
         self.new_shell_in_editor();
+    }
+
+    /// A task run shown in the bottom panel, for jed-gui's tests: a deterministic command that
+    /// ends, its tab focused.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn demo_task(&mut self) -> crate::tasks::RunId {
+        use std::collections::BTreeMap;
+        let template = crate::tasks::Template {
+            name: "demo".into(),
+            task: crate::tasks::Task {
+                command: "printf 'hello'; exit 0".into(),
+                cwd: None,
+                env: BTreeMap::new(),
+            },
+            source: crate::tasks::Source::User,
+        };
+        let id = self.start_task(&template).expect("the demo task starts");
+        self.focus_panel(PanelTab::Task(id));
+        id
     }
 
     /// Whether the keymap binds `key` in the current context (what `handle_event` would run): the
@@ -1123,6 +1273,24 @@ impl SidePoint {
             ..SidePoint::default()
         }
     }
+}
+
+/// Where a bottom panel pointer event lands beyond its target: the window row a border drag would
+/// resize to, and the panel-local cell and scroll bar track a terminal / thumb drag reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PanelPoint {
+    /// The pointer's window row (the panel's top row is its origin in cells).
+    pub row: u16,
+    /// The window's rows (the panel's bottom edge, a border drag's `terminal_top`).
+    pub bottom: u16,
+    /// The pointer's panel-local cell (a task terminal's drag counts from the panel's area).
+    pub x: u16,
+    pub y: u16,
+    /// The panel's area in its own cells.
+    pub area: Rect,
+    /// A scroll bar drag's pointer along the track and the track's length.
+    pub bar_along: i32,
+    pub bar_len: u16,
 }
 
 impl App {

@@ -39,7 +39,7 @@ pub fn row_text(row: &Row) -> (String, &'static str, String, String) {
             (s.state.glyph().to_string(), s.state.theme_key(), s.name.clone(), detail)
         }
         Row::Task { name, status, .. } => {
-            let (mark, key) = crate::ui::panel::task_mark(status);
+            let (mark, key) = crate::panel_rows::task_mark(status);
             let glyph = mark.chars().next().map(String::from).unwrap_or_default();
             (
                 glyph,

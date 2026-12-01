@@ -1,0 +1,221 @@
+//! The bottom panel as a gpui `Element`: it fills its parent (the editor column's bottom, at a
+//! fixed height the `Root` gives it), asks `App::panel_view` for the panel's neutral rows (the
+//! tab strip, the Problems / Locations list, or a task tab's frame, whose terminal is its own
+//! `TermRows`) and paints them as cells in the editor font, then reports the geometry
+//! (`PanelState`) back to the `Root` for the mouse. The panel is monospace (it holds a terminal
+//! grid), unlike the side panel.
+
+use gpui::{
+    App, Bounds, DispatchPhase, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, relative,
+};
+use jed::gui::crossterm::event::{MouseButton as CursorButton, MouseEventKind};
+use jed::gui::{CursorStyle, PanelView, Rect};
+
+use crate::editor::{Metrics, cell_bounds, hsla, paint_cells_with};
+use crate::root::Root;
+
+/// Where the last panel paint laid the panel, kept by the `Root` to turn pixels into cells.
+#[derive(Clone)]
+pub struct PanelState {
+    pub view: PanelView,
+    pub metrics: Metrics,
+    /// The panel's top left, in window pixels.
+    pub origin: Point<Pixels>,
+    /// The panel's top left, in window cells.
+    pub origin_cell: (i32, i32),
+    /// The window's rows (the panel's bottom edge, a border drag's `terminal_top`).
+    pub bottom: u16,
+}
+
+impl PanelState {
+    /// The panel-local cell under `p` (negative above or left of the panel).
+    pub fn local_cell(&self, p: Point<Pixels>) -> (i32, i32) {
+        let d = p - self.origin;
+        (
+            (d.x / self.metrics.advance).floor() as i32,
+            (d.y / self.metrics.line_height).floor() as i32,
+        )
+    }
+}
+
+/// The panel's element.
+pub struct PanelElement {
+    root: Entity<Root>,
+}
+
+impl PanelElement {
+    pub fn new(root: Entity<Root>) -> Self {
+        Self { root }
+    }
+
+    /// The pointer over the panel: presses and the wheel inside the bounds, a move for the scroll
+    /// bar's hover. A drag's moves and release arrive through the editor element's `Root::pointer`.
+    fn listen(&self, metrics: Metrics, whole: Bounds<Pixels>, window: &mut Window) {
+        let root = self.root.clone();
+        window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || !whole.contains(&ev.position) {
+                return;
+            }
+            let kind = match ev.button {
+                MouseButton::Left => MouseEventKind::Down(CursorButton::Left),
+                MouseButton::Middle => MouseEventKind::Down(CursorButton::Middle),
+                _ => return,
+            };
+            root.update(cx, |r, cx| r.panel_event(kind, ev.position, ev.modifiers, window, cx));
+        });
+        let root = self.root.clone();
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || ev.pressed_button.is_some() || !whole.contains(&ev.position) {
+                return;
+            }
+            root.update(cx, |r, cx| {
+                r.panel_event(MouseEventKind::Moved, ev.position, ev.modifiers, window, cx)
+            });
+        });
+        let (root, m) = (self.root.clone(), metrics);
+        window.on_mouse_event(move |ev: &ScrollEvent, phase, _window, cx| {
+            if phase != DispatchPhase::Bubble || !whole.contains(&ev.position) {
+                return;
+            }
+            let lines = match ev.delta {
+                ScrollDelta::Lines(l) => l.y,
+                ScrollDelta::Pixels(p) => p.y / m.line_height,
+            };
+            root.update(cx, |r, cx| r.panel_wheel(lines, ev.position, cx));
+        });
+    }
+}
+
+/// What `prepaint` hands to `paint`.
+pub struct LaidPanel {
+    metrics: Metrics,
+    origin: Point<Pixels>,
+    /// The panel's rows (the frame), and a task tab's terminal.
+    view: Option<PanelView>,
+    cursor_color: Hsla,
+    cursor_style: CursorStyle,
+}
+
+impl Element for PanelElement {
+    type RequestLayoutState = ();
+    type PrepaintState = LaidPanel;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = gpui::Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> LaidPanel {
+        let system = window.text_system().clone();
+        let (font, font_size) = self
+            .root
+            .update(cx, |root, _| (root.editor_font(&system), root.app.settings.font_size));
+        let metrics = Metrics::measure(window, font, font_size);
+        let (cols, rows) = metrics.cells(bounds);
+        let origin = bounds.origin;
+        let (cursor_color, cursor_style, view) = self.root.update(cx, |root, _| {
+            let editor = root.app.theme.neutral("editor");
+            let cursor_color = root
+                .app
+                .theme
+                .neutral("editorCursor.foreground")
+                .fg
+                .or(editor.fg)
+                .map_or_else(Hsla::default, hsla);
+            let area = Rect::new(
+                0,
+                0,
+                cols.min(usize::from(u16::MAX)) as u16,
+                rows.min(usize::from(u16::MAX)) as u16,
+            );
+            let view = root.app.panel_view(area);
+            (cursor_color, root.app.settings.cursor_style, view.clone())
+        });
+        let origin_cell = (
+            (origin.x / metrics.advance).floor() as i32,
+            (origin.y / metrics.line_height).floor() as i32,
+        );
+        self.root.update(cx, |root, _| {
+            root.panel = view.as_ref().map(|view| PanelState {
+                view: view.clone(),
+                metrics: metrics.clone(),
+                origin,
+                origin_cell,
+                bottom: (origin_cell.1 + rows as i32).max(0) as u16,
+            });
+        });
+        LaidPanel {
+            metrics,
+            origin,
+            view,
+            cursor_color,
+            cursor_style,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        laid: &mut LaidPanel,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let m = laid.metrics.clone();
+        if let Some(view) = &laid.view {
+            paint_cells_with(
+                &view.base,
+                &view.rows,
+                None,
+                bounds,
+                &m,
+                laid.cursor_style,
+                laid.cursor_color,
+                window,
+                cx,
+            );
+            if let Some(term) = &view.term {
+                let area = cell_bounds(laid.origin, &m, term.area);
+                paint_cells_with(
+                    &term.base,
+                    &term.rows,
+                    term.cursor,
+                    area,
+                    &m,
+                    laid.cursor_style,
+                    laid.cursor_color,
+                    window,
+                    cx,
+                );
+            }
+        }
+        self.listen(m, bounds, window);
+    }
+}

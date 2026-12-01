@@ -814,6 +814,33 @@ fn paint_cells(
     window: &mut Window,
     cx: &mut App,
 ) {
+    paint_cells_with(
+        base,
+        rows,
+        cursor,
+        area,
+        m,
+        laid.cursor_style,
+        laid.cursor_color,
+        window,
+        cx,
+    );
+}
+
+/// `paint_cells`, with the caret's style and colour given (a panel's task terminal and the editor's
+/// diff / hex / shell tabs share it).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_cells_with(
+    base: &Style,
+    rows: &[Vec<Run>],
+    cursor: Option<(u16, u16)>,
+    area: Bounds<Pixels>,
+    m: &Metrics,
+    cursor_style: CursorStyle,
+    cursor_color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let origin = area.origin;
     window.paint_quad(fill(area, base.bg.map_or_else(Hsla::default, hsla)));
     for (i, row) in rows.iter().enumerate() {
@@ -827,11 +854,11 @@ fn paint_cells(
             origin.x + m.advance * f32::from(col),
             origin.y + m.line_height * f32::from(row),
         );
-        let (offset, extent) = match laid.cursor_style {
+        let (offset, extent) = match cursor_style {
             CursorStyle::Underline => (point(px(0.), m.line_height - px(2.)), size(m.advance, px(2.))),
             _ => (point(px(0.), px(0.)), size(px(2.), m.line_height)),
         };
-        window.paint_quad(fill(gpui::Bounds::new(at + offset, extent), laid.cursor_color));
+        window.paint_quad(fill(gpui::Bounds::new(at + offset, extent), cursor_color));
     }
 }
 

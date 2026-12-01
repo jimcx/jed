@@ -18,6 +18,7 @@ mod keys;
 mod markdown;
 mod menu;
 mod overlay;
+mod panel;
 mod popups;
 mod root;
 mod side;

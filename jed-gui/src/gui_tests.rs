@@ -3024,3 +3024,60 @@ fn gui_j_a_shell_tab_paints_its_screen_as_a_grid(cx: &mut TestAppContext) {
         "one row of runs per editor row"
     );
 }
+
+/// The bottom panel paints when shown: the Problems tab and note, then a task run's tab, terminal
+/// and info line (its geometry is stored on the `Root` for the mouse).
+#[gpui::test]
+fn gui_j_b_the_bottom_panel_paints_problems_and_a_task(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    run(&root, &mut cx, Command::ToggleProblems);
+    let state = root.read_with(&cx, |r, _| r.panel.clone()).expect("the panel painted");
+    let strip: String = state.view.rows[1].iter().map(|r| r.text.as_str()).collect();
+    assert!(strip.contains("PROBLEMS"), "{strip:?}");
+    assert_eq!(state.view.tabs[0].1, jed::gui::PanelTab::Problems);
+
+    let id = root.update_in(&mut cx, |r, _, cx| {
+        let id = r.app.demo_task();
+        r.turn(cx);
+        id
+    });
+    until(&root, &mut cx, |a| {
+        a.tasks.get(id).is_some_and(|r| !r.status().is_running())
+    });
+    let state = root.read_with(&cx, |r, _| r.panel.clone()).expect("the panel painted");
+    assert_eq!(state.view.tabs.last().unwrap().1, jed::gui::PanelTab::Task(id));
+    assert!(state.view.term.is_some(), "the task terminal");
+    let info = state.view.info.expect("the info line").0;
+    assert!(info.contains("printf"), "{info:?}");
+}
+
+/// The cheat sheet and Keyboard Shortcuts overlays sit over the editor, above the bottom panel.
+#[gpui::test]
+fn gui_j_c_the_overlays_stay_over_the_editor_not_the_panel(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    run(&root, &mut cx, Command::ToggleProblems);
+    let (window, editor) = overlay_areas(&root, &mut cx);
+    let panel = root.read_with(&cx, |r, _| r.panel.clone()).expect("the panel painted");
+    let panel_rows = panel.view.area.height;
+    assert!(panel_rows > 0, "the panel has rows");
+    assert_eq!(editor.y, 0);
+    assert_eq!(
+        editor.height,
+        window.height - panel_rows,
+        "the overlays exclude the panel"
+    );
+
+    // The cheat sheet, once open, sits inside the editor area (above the panel).
+    run(&root, &mut cx, Command::CheatSheet);
+    let cheat = cheat_view(&root, &mut cx);
+    assert!(
+        cheat.rect.bottom() <= editor.bottom(),
+        "the sheet stays above the panel: {} vs editor bottom {}",
+        cheat.rect.bottom(),
+        editor.bottom()
+    );
+}

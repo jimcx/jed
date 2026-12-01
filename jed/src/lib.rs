@@ -179,6 +179,7 @@ mod occurrences;
 mod overlay_rows;
 mod pairs;
 mod palette;
+mod panel_rows;
 mod panic;
 mod path_filter;
 mod paths;
@@ -775,7 +776,7 @@ pub mod gui {
     pub use crate::app::MarkdownView;
     pub use crate::app::{
         ActivityItem, App, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent, GroupFrame,
-        Mode, SideBar, SideExplorer, SidePoint, SideScm, SideTools, Wake, WorkspaceFrame,
+        Mode, PanelPoint, SideBar, SideExplorer, SidePoint, SideScm, SideTools, Wake, WorkspaceFrame,
     };
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
@@ -795,13 +796,15 @@ pub mod gui {
     pub use crate::hex_rows::HexRows;
     pub use crate::history_rows::{CommitParts, CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
     pub use crate::layout::{
-        ACTIVITY_WIDTH, DiffHit, HexHit, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, ScrollTarget, SidePanel,
+        ACTIVITY_WIDTH, DiffHit, HexHit, ListHit, MIN_EDITOR_HEIGHT, MIN_EDITOR_WIDTH, MIN_PANEL_HEIGHT,
+        MIN_SIDE_WIDTH, PanelTab, ScrollBarHit, ScrollTarget, SidePanel,
     };
     pub use crate::layout::{Divider, GroupId};
     pub use crate::mouse_target::*;
     pub use crate::overlay_rows::{
         CheatColumn, CheatLine, CheatView, KeysColumns, KeysPane, KeysRowView, LabelRun, PaletteRowView, PaletteView,
     };
+    pub use crate::panel_rows::PanelView;
     pub use crate::popup_rows::{
         Chrome, HOVER, HoverRow, HoverView, ListRow, ListView, PEEK_CLOSE, PEEK_STAGE, PeekRow, PeekView, PopupRun,
     };

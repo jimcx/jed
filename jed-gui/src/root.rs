@@ -25,6 +25,7 @@ use crate::editor::{EditorElement, Frame, Metrics};
 use crate::field::{FieldKey, Fields};
 use crate::menu;
 use crate::overlay;
+use crate::panel::{PanelElement, PanelState};
 use crate::side::{self, SideState};
 use crate::{font, keys};
 
@@ -59,6 +60,10 @@ pub struct Root {
     pub marked: Option<Marked>,
     /// What the side panel showed last (`None` while hidden), for its drags.
     pub side: Option<SideState>,
+    /// What the bottom panel showed last (`None` while hidden), for its mouse.
+    pub panel: Option<PanelState>,
+    /// A drag that started in the bottom panel is in progress (its moves and release belong to it).
+    pub(crate) panel_drag: bool,
     /// Where the side panel's input fields painted their text (cleared as each frame starts).
     pub fields: Fields,
     /// The Search input a press began a drag in: its moves map to offsets in that field.
@@ -108,6 +113,8 @@ impl Root {
             frame: None,
             marked: None,
             side: None,
+            panel: None,
+            panel_drag: false,
             fields: Fields::default(),
             field_drag: None,
             dialog_drag: false,
@@ -232,6 +239,10 @@ impl Root {
             if what == Pointer::Up {
                 self.field_drag = None;
             }
+            return;
+        }
+        if self.panel_drag {
+            self.panel_pointer(what, position, modifiers, cx);
             return;
         }
         // No side drag is left (its release went elsewhere, outside the window too): a field drag
@@ -500,6 +511,108 @@ impl Root {
         }
     }
 
+    /// A pointer event over the bottom panel, resolved from `self.panel`: presses, a move (the
+    /// scroll bar's hover) and, while a drag started there, its moves and release.
+    pub fn panel_event(
+        &mut self,
+        kind: MouseEventKind,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.panel.clone() else {
+            return;
+        };
+        if matches!(kind, MouseEventKind::Down(_)) {
+            window.focus(&self.focus, cx);
+        }
+        let (x, y) = state.local_cell(position);
+        let target = self.app.panel_target(&state.view, x, y);
+        let point = self.panel_point(&state, x, y);
+        let mut action = MouseAction::new(kind, (point.x, point.y));
+        action.modifiers = keys::modifiers(&modifiers);
+        self.app.panel_mouse(target, point, action);
+        if matches!(kind, MouseEventKind::Down(_)) {
+            self.panel_drag = self.app.panel_dragging();
+        }
+        if kind != MouseEventKind::Moved || self.app.redraw_pending() {
+            self.turn(cx);
+        }
+    }
+
+    /// What a pointer at panel-local cell (`x`, `y`) needs beyond its target: the window row and
+    /// bottom a border drag reads, the cell a terminal drag reads, the scroll bar track a thumb
+    /// drag reads.
+    fn panel_point(&self, state: &PanelState, x: i32, y: i32) -> jed::gui::PanelPoint {
+        let (cx, cy) = (
+            x.clamp(0, i32::from(u16::MAX)) as u16,
+            y.clamp(0, i32::from(u16::MAX)) as u16,
+        );
+        let (bar_along, bar_len) = match &state.view.scrollbar {
+            Some((_, bar)) => (y - i32::from(bar.track.y), bar.track.height),
+            None => (0, 0),
+        };
+        jed::gui::PanelPoint {
+            row: (state.origin_cell.1 + y).clamp(0, i32::from(u16::MAX)) as u16,
+            bottom: state.bottom,
+            x: cx,
+            y: cy,
+            area: state.view.area,
+            bar_along,
+            bar_len,
+        }
+    }
+
+    /// The pointer during a drag that began in the bottom panel, resolved against the last layout.
+    fn panel_pointer(&mut self, what: Pointer, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let kind = match what {
+            Pointer::Drag => MouseEventKind::Drag(jed::gui::crossterm::event::MouseButton::Left),
+            Pointer::Up => MouseEventKind::Up(jed::gui::crossterm::event::MouseButton::Left),
+            _ => return,
+        };
+        let Some(state) = self.panel.clone() else {
+            self.panel_drag = false;
+            return;
+        };
+        let (x, y) = state.local_cell(position);
+        let target = self.app.panel_target(&state.view, x, y);
+        let point = self.panel_point(&state, x, y);
+        let mut action = MouseAction::new(kind, (point.x, point.y));
+        action.modifiers = keys::modifiers(&modifiers);
+        self.app.panel_mouse(target, point, action);
+        if what == Pointer::Up {
+            self.panel_drag = false;
+        }
+        self.turn(cx);
+    }
+
+    /// The wheel over the bottom panel: `notches` (positive: content moves down, scrolling up).
+    pub fn panel_wheel(&mut self, notches: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(state) = self.panel.clone() else {
+            return;
+        };
+        self.wheel_residue += notches;
+        let whole = self.wheel_residue.trunc();
+        self.wheel_residue -= whole;
+        let (x, y) = state.local_cell(position);
+        let kind = if whole > 0. {
+            MouseEventKind::ScrollUp
+        } else {
+            MouseEventKind::ScrollDown
+        };
+        for _ in 0..(whole.abs() as usize).min(30) {
+            let target = self.app.panel_target(&state.view, x, y);
+            let point = self.panel_point(&state, x, y);
+            let mut action = MouseAction::new(kind, (point.x, point.y));
+            action.modifiers = jed::gui::crossterm::event::KeyModifiers::NONE;
+            self.app.panel_mouse(target, point, action);
+        }
+        if whole != 0. {
+            self.turn(cx);
+        }
+    }
+
     /// Drops the typeset previews and sideways scrolls of groups not in `shown` (closed, or
     /// showing another tab).
     pub(crate) fn forget_markdown(&mut self, shown: &[GroupId]) {
@@ -693,8 +806,8 @@ fn ratatui_position(x: i32, y: i32) -> jed::gui::Position {
 }
 
 impl Root {
-    /// The window's cells, and the editor area's (right of the side panel: the cheat sheet and
-    /// the Keyboard Shortcuts view sit over it).
+    /// The window's cells, and the editor area's (right of the side panel, above the bottom
+    /// panel: the cheat sheet and the Keyboard Shortcuts view sit over it).
     pub(crate) fn overlay_areas(&self, m: &Metrics, size: gpui::Size<Pixels>) -> (Rect, Rect) {
         let cols = (f32::from(size.width) / f32::from(m.advance)) as u16;
         let rows = (f32::from(size.height) / f32::from(m.line_height)) as u16;
@@ -703,7 +816,26 @@ impl Root {
             .as_ref()
             .map_or(0.0, |f| f32::from(f.origin.x) / f32::from(m.advance));
         let x = (x.round() as u16).min(cols);
-        (Rect::new(0, 0, cols, rows), Rect::new(x, 0, cols - x, rows))
+        (
+            Rect::new(0, 0, cols, rows),
+            Rect::new(x, 0, cols - x, rows - self.panel_rows(m, size)),
+        )
+    }
+
+    /// The bottom panel's height in rows (0 while hidden, or when the window is too short for it):
+    /// `panel_height` clamped so the editor keeps `MIN_EDITOR_HEIGHT`, the value `render` gives
+    /// the `PanelElement`.
+    fn panel_rows(&self, m: &Metrics, size: gpui::Size<Pixels>) -> u16 {
+        if !self.app.ui.panel_visible {
+            return 0;
+        }
+        let total_rows = (f32::from(size.height) / f32::from(m.line_height)).floor().max(1.) as u16;
+        let max = total_rows.saturating_sub(jed::gui::MIN_EDITOR_HEIGHT);
+        self.app
+            .ui
+            .panel_height
+            .min(max)
+            .max(jed::gui::MIN_PANEL_HEIGHT.min(max))
     }
 
     /// The open overlays as children of `row`.
@@ -767,15 +899,22 @@ impl Render for Root {
             self.side = Some(state);
             row = row.child(panel);
         }
-        let row = row.child(
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(EditorElement::new(cx.entity())),
-        );
         let size = window.viewport_size();
+        // The right column: the editor, then the bottom panel under it (its height in rows,
+        // clamped so the editor keeps `MIN_EDITOR_HEIGHT`).
+        let mut column = div().relative().flex_1().min_w_0().h_full().flex().flex_col();
+        column = column.child(div().flex_1().min_h_0().w_full().child(EditorElement::new(cx.entity())));
+        let rows = self.panel_rows(&metrics, size);
+        if rows > 0 {
+            column = column.child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .h(metrics.line_height * f32::from(rows))
+                    .child(PanelElement::new(cx.entity())),
+            );
+        }
+        let row = row.child(column);
         let cells = (
             (f32::from(size.width) / f32::from(metrics.advance)) as u16,
             (f32::from(size.height) / f32::from(metrics.line_height)) as u16,
