@@ -2997,7 +2997,7 @@ fn open_shell(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, temp
     let (root, mut cx, dir) = open(cx, "hello");
     root.update_in(&mut cx, |r, _, cx| {
         // A deterministic program (not `$SHELL`): the test only needs the run to start.
-        r.app.tasks.shell = "/bin/sh".into();
+        r.app.tasks.shell = jed::gui::fake_shell();
         r.app.demo_shell();
         r.turn(cx);
     });
@@ -3039,6 +3039,7 @@ fn gui_j_b_the_bottom_panel_paints_problems_and_a_task(cx: &mut TestAppContext) 
     assert_eq!(state.view.tabs[0].1, jed::gui::PanelTab::Problems);
 
     let id = root.update_in(&mut cx, |r, _, cx| {
+        r.app.tasks.shell = jed::gui::fake_shell();
         let id = r.app.demo_task();
         r.turn(cx);
         id
@@ -3088,7 +3089,7 @@ fn gui_j_c_the_overlays_stay_over_the_editor_not_the_panel(cx: &mut TestAppConte
 fn open_terminal(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
     let (root, mut cx, dir) = open(cx, "hello");
     root.update_in(&mut cx, |r, _, cx| {
-        r.app.tasks.shell = "/bin/sh".into();
+        r.app.tasks.shell = jed::gui::fake_shell();
         r.app.run_command(Command::NewShell);
         r.turn(cx);
     });
@@ -3142,7 +3143,7 @@ fn gui_j_e_a_shell_in_both_areas_paints_in_one_window(cx: &mut TestAppContext) {
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "hello");
     root.update_in(&mut cx, |r, _, cx| {
-        r.app.tasks.shell = "/bin/sh".into();
+        r.app.tasks.shell = jed::gui::fake_shell();
         r.app.demo_shell();
         r.app.run_command(Command::NewShell);
         r.turn(cx);

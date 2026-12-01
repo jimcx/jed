@@ -1409,10 +1409,10 @@ impl App {
     ) {
         use crossterm::event::{MouseButton, MouseEventKind};
         let dragging = self.drag.is_some();
-        let target = if terminal
-            .is_some_and(|t| y >= i32::from(terminal_y) && y < i32::from(terminal_y) + i32::from(t.size.1))
+        let target = if let Some(t) =
+            terminal.filter(|t| y >= i32::from(terminal_y) && y < i32::from(terminal_y) + i32::from(t.size.1))
         {
-            self.terminal_target(terminal.expect("checked above"), x, y - i32::from(terminal_y))
+            self.terminal_target(t, x, y - i32::from(terminal_y))
         } else {
             self.workspace_target(frame, x, y)
         };

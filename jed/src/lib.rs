@@ -826,6 +826,9 @@ pub mod gui {
     pub use crate::{Loaded, load};
     /// The key and mouse event types `App::handle_event` takes (the patched crossterm).
     pub use crossterm;
+    /// `fakesh` and its prompt, for jed-gui's terminal tests (the `testing` feature).
+    #[cfg(any(test, feature = "testing"))]
+    pub use jterm::testing::{FAKE_PROMPT, fake_shell};
     /// The neutral `Style` the row model uses.
     pub use jtui;
     pub use ratatui::layout::{Position, Rect};
