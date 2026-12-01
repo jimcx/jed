@@ -1,5 +1,5 @@
-//! A Markdown preview tab (`markdown_tab::MarkdownTab`): fitted to the area first (re-rendered
-//! when the width changed), then only the visible rows drawn from the `markdown::Doc`: each span
+//! A Markdown preview tab (`markdown_tab::MarkdownTab`): fitted to the area first (laid out
+//! again when the width changed), then only the visible rows drawn from the `markdown::Doc`: each span
 //! in `Theme::markdown_style` over the `editor` base, code lines filling the whole row on the
 //! `markdown.codeblock` background, scrolled sideways by `left` when a table is wider than the
 //! view, the selection as `editor.selection` and the caret as the terminal cursor (focused group

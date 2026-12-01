@@ -2,8 +2,9 @@
 //! matter) parsed once into the width-independent `Blocks` (`markdown_blocks.rs`, `parse`) and laid
 //! out to a width as lines of styled spans (`layout`). No app state and nothing drawn: spans carry
 //! a theme key (`markdown.*`, see `Theme::dark_plus`) plus bold / italic / strikethrough flags, and
-//! `ui` turns them into styles. `render(text, width)` = `layout(&parse(text), width)`, called again
-//! when the width changes; jed-gui typesets the same `Blocks` in pixels.
+//! `ui` turns them into styles. `parse` runs once per source revision; `layout(&blocks, width)` runs
+//! again on a width change (`MarkdownTab::fit`, `sync_markdown`); `render(text, width)` is a
+//! test-only shorthand for both. jed-gui typesets the same `Blocks` in pixels.
 //!
 //! Code blocks (`Builder::code_block`) are drawn on a background: every span of a code line has
 //! `SpanStyle::block` set (the UI patches the `markdown.codeblock` background under its key's

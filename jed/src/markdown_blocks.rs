@@ -3,7 +3,7 @@
 //! bullet / task lists, fenced and indented code with highlight spans, tables with alignment,
 //! rules, HTML and front matter) whose text is runs of `Inline`s (bold / italic / strikethrough,
 //! inline code, links). `parse` runs once per source revision; a frontend lays the blocks out in
-//! its own units (`markdown::render` into cells for the terminal, jed-gui's typeset layout into
+//! its own units (`markdown::layout` into cells for the terminal, jed-gui's typeset layout into
 //! pixels). No app state and nothing drawn. Each block records its first source line, which is
 //! how a preview follows the source's scroll.
 //!

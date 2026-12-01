@@ -1,10 +1,10 @@
 //! A Markdown preview tab (`group::Tab::Markdown`): the rendered `markdown::Doc` of a text
 //! buffer, read only, with a caret (line, display column) and a selection for movement and copy,
 //! the scroll (rows; columns when a table cannot shrink to the width) and the width it was laid
-//! out at. `ui::markdown` fits it to the area each frame (`fit`: re-renders when the width
-//! changes, clamps the scroll, reveals a moved caret); `app/markdown.rs` runs its commands and
-//! mouse. It keeps a snapshot of the source text (`text`), so a split copy re-renders on its own.
-//! `app/markdown.rs` keeps it in step with the source (re-render after edits, scroll following,
+//! out at. `ui::markdown` fits it to the area each frame (`fit`: lays its `blocks` out again
+//! when the width changes, without re-parsing, clamps the scroll, reveals a moved caret); `app/markdown.rs` runs its commands and
+//! mouse. It keeps a snapshot of the source text (`text`) and its `blocks`, so a split copy lays out on its own.
+//! `app/markdown.rs` keeps it in step with the source (a new parse after edits, scroll following,
 //! source closed); the fields below marked "follow" are that bookkeeping.
 
 use std::path::PathBuf;
@@ -187,7 +187,7 @@ impl MarkdownTab {
         }
     }
 
-    /// Fits to the area drawn: re-renders when `width` changed, clamps the scroll and the
+    /// Fits to the area drawn: lays `blocks` out again when `width` changed, clamps the scroll and the
     /// caret, scrolls a moved caret into view.
     pub fn fit(&mut self, width: usize, height: usize) {
         let width = width.max(1);
