@@ -597,7 +597,8 @@ impl Root {
         if what == Pointer::Up && self.md_drag.take().is_some() {
             return true;
         }
-        if what != Pointer::Down {
+        // A prompt, an overlay or a context menu takes the press like any other tab's.
+        if what != Pointer::Down || self.app.mouse_taken() || self.app.context_menu.is_some() {
             return false;
         }
         let Some((g, area)) = markdown_group_at(frame, position) else {
@@ -633,6 +634,9 @@ impl Root {
     /// The wheel over a Markdown preview scrolls it (sideways with Shift, by tables'
     /// overflow): true when `position` is over one.
     fn markdown_wheel(&mut self, notches: f32, position: Point<Pixels>, modifiers: Modifiers, frame: &Frame) -> bool {
+        if self.app.mouse_taken() || self.app.context_menu.is_some() {
+            return false;
+        }
         let Some((g, area)) = markdown_group_at(frame, position) else {
             return false;
         };

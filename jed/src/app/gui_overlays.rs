@@ -22,7 +22,7 @@ impl App {
     }
 
     /// The mouse is taken: by a prompt or an overlay.
-    pub(super) fn mouse_taken(&self) -> bool {
+    pub fn mouse_taken(&self) -> bool {
         self.prompt.is_some() || self.overlay_open()
     }
 

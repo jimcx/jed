@@ -134,8 +134,8 @@ impl App {
             state.renders += 1;
             let known = (target == m.revision).then(|| m.blocks.clone());
             if text.len() <= SYNC_LIMIT {
-                let doc = markdown::render(&text, width);
                 let blocks = known.unwrap_or_else(|| Arc::new(markdown::parse(&text)));
+                let doc = markdown::layout(&blocks, width);
                 m.apply(text, doc, blocks, width, target);
                 *redraw = true;
             } else if runtime {
@@ -144,8 +144,8 @@ impl App {
                 let (tab, generation) = (m.id, m.generation);
                 let tx = tx.clone();
                 tokio::task::spawn_blocking(move || {
-                    let doc = markdown::render(&text, width);
                     let blocks = known.unwrap_or_else(|| Arc::new(markdown::parse(&text)));
+                    let doc = markdown::layout(&blocks, width);
                     let _ = tx.send(AppEvent::View(super::hex::ViewEvent::MarkdownRendered {
                         tab,
                         generation,

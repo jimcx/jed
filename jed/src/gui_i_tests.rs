@@ -864,4 +864,21 @@ mod banner {
         assert!(app.settle(|a| a.active_buffer().unwrap().rope == "theirs\n").await);
         assert!(app.workspace_frame(100, 30).groups[0].banner.is_none());
     }
+
+    /// A width change lays the blocks out again; it does not parse again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_i_a_width_change_does_not_parse_again() {
+        use crate::markdown_blocks::PARSES;
+        use crate::markdown_preview_tests::{draw, md_app, open_preview};
+        let (_d, _root, mut app) = md_app().await;
+        open_preview(&mut app).await;
+        draw(&mut app, 120, 30);
+        let parsed = PARSES.with(|p| p.get());
+        let width = |app: &crate::app::App| app.active_markdown().map(|m| m.width);
+        app.test_execute(crate::command::Command::FocusNextGroup);
+        let before = width(&app);
+        draw(&mut app, 60, 30);
+        assert_ne!(width(&app), before, "the preview was laid out at a new width");
+        assert_eq!(PARSES.with(|p| p.get()), parsed, "no new parse");
+    }
 }

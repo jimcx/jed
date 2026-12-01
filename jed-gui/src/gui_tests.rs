@@ -2537,6 +2537,8 @@ fn gui_i_the_find_widget_shows_over_a_hex_tab_and_takes_typed_text(cx: &mut Test
     run(&root, &mut cx, Command::OpenFind);
     cx.simulate_input("line");
     cx.run_until_parked();
+    // The hex search counts the matches off-thread (the file has 200 lines).
+    until(&root, &mut cx, |a| a.find.hex.count_label(None) == "? of 200");
     let f = layout(&root, &cx);
     assert!(f.find.is_some(), "the widget is laid out over the hex tab");
     assert_eq!(f.groups[0].content, jed::gui::GroupContent::Hex);
@@ -2935,4 +2937,55 @@ fn gui_i_a_narrow_diff_is_inline_and_the_revert_button_reverts_the_change(cx: &m
     let at = workspace_cell(&root, &cx, editor.x + rect.x + 1, editor.y + rect.y);
     click_at(&mut cx, at);
     until(&root, &mut cx, |a| a.buffers.iter().any(|(_, b)| b.rope == "one\n"));
+}
+
+/// A prompt (or an open context menu) takes the mouse: over a preview a press doesn't select or
+/// focus and the wheel doesn't scroll; a press closes a menu as for other tabs.
+#[gpui::test]
+fn gui_i_markdown_obeys_prompts_and_context_menus(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let long = format!(
+        "{MD}\n{}",
+        (0..60).map(|i| format!("paragraph {i}\n\n")).collect::<String>()
+    );
+    let (root, mut cx, _dir) = open_md(cx, &long);
+    let (g, editor, _) = md_group(&root, &cx);
+    let source = root.read_with(&cx, |r, _| r.app.groups.active);
+    assert_ne!(source, g);
+    let state = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            let m = r.app.groups.get(g).unwrap().active_markdown().unwrap();
+            (m.rich, m.scroll_px, r.app.groups.active)
+        })
+    };
+    let before = state(&root, &cx);
+    let over = md_point(&root, &cx, editor, px(20.), px(20.));
+    // A prompt is open.
+    run(&root, &mut cx, Command::SaveAs);
+    assert!(root.read_with(&cx, |r, _| r.app.prompt.is_some()));
+    click_at(&mut cx, over);
+    wheel_at(&mut cx, over, true);
+    assert_eq!(
+        state(&root, &cx),
+        before,
+        "the prompt swallowed the press and the wheel"
+    );
+    root.update(&mut cx, |r, _| r.app.prompt = None);
+    // A context menu is open (right-click on the source's tab).
+    let frame = layout(&root, &cx);
+    let src = frame.groups.iter().find(|f| f.id == source).unwrap();
+    let at = workspace_cell(&root, &cx, src.tab_bar.hit.tabs[0].x0 + 1, src.bar.y);
+    pointer(&root, &mut cx, Pointer::Right, at);
+    cx.run_until_parked();
+    assert!(
+        root.read_with(&cx, |r, _| r.app.context_menu.is_some()),
+        "the menu opened"
+    );
+    click_at(&mut cx, over);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.context_menu.is_none()),
+        "a press over the preview closes the menu"
+    );
+    assert_eq!(state(&root, &cx).0, before.0, "and starts no selection");
 }

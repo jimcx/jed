@@ -35,7 +35,7 @@ Some *emphasis* and `code` text.\n\n```rust\nfn main() {}\n```\n\n    indented b
 | Left | Right | Wide |\n|:-----|------:|:----:|\n| a | 1 | \u{4e2d}\u{6587} |\n| bb | 22 | x |\n\n\
 - [x] done\n- [ ] todo\n";
 
-async fn md_app() -> (tempfile::TempDir, PathBuf, App) {
+pub(crate) async fn md_app() -> (tempfile::TempDir, PathBuf, App) {
     let (dir, root, state) = dirs();
     fs::write(root.join("README.md"), README).unwrap();
     fs::write(root.join("notes.txt"), "plain\n").unwrap();
@@ -70,14 +70,14 @@ async fn quick_open(app: &mut App, name: &str) {
 }
 
 /// Opens README.md and its preview; returns the source's group id.
-async fn open_preview(app: &mut App) -> crate::layout::GroupId {
+pub(crate) async fn open_preview(app: &mut App) -> crate::layout::GroupId {
     quick_open(app, "README.md").await;
     let source = app.groups.active;
     app.test_execute(Command::OpenMarkdownPreview);
     source
 }
 
-fn draw(app: &mut App, width: u16, height: u16) -> Terminal<TestBackend> {
+pub(crate) fn draw(app: &mut App, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
     term.draw(|f| crate::ui::render(f, app)).unwrap();
     term

@@ -246,8 +246,16 @@ struct Parse {
     table: Option<TableB>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread parsed (a test that a width change doesn't parse again).
+    pub static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Parses `text` into blocks. Blocking (highlights code).
 pub fn parse(text: &str) -> Blocks {
+    #[cfg(test)]
+    PARSES.with(|p| p.set(p.get() + 1));
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS

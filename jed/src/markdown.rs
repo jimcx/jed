@@ -115,6 +115,7 @@ impl Doc {
 }
 
 /// Parses `text` and lays it out to `width` columns (at least 1).
+#[cfg(test)]
 pub fn render(text: &str, width: usize) -> Doc {
     layout(&parse(text), width)
 }

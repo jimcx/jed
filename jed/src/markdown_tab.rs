@@ -105,7 +105,10 @@ impl MarkdownTab {
     /// stale (`App::sync_markdown` renders it in the background).
     pub fn new(source: BufferId, path: Option<PathBuf>, name: String, text: Arc<str>, revision: u64) -> Self {
         let (doc, blocks, revision) = if text.len() <= SYNC_LIMIT {
-            (markdown::render(&text, 80), markdown::parse(&text), revision)
+            {
+                let blocks = markdown::parse(&text);
+                (markdown::layout(&blocks, 80), blocks, revision)
+            }
         } else {
             (Doc::default(), Blocks::default(), u64::MAX)
         };
@@ -192,7 +195,7 @@ impl MarkdownTab {
         self.view_width = width;
         // A big document is laid out again in the background (`App::sync_markdown`).
         if width != self.width && self.text.len() <= SYNC_LIMIT {
-            self.doc = markdown::render(&self.text, width);
+            self.doc = markdown::layout(&self.blocks, width);
             self.width = width;
         }
         let last = self.doc.lines.len().saturating_sub(1);
