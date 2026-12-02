@@ -23,7 +23,7 @@ use crate::diff_rows::{DiffRows, diff_rows};
 use crate::edit::WordWrap;
 use crate::editor_rows::{EditorRows, Overlay, editor_rows};
 use crate::explorer_rows::{ExplorerRow, explorer_rows};
-use crate::find_rows::{self, FindView, find_view};
+use crate::find_rows::{FindView, find_view};
 use crate::hex_rows::{HexRows, Overlay as HexOverlay, hex_rows};
 use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
@@ -1519,12 +1519,18 @@ impl App {
         })
     }
 
+    /// The open find widget's content (its inputs, toggles, count and message); the frontend
+    /// sizes and places it and tells `group_content` how many rows it covers.
+    pub fn find_view(&self) -> Option<FindView> {
+        find_view(self)
+    }
+
     /// Lays group `group`'s content out in `cols` x `rows` cells (local origin): its
-    /// changed-on-disk banner (the first row), the find widget and its pad, the scroll bars and
-    /// marks column, and the rows. What the frontend measured is `editor`; the rows are in
-    /// `content_area`. `None` for a Markdown preview or the splash: the frontend typesets or
-    /// paints those itself.
-    pub fn group_content(&mut self, group: GroupId, cols: u16, rows: u16) -> Option<GroupContentFrame> {
+    /// changed-on-disk banner (the first row), the find widget and the rows it covers
+    /// (`find_pad` editor rows, from the frontend), the scroll bars and marks column, and the
+    /// rows. What the frontend measured is `editor`; the rows are in `content_area`. `None` for a
+    /// Markdown preview or the splash: the frontend typesets or paints those itself.
+    pub fn group_content(&mut self, group: GroupId, cols: u16, rows: u16, find_pad: u16) -> Option<GroupContentFrame> {
         let content = self.group_content_kind(group)?;
         if matches!(content, GroupContent::Splash | GroupContent::Markdown) {
             return None;
@@ -1550,10 +1556,10 @@ impl App {
         if active {
             let g = self.groups.get(group)?;
             if g.active_diff().is_some() {
-                find = find_view(self, editor);
+                find = find_view(self);
             } else if g.active_tab().is_some() || g.active_hex().is_some() {
-                find = find_view(self, editor);
-                let pad = find_rows::pad(self, editor).min(editor.height.saturating_sub(1));
+                find = find_view(self);
+                let pad = find_pad.min(editor.height.saturating_sub(1));
                 editor.y += pad;
                 editor.height -= pad;
             }
@@ -2195,14 +2201,11 @@ impl App {
             .map(|m| crate::context_menu::menu_view(m, &self.keymap))
     }
 
-    /// The open prompt laid out over a window of `cols` x `rows` cells.
-    pub fn dialog_view(&self, cols: u16, rows: u16) -> Option<crate::dialog_rows::DialogView> {
+    /// The open prompt's content (its lines, buttons and input); the frontend sizes and centres
+    /// the box.
+    pub fn dialog_view(&self) -> Option<crate::dialog_rows::DialogView> {
         let prompt = self.prompt.as_ref()?;
-        Some(crate::dialog_rows::dialog_view(
-            self,
-            prompt,
-            Rect::new(0, 0, cols, rows),
-        ))
+        Some(crate::dialog_rows::dialog_view(self, prompt))
     }
 
     /// A press on a prompt's button: its key goes through the same path as typing it.

@@ -565,29 +565,7 @@ struct TestLayout {
     groups: Vec<LayoutGroup>,
     dividers: Vec<TestDivider>,
     popups: jed::gui::EditorPopups,
-    find: Option<jed::gui::FindView>,
     size: (u16, u16),
-}
-
-/// A find view whose cells are moved by (`dx`, `dy`).
-fn offset_find(mut v: jed::gui::FindView, dx: u16, dy: u16) -> jed::gui::FindView {
-    let at = |r: &mut jed::gui::Rect| {
-        r.x += dx;
-        r.y += dy;
-    };
-    at(&mut v.rect);
-    at(&mut v.query);
-    if let Some(r) = &mut v.replace {
-        at(r);
-    }
-    for t in &mut v.toggles {
-        at(&mut t.rect);
-    }
-    v.count_at = (v.count_at.0 + dx, v.count_at.1 + dy);
-    if let Some((_, row)) = &mut v.error {
-        *row += dy;
-    }
-    v
 }
 
 /// The window position of the middle of the active group's editor cell (`x`, `y`), counted from
@@ -668,18 +646,10 @@ fn layout(root: &Entity<Root>, cx: &VisualTestContext) -> TestLayout {
             .iter()
             .map(|d| TestDivider { rect: cell(d.line) })
             .collect();
-        let find = f.find.as_ref().map(|(v, _)| v.clone()).map(|v| {
-            let base = groups
-                .iter()
-                .find(|g| g.active)
-                .map_or(jed::gui::Rect::new(0, 0, 0, 0), |g| g.rect);
-            offset_find(v, base.x, base.y)
-        });
         TestLayout {
             groups,
             dividers,
             popups: f.popups.clone(),
-            find,
             size: f.window_cells,
         }
     })
@@ -1868,14 +1838,21 @@ fn gui_h_completion_list_is_placed_from_the_cursor_cell_and_a_click_accepts(cx: 
     let v = f.popups.completion.clone().expect("the list is laid out");
     let g = f.groups.iter().find(|g| g.active).unwrap();
     let hit = layouts(&root, &cx).get(g.id).expect("the group's grid").grid;
-    // The word `al` starts at the text area's left: the labels sit under it.
-    assert_eq!(v.inner.x + 2, g.editor.x + hit.gutter_cols as u16);
-    // The pointer on a row's pixel lands on that cell.
-    let second = workspace_cell(&root, &cx, v.inner.x + 3, v.inner.y + 1);
-    let cell = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().window_cell_at(second));
-    assert_eq!(cell, (i32::from(v.inner.x + 3), i32::from(v.inner.y + 1)));
-    let label: String = v.rows[1].runs.iter().map(|r| r.text.as_str()).collect();
-    click_at(&mut cx, second);
+    // The word `al` starts at the text area's left on the last line.
+    assert_eq!(v.cell.0, hit.gutter_cols as u16);
+    let len = root.read_with(&cx, |r, _| r.app.active_buffer().unwrap().rope.len());
+    assert_eq!(v.at.0, len - 2, "the word's first byte");
+    let label: String = v.content.rows[1].runs.iter().map(|r| r.text.as_str()).collect();
+    // A press on the second row accepts it (the row element's target).
+    root.update_in(&mut cx, |r, _, cx| {
+        r.popup_press(
+            jed::gui::MouseTarget::Completion { row: Some(1) },
+            Point::default(),
+            1,
+            cx,
+        );
+    });
+    cx.run_until_parked();
     assert!(root.read_with(&cx, |r, _| r.app.completion.popup.is_none()));
     assert!(text(&root, &cx).ends_with(&format!("\n{label}")), "{label} inserted");
 }
@@ -1886,22 +1863,22 @@ fn gui_h_the_wheel_scrolls_the_completion_list_and_not_theeditor(cx: &mut TestAp
     let _entered = rt.enter();
     let (root, mut cx, _dir) = completing(cx);
     let v = layout(&root, &cx).popups.completion.clone().unwrap();
-    assert_eq!(v.top, 0);
-    let inside = workspace_cell(&root, &cx, v.inner.x + 3, v.inner.y + 1);
+    assert_eq!(v.content.top, 0);
     let top = |root: &Entity<Root>, cx: &mut VisualTestContext| {
         root.update(cx, |r, _| r.app.active_mut().map_or(0, |(_, v)| v.top_line()))
     };
     let before = top(&root, &mut cx);
-    root.update_in(&mut cx, |r, _, cx| r.wheel(0., -6.0, inside, Modifiers::default(), cx));
+    root.update_in(&mut cx, |r, _, cx| {
+        r.popup_wheel(jed::gui::MouseTarget::Completion { row: None }, 0., -6., cx);
+    });
     cx.run_until_parked();
     let after = layout(&root, &cx).popups.completion.clone().expect("still open");
-    assert!(after.top > 0, "the list scrolled");
+    assert!(after.content.top > 0, "the list scrolled");
     assert_eq!(top(&root, &mut cx), before, "the editor did not");
 }
 
 #[gpui::test]
 fn gui_h_hover_is_laid_out_above_its_anchor_and_scrolls_with_the_wheel(cx: &mut TestAppContext) {
-    use jed::gui::HoverRow;
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, &"word\n".repeat(30));
@@ -1922,21 +1899,30 @@ fn gui_h_hover_is_laid_out_above_its_anchor_and_scrolls_with_the_wheel(cx: &mut 
     cx.run_until_parked();
     let f = layout(&root, &cx);
     let v = f.popups.hover.clone().expect("the hover is laid out");
-    assert!(v.more_below && !v.more_above);
-    let cursor_row = f.groups.iter().find(|g| g.active).unwrap().editor.y + 20;
-    assert!(
-        (cursor_row..=cursor_row + 1).contains(&(v.rect.y + v.rect.height)),
-        "above the anchor's row"
-    );
-    let inside = workspace_cell(&root, &cx, v.inner.x + 2, v.inner.y + 1);
-    root.update_in(&mut cx, |r, _, cx| r.wheel(0., -3.0, inside, Modifiers::default(), cx));
+    assert!(v.content.more_below && !v.content.more_above);
+    // The anchor is the cursor's byte and its row in the group's text area.
+    assert_eq!(v.cell.1, 20, "the cursor's row");
+    let at = root.update(&mut cx, |r, _| r.app.active_mut().unwrap().1.selections.primary().head);
+    assert_eq!(v.at, at);
+    root.update_in(&mut cx, |r, _, cx| {
+        r.popup_wheel(jed::gui::MouseTarget::Hover { link: false }, 0., -3., cx);
+    });
     cx.run_until_parked();
     let v = layout(&root, &cx).popups.hover.clone().unwrap();
-    assert!(v.more_above, "scrolled");
-    let HoverRow::Text(runs) = &v.rows[0] else {
-        panic!("text")
-    };
-    assert_ne!(runs[0].text, "hover row 0");
+    let (top, rows, shown) = root.read_with(&cx, |r, _| {
+        let p = r.app.hover.popup.as_ref().expect("still open");
+        (p.top, p.rows, p.shown)
+    });
+    assert!(top > 0, "scrolled: top {top} of {rows}, {shown} shown");
+    assert!(v.content.more_above, "scrolled");
+    assert!(
+        v.content.lines[v.content.top]
+            .runs
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect::<String>()
+            != "hover row 0"
+    );
 }
 
 // gui-h2: the editor's context menu at the press pixel, the quick diff peek, the tab tooltip and
@@ -1960,18 +1946,17 @@ fn gui_h_a_right_press_in_theeditor_opens_the_menu_at_the_pixel(cx: &mut TestApp
 
 #[gpui::test]
 fn gui_h_the_find_widget_pads_theeditor_and_takes_toggle_and_input_presses(cx: &mut TestAppContext) {
+    use jed::gui::{FindField, FindPart};
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "alpha beta alpha\n");
-    let before = layout(&root, &cx).groups[0].editor;
     run(&root, &mut cx, Command::OpenFind);
     cx.simulate_keystrokes("a l p h a");
     cx.run_until_parked();
-    let f = layout(&root, &cx);
-    let v = f.find.clone().expect("the widget is laid out");
-    assert_eq!(f.groups[0].editor.y, before.y + 1, "the text starts under the widget");
-    // The widget itself sits at the content's top, where its pad is, not at the padded rows.
-    let (widget, content_top) = root.read_with(&cx, |r, _| {
+    let v = root.read_with(&cx, |r, _| r.app.find_view().expect("the widget is open"));
+    assert_eq!(v.query_text.text, "alpha");
+    // The widget's pixel height in the UI font decides the rows the text gives up.
+    let (pad, rows_top, expected) = root.read_with(&cx, |r, _| {
         let f = r.frame.as_ref().expect("the workspace has painted");
         let g = f
             .area
@@ -1979,47 +1964,34 @@ fn gui_h_the_find_widget_pads_theeditor_and_takes_toggle_and_input_presses(cx: &
             .iter()
             .find(|g| g.model.active_group)
             .expect("a focused group");
-        (f.find.as_ref().expect("the widget").1, g.rect.origin)
+        // The rows start below the content top by the pad the widget's pixel height covers.
+        let pad = ((g.editor_origin.y - g.rect.origin.y) / f.metrics.line_height)
+            .round()
+            .max(1.) as u16;
+        (
+            pad,
+            g.editor_origin.y,
+            g.rect.origin.y + f.metrics.line_height * pad as f32,
+        )
     });
-    assert_eq!(
-        widget, content_top,
-        "the widget sits at the content top, not the text top"
-    );
-    let (rows_top, content_top, row) = root.read_with(&cx, |r, _| {
-        let f = r.frame.as_ref().expect("the workspace has painted");
-        let g = f
-            .area
-            .groups
-            .iter()
-            .find(|g| g.model.active_group)
-            .expect("a focused group");
-        (g.editor_origin.y, g.rect.origin.y, f.metrics.line_height)
-    });
-    assert_eq!(rows_top, content_top + row, "the rows start under the widget's pad");
+    assert!(pad >= 1, "the widget's rows push the text down");
+    assert_eq!(rows_top, expected, "the rows start below the content top");
 
-    // The case toggle takes a press at its cell's pixel.
-    let t = v.toggles[0].rect;
-    let at = workspace_cell(&root, &cx, t.x, t.y);
-    click_at(&mut cx, at);
+    // A toggle press (its element's target) flips the option.
+    root.update_in(&mut cx, |r, _, cx| {
+        r.find_press(FindPart::Toggle(0), Point::default(), false, 1, cx);
+    });
     assert!(root.read_with(&cx, |r, _| r.app.find_options.case_sensitive));
 
-    // A press at the query's left edge puts the caret at 0, past its text at the end; the
-    // fields registered where the text painted, so the offsets come from the shaped line.
-    let q = v.query;
-    let left = workspace_cell(&root, &cx, q.x, q.y) - point(gpui::px(2.), gpui::px(0.));
-    let right = workspace_cell(&root, &cx, q.x + q.width - 1, q.y);
-    let caret = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.find.query.cursor);
-    click_at(&mut cx, left);
-    assert_eq!(caret(&root, &cx), 0);
-    click_at(&mut cx, right);
-    assert_eq!(caret(&root, &cx), 5);
-    // A drag from the left edge to a point past the text selects it all.
-    press(&mut cx, left, 1);
-    cx.simulate_mouse_move(right, gpui::MouseButton::Left, Modifiers::default());
-    release(&mut cx, right);
-    cx.run_until_parked();
-    let selection = root.read_with(&cx, |r, _| r.app.find.query.selection());
-    assert_eq!(selection, Some(0..5));
+    // An input press puts the caret at the offset the field's paint mapped.
+    root.update_in(&mut cx, |r, _, cx| {
+        r.find_press(FindPart::Input(FindField::Find, 0), Point::default(), false, 1, cx);
+    });
+    assert_eq!(root.read_with(&cx, |r, _| r.app.find.query.cursor), 0);
+    root.update_in(&mut cx, |r, _, cx| {
+        r.find_press(FindPart::Input(FindField::Find, 5), Point::default(), false, 1, cx);
+    });
+    assert_eq!(root.read_with(&cx, |r, _| r.app.find.query.cursor), 5);
 }
 
 #[gpui::test]
@@ -2045,9 +2017,17 @@ fn gui_h_the_peek_closes_with_its_x_and_the_tab_tooltip_shows_after_the_rest(cx:
         .popups
         .peek
         .expect("the peek opened below the change");
-    assert_eq!(v.rows.len(), 2, "one removed line, one added");
-    let close = workspace_cell(&root, &cx, v.close.x + 1, v.close.y);
-    click_at(&mut cx, close);
+    assert_eq!(v.content.rows.len(), 2, "one removed line, one added");
+    assert_eq!(v.line, 0, "anchored on the change's line");
+    // The close button (its element's target).
+    root.update_in(&mut cx, |r, _, cx| {
+        r.popup_press(
+            jed::gui::MouseTarget::QuickDiff(jed::gui::PeekPart::Close),
+            Point::default(),
+            1,
+            cx,
+        );
+    });
     assert!(root.read_with(&cx, |r, _| r.app.quick_diff.peek.is_none()));
     assert!(layout(&root, &cx).popups.peek.is_none());
 
@@ -2058,8 +2038,8 @@ fn gui_h_the_peek_closes_with_its_x_and_the_tab_tooltip_shows_after_the_rest(cx:
     cx.run_until_parked();
     until(&root, &mut cx, |a| a.tab_tip.shown.is_some());
     cx.run_until_parked();
-    let (rect, text) = layout(&root, &cx).popups.tab_tip.expect("the tooltip");
-    assert_eq!((text.as_str(), rect.x, rect.y), ("a.txt", x0, bar.y + 1));
+    let tip = layout(&root, &cx).popups.tab_tip.expect("the tooltip");
+    assert_eq!((tip.text.as_str(), tip.index), ("a.txt", 0));
 }
 
 /// Typed text reaches the find widget through the input handler (what a real window sends for
@@ -2089,17 +2069,25 @@ fn window_cell(root: &Entity<Root>, cx: &VisualTestContext, x: u16, y: u16) -> P
     })
 }
 
-/// The prompt as laid out for this window.
+/// The prompt's content for this window.
 fn dialog_view(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::DialogView {
+    root.read_with(cx, |r, _| r.app.dialog_view().expect("a prompt is open"))
+}
+
+/// The dialog box's pixels for a view of `lines` rows, as `dialog::dialog` lays it out.
+fn dialog_bounds(root: &Entity<Root>, cx: &mut VisualTestContext, lines: usize) -> gpui::Bounds<Pixels> {
     let size = cx.update(|window, _| window.viewport_size());
-    root.read_with(cx, |r, _| {
-        let m = &r.frame.as_ref().unwrap().metrics;
-        r.app
-            .dialog_view(
-                (f32::from(size.width) / f32::from(m.advance)) as u16,
-                (f32::from(size.height) / f32::from(m.line_height)) as u16,
-            )
-            .expect("a prompt is open")
+    root.read_with(cx, |_, _| {
+        let avail = (size.width - gpui::px(32.)).max(gpui::px(0.));
+        let width = gpui::px(crate::style::DIALOG_MAX_W)
+            .min(avail)
+            .max(gpui::px(crate::style::DIALOG_MIN_W).min(avail));
+        let height = (gpui::px(crate::style::UI_ROW_H) * lines as f32 + gpui::px(2. * crate::style::BOX_PAD))
+            .min((size.height - gpui::px(32.)).max(gpui::px(0.)));
+        gpui::Bounds::new(
+            point((size.width - width) / 2., (size.height - height) / 2.),
+            gpui::size(width, height),
+        )
     })
 }
 
@@ -2118,25 +2106,16 @@ fn gui_h_a_dialog_takes_button_presses_and_swallows_the_mouse(cx: &mut TestAppCo
 
     // A click on the editor under the dialog (outside its box) does nothing.
     let before = text(&root, &cx);
-    let outside = window_cell(&root, &cx, v.rect.x + v.rect.width + 2, v.rect.y + 1);
+    let b = dialog_bounds(&root, &mut cx, v.lines.len());
+    let outside = b.origin + point(b.size.width + gpui::px(4.), gpui::px(4.));
     click_at(&mut cx, outside);
     assert!(root.read_with(&cx, |r, _| r.app.prompt.is_some()));
     assert_eq!(text(&root, &cx), before);
 
-    // The Cancel button: its cell is the row's centring plus the pieces before it.
-    let row = v.lines.iter().position(|l| l.buttons().next().is_some()).unwrap();
-    let line = &v.lines[row];
+    // The Cancel button: its own element sends its key (the same path as typing it).
     let cancel = jed::gui::crossterm::event::KeyCode::Char('C');
-    let before_it: usize = line
-        .pieces
-        .iter()
-        .take_while(|p| p.press != Some(cancel))
-        .map(|p| p.text.chars().count())
-        .sum();
-    let pad = (usize::from(v.rect.width) - 2 - line.width()) / 2;
-    let x = v.rect.x + 1 + (pad + before_it) as u16;
-    let at = window_cell(&root, &cx, x, v.rect.y + 1 + row as u16);
-    click_at(&mut cx, at);
+    assert!(v.lines.iter().any(|l| l.buttons().any(|p| p.press == Some(cancel))));
+    root.update_in(&mut cx, |r, _, cx| r.dialog_press(cancel, cx));
     assert!(root.read_with(&cx, |r, _| r.app.prompt.is_none()));
     assert_eq!(
         root.read_with(&cx, |r, _| r.app.group().tabs.len()),
@@ -2160,8 +2139,13 @@ fn gui_h_the_name_prompt_field_takes_typing_and_a_press(cx: &mut TestAppContext)
     let input = v.input.clone().expect("the field is laid out");
     assert!(input.field.text.contains("zz"), "{:?}", input.field.text);
     // A press at the field's left edge puts the caret at 0.
-    let left = window_cell(&root, &cx, input.rect.x, input.rect.y) - point(gpui::px(2.), gpui::px(0.));
-    click_at(&mut cx, left);
+    let b = dialog_bounds(&root, &mut cx, v.lines.len());
+    let field_x = b.origin.x + gpui::px(crate::style::BOX_PAD + 4.);
+    let field_y = b.origin.y + gpui::px(crate::style::BOX_PAD) + gpui::px(crate::style::UI_ROW_H) * input.row as f32;
+    click_at(
+        &mut cx,
+        point(field_x + gpui::px(1.), field_y + gpui::px(crate::style::UI_ROW_H / 2.)),
+    );
     let v = dialog_view(&root, &mut cx);
     assert_eq!(v.input.unwrap().field.cursor, 0);
 }
@@ -2179,11 +2163,18 @@ fn gui_h_dragging_in_the_name_prompt_field_selects(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let v = dialog_view(&root, &mut cx);
     let input = v.input.clone().expect("the field is laid out");
-    let left = window_cell(&root, &cx, input.rect.x, input.rect.y) - point(gpui::px(2.), gpui::px(0.));
+    let b = dialog_bounds(&root, &mut cx, v.lines.len());
+    let field_x = b.origin.x + gpui::px(crate::style::BOX_PAD + 4.);
+    let field_w = b.size.width - gpui::px(2. * crate::style::BOX_PAD);
+    let field_y = b.origin.y + gpui::px(crate::style::BOX_PAD) + gpui::px(crate::style::UI_ROW_H) * input.row as f32;
+    let left = point(field_x + gpui::px(1.), field_y + gpui::px(crate::style::UI_ROW_H / 2.));
     press(&mut cx, left, 1);
     assert!(root.read_with(&cx, |r, _| r.dialog_drag));
     // Far right and below the field: the end of the text.
-    let far = window_cell(&root, &cx, input.rect.x + input.rect.width - 1, input.rect.y + 3);
+    let far = point(
+        field_x + field_w - gpui::px(1.),
+        field_y + gpui::px(crate::style::UI_ROW_H * 2.),
+    );
     pointer(&root, &mut cx, Pointer::Drag, far);
     let f = dialog_view(&root, &mut cx).input.unwrap().field;
     assert_eq!(f.selection, Some(0..f.text.len()), "{f:?}");
@@ -2204,19 +2195,38 @@ fn overlay_areas(root: &Entity<Root>, cx: &mut VisualTestContext) -> (jed::gui::
     root.read_with(cx, |r, _| r.overlay_areas(&r.frame.as_ref().unwrap().metrics, size))
 }
 
+/// The palette's content, as `Root::render` asks for it.
 fn palette_view(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::PaletteView {
-    let (window, _) = overlay_areas(root, cx);
-    root.update(cx, |r, _| r.app.palette_view(window).expect("the palette is open"))
+    root.update(cx, |r, _| {
+        r.app.palette_view(jed::gui::PALETTE_ROWS).expect("the palette is open")
+    })
 }
 
+/// The Keyboard Shortcuts view's content, as `Root::render` asks for it.
 fn keys_pane(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::KeysPane {
     let (_, editor) = overlay_areas(root, cx);
-    root.update(cx, |r, _| r.app.keys_pane(editor).expect("the view is open"))
+    let m = root.read_with(cx, |r, _| r.frame.as_ref().unwrap().metrics.clone());
+    let rows = ((f32::from(editor.height) * f32::from(m.line_height)
+        - 3. * crate::style::UI_ROW_H
+        - 2. * crate::style::BOX_PAD)
+        / crate::style::UI_ROW_H)
+        .floor()
+        .max(1.) as usize;
+    root.update(cx, |r, _| r.app.keys_pane(rows).expect("the view is open"))
 }
 
 fn cheat_view(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::CheatView {
     let (_, editor) = overlay_areas(root, cx);
-    root.update(cx, |r, _| r.app.cheat_sheet_view(editor).expect("the sheet is open"))
+    let m = root.read_with(cx, |r, _| r.frame.as_ref().unwrap().metrics.clone());
+    let width = f32::from(editor.width) * f32::from(m.advance);
+    let height = f32::from(editor.height) * f32::from(m.line_height);
+    let max_columns = (width / 240.).floor().max(1.) as usize;
+    let rows = ((height - crate::style::UI_ROW_H - 2. * crate::style::BOX_PAD) / crate::style::UI_ROW_H)
+        .floor()
+        .max(1.) as usize;
+    root.update(cx, |r, _| {
+        r.app.cheat_sheet_view(max_columns, rows).expect("the sheet is open")
+    })
 }
 
 /// One wheel step at `at`: `down` scrolls the content up.
@@ -2245,27 +2255,36 @@ fn gui_h_the_palette_takes_typing_row_clicks_and_the_wheel(cx: &mut TestAppConte
     run(&root, &mut cx, Command::ShowCommands);
     let v = palette_view(&root, &mut cx);
     assert_eq!(v.rows.len(), 14);
-    // The wheel over the box scrolls the list.
-    let over = window_cell(&root, &cx, v.rect.x + 5, v.rect.y + 5);
-    wheel_at(&mut cx, over, true);
+    // The wheel over the box scrolls the list (the backdrop's own handler, reached through the
+    // box's children).
+    let (boxed, _) = palette_box(&mut cx);
+    wheel_at(&mut cx, boxed + point(gpui::px(10.), gpui::px(10.)), true);
     assert!(root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().scroll) > 0);
     // So does the wheel outside the box (the palette has every event).
-    let far = window_cell(&root, &cx, 1, 20);
-    wheel_at(&mut cx, far, false);
+    wheel_at(&mut cx, point(gpui::px(1.), gpui::px(20.)), false);
     assert_eq!(root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().scroll), 0);
 
     type_in(&root, &mut cx, "Keyboard Cheat");
     let v = palette_view(&root, &mut cx);
-    let (i, row) = v
+    let (_, row) = v
         .rows
         .iter()
         .enumerate()
         .find(|(_, r)| r.label.iter().any(|x| x.text.contains("Cheat")) || r.label.iter().any(|x| x.hit))
         .expect("the command is listed");
     assert!(row.label.iter().any(|r| r.hit));
-    let hint = u16::from(v.hint.is_some());
-    let at = window_cell(&root, &cx, v.rect.x + 4, v.rect.y + 2 + hint + i as u16);
-    click_at(&mut cx, at);
+    // The row's own element sends its index (the palette target).
+    let index = row.index;
+    root.update_in(&mut cx, |r, _, cx| {
+        r.overlay_press(
+            crate::overlay::Kind::Palette,
+            crate::overlay::Part::Row(index),
+            Point::default(),
+            false,
+            1,
+            cx,
+        );
+    });
     assert!(
         root.read_with(&cx, |r, _| r.app.palette.is_none()),
         "the row was accepted"
@@ -2285,6 +2304,16 @@ fn gui_h_the_palette_takes_typing_row_clicks_and_the_wheel(cx: &mut TestAppConte
     assert_eq!(text(&root, &cx), before);
 }
 
+/// The palette box's pixels and width (top centre, as `overlay::palette` places it).
+fn palette_box(cx: &mut VisualTestContext) -> (Point<Pixels>, Pixels) {
+    let size = cx.update(|window, _| window.viewport_size());
+    let width = gpui::px(crate::style::PALETTE_W).min(size.width - gpui::px(32.));
+    (
+        point((size.width - width) / 2., gpui::px(crate::style::PALETTE_TOP)),
+        width,
+    )
+}
+
 /// A press in the palette's input places the caret and a drag selects, also off the box.
 #[gpui::test]
 fn gui_h_the_palette_input_takes_a_press_and_a_drag(cx: &mut TestAppContext) {
@@ -2295,14 +2324,21 @@ fn gui_h_the_palette_input_takes_a_press_and_a_drag(cx: &mut TestAppContext) {
     type_in(&root, &mut cx, "hello");
     let v = palette_view(&root, &mut cx);
     assert!(v.field.text.ends_with("hello") && v.placeholder.is_empty());
-    let left = window_cell(&root, &cx, v.rect.x + 1, v.rect.y + 1) - point(gpui::px(3.), gpui::px(0.));
+    let (b, width) = palette_box(&mut cx);
+    let left = b + point(
+        gpui::px(crate::style::BOX_PAD + 4. + 1.),
+        gpui::px(crate::style::BOX_PAD + crate::style::UI_ROW_H / 2.),
+    );
     press(&mut cx, left, 1);
     assert_eq!(
         root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().field.cursor),
         0
     );
     assert!(root.read_with(&cx, |r, _| r.app.overlay_dragging()));
-    let far = window_cell(&root, &cx, v.rect.x + v.rect.width - 2, v.rect.y + 9);
+    let far = b + point(
+        width - gpui::px(8.),
+        gpui::px(crate::style::BOX_PAD + crate::style::UI_ROW_H * 2.),
+    );
     pointer(&root, &mut cx, Pointer::Drag, far);
     let f = root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().field.selection());
     assert_eq!(f.map(|s| s.start), Some(0), "the drag selected to the end");
@@ -2327,17 +2363,14 @@ fn gui_h_the_cheat_sheet_scrolls_and_closes(cx: &mut TestAppContext) {
     cx.run_until_parked();
     run(&root, &mut cx, Command::CheatSheet);
     let v = cheat_view(&root, &mut cx);
-    assert!(root.read_with(&cx, |r, _| r.app.cheat_sheet.is_some()));
-    let inside = window_cell(&root, &cx, v.rect.x + 4, v.rect.y + 3);
+    assert!(!v.columns.is_empty() && root.read_with(&cx, |r, _| r.app.cheat_sheet.is_some()));
+    // The box is centred over the editor area: the wheel over it scrolls the sheet.
+    let size = cx.update(|window, _| window.viewport_size());
+    let inside = point(size.width / 2., size.height / 2.);
     wheel_at(&mut cx, inside, true);
     let top = root.read_with(&cx, |r, _| r.app.cheat_sheet.as_ref().unwrap().top);
     assert!(top > 0, "the wheel scrolled the sheet");
-    // A press on the bar's track below its thumb pages down.
-    let below = window_cell(&root, &cx, v.track.x, v.track.y + v.track.height - 1);
-    click_at(&mut cx, below);
-    let paged = root.read_with(&cx, |r, _| r.app.cheat_sheet.as_ref().unwrap().top);
-    assert!(paged > top, "{paged} > {top}");
-    // A click inside the box keeps it.
+    // A click inside the centred box keeps it.
     click_at(&mut cx, inside);
     assert!(root.read_with(&cx, |r, _| r.app.cheat_sheet.is_some()));
     // Outside it (the activity bar, left of the editor area) closes it.
@@ -2346,8 +2379,8 @@ fn gui_h_the_cheat_sheet_scrolls_and_closes(cx: &mut TestAppContext) {
     assert!(root.read_with(&cx, |r, _| r.app.cheat_sheet.is_none()));
 }
 
-/// The Keyboard Shortcuts view: shown with its columns, a row click selects it, the wheel and
-/// the bar scroll it, the record hint replaces the search text, a click outside closes it.
+/// The Keyboard Shortcuts view: shown with its rows, a row click selects it, the wheel scrolls
+/// it, the record hint replaces the search text, a click outside closes it.
 #[gpui::test]
 fn gui_h_the_keyboard_shortcuts_view_selects_scrolls_and_closes(cx: &mut TestAppContext) {
     let rt = runtime();
@@ -2355,23 +2388,27 @@ fn gui_h_the_keyboard_shortcuts_view_selects_scrolls_and_closes(cx: &mut TestApp
     let (root, mut cx, _dir) = open(cx, "hello\n");
     run(&root, &mut cx, Command::KeyboardShortcuts);
     let v = keys_pane(&root, &mut cx);
-    assert!(v.rows.len() > 5 && v.columns.title_w > 0);
-    let row = &v.rows[2];
-    let at = window_cell(&root, &cx, v.rows_rect.x + 3, v.rows_rect.y + 2);
-    click_at(&mut cx, at);
+    assert!(v.rows.len() > 5);
+    let row = v.rows[2].clone();
+    root.update_in(&mut cx, |r, _, cx| {
+        r.overlay_press(
+            crate::overlay::Kind::Keys,
+            crate::overlay::Part::Row(row.index),
+            Point::default(),
+            false,
+            1,
+            cx,
+        );
+    });
     assert_eq!(
         root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().selected),
         row.index
     );
+    let (_, editor) = overlay_areas(&root, &mut cx);
+    let at = window_cell(&root, &cx, editor.x + editor.width / 2, editor.y + editor.height / 2);
     wheel_at(&mut cx, at, true);
     let top = root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().top);
     assert!(top > 0, "the wheel scrolled the list");
-    let below = window_cell(&root, &cx, v.track.x, v.track.y + v.track.height - 1);
-    click_at(&mut cx, below);
-    assert!(
-        root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().top) > top,
-        "the bar paged"
-    );
     root.update(&mut cx, |r, _| r.app.keys.as_mut().unwrap().record = true);
     assert!(keys_pane(&root, &mut cx).record);
     // The side panel's activity bar is under the overlay's backdrop: a click there closes the
@@ -2425,15 +2462,21 @@ fn gui_h_the_hovers_quick_fix_link_opens_the_code_action_list(cx: &mut TestAppCo
     });
     cx.run_until_parked();
     let v = layout(&root, &cx).popups.hover.clone().expect("the hover is drawn");
-    let link = v.link.expect("it has the Quick Fix row");
-    let at = workspace_cell(&root, &cx, v.inner.x + 2, v.inner.y + link as u16);
-    click_at(&mut cx, at);
+    assert!(v.content.link.is_some(), "it has the Quick Fix row");
+    root.update_in(&mut cx, |r, _, cx| {
+        r.popup_press(jed::gui::MouseTarget::Hover { link: true }, Point::default(), 1, cx);
+    });
     assert!(
         root.read_with(&cx, |r, _| r.app.hover.popup.is_none()),
         "the hover closed"
     );
     let list = layout(&root, &cx).popups.code_actions.clone().expect("the list opened");
-    assert!(list.rows.iter().any(|r| format!("{r:?}").contains("Make it right")));
+    assert!(
+        list.content
+            .rows
+            .iter()
+            .any(|r| r.runs.iter().any(|run| run.text.contains("Make it right")))
+    );
 }
 
 /// The lightbulb is drawn in the gutter beside a line with fixes and a press on it opens the
@@ -2467,20 +2510,40 @@ fn gui_h_the_keys_thumb_drag_follows_the_pointer_over_the_track(cx: &mut TestApp
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "hello\n");
     run(&root, &mut cx, Command::KeyboardShortcuts);
-    let v = keys_pane(&root, &mut cx);
-    // The thumb starts at the track's top: press on it.
-    let grab = window_cell(&root, &cx, v.track.x, v.track.y);
-    press(&mut cx, grab, 1);
+    // The view fills the editor area; its track is the last column of the rows, below the title,
+    // the search box and a blank row.
+    let (_, editor) = overlay_areas(&root, &mut cx);
+    let m = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().metrics.clone());
+    let area = gpui::Bounds::new(
+        point(m.advance * f32::from(editor.x), m.line_height * f32::from(editor.y)),
+        gpui::size(
+            m.advance * f32::from(editor.width),
+            m.line_height * f32::from(editor.height),
+        ),
+    );
+    let top = area.origin.y + gpui::px(3. * crate::style::UI_ROW_H);
+    let len = area.size.height - gpui::px(3. * crate::style::UI_ROW_H);
+    let geom = crate::side::BarGeom {
+        target: jed::gui::ScrollTarget::Keys,
+        top,
+        len: f32::from(len) as u16,
+    };
+    let grab = point(area.origin.x + area.size.width - gpui::px(5.), top + gpui::px(1.));
+    root.update_in(&mut cx, |r, _, cx| {
+        r.overlay_bar_down(crate::overlay::Kind::Keys, geom, grab, 1, cx);
+    });
     assert!(
         root.read_with(&cx, |r, _| r.app.overlay_dragging()),
         "the thumb is held"
     );
-    let lower = window_cell(&root, &cx, v.track.x, v.track.y + v.track.height / 2);
-    cx.simulate_mouse_move(lower, gpui::MouseButton::Left, Modifiers::default());
+    let lower = point(grab.x, top + len / 2.);
+    root.update_in(&mut cx, |r, _, cx| {
+        r.overlay_drag(crate::root::Pointer::Drag, lower, cx)
+    });
     cx.run_until_parked();
-    let top = root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().top);
-    assert!(top > 0, "the list followed the thumb over the track");
-    release(&mut cx, lower);
+    let top_now = root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().top);
+    assert!(top_now > 0, "the list followed the thumb over the track");
+    root.update_in(&mut cx, |r, _, cx| r.overlay_drag(crate::root::Pointer::Up, lower, cx));
     cx.run_until_parked();
     assert!(root.read_with(&cx, |r, _| !r.app.overlay_dragging()));
 }
@@ -2495,7 +2558,12 @@ fn gui_h_a_prompt_closed_by_a_key_during_a_field_press_does_not_eat_the_next_cli
     run(&root, &mut cx, Command::SaveAs);
     let v = dialog_view(&root, &mut cx);
     let input = v.input.clone().expect("the field is laid out");
-    let at = window_cell(&root, &cx, input.rect.x, input.rect.y);
+    let b = dialog_bounds(&root, &mut cx, v.lines.len());
+    let at = b.origin
+        + point(
+            gpui::px(crate::style::BOX_PAD + 4. + 1.),
+            gpui::px(crate::style::BOX_PAD) + gpui::px(crate::style::UI_ROW_H) * input.row as f32,
+        );
     press(&mut cx, at, 1);
     assert!(root.read_with(&cx, |r, _| r.dialog_drag));
     // No release arrives; Escape closes the prompt.
@@ -2669,9 +2737,9 @@ fn gui_i_the_find_widget_shows_over_a_diff_tab(cx: &mut TestAppContext) {
     cx.simulate_input("two");
     cx.run_until_parked();
     let f = layout(&root, &cx);
-    let v = f.find.clone().expect("the widget is laid out over the diff");
+    let v = root.read_with(&cx, |r, _| r.app.find_view().expect("the widget is open over the diff"));
     assert_eq!(f.groups[0].editor, before, "the diff keeps its rows");
-    assert_eq!(v.rect.y, before.y);
+    assert!(v.replace_text.is_none(), "a diff has no replace row");
     assert_eq!(root.read_with(&cx, |r, _| r.app.find.query.text.clone()), "two");
 }
 
@@ -2686,17 +2754,17 @@ fn gui_i_a_hover_over_a_review_diff_sits_at_its_anchors_row_and_text_column(cx: 
         r.turn(cx);
     });
     cx.run_until_parked();
-    let (editor, hit) = diff_hit(&root, &cx);
-    let f = layout(&root, &cx);
-    let v = f.popups.hover.clone().expect("the hover is laid out over the diff");
-    // The anchor is the thread's line: the row right above the thread block.
-    let row = editor.y + hit.blocks[0].rect.y - 1;
-    assert!(
-        v.rect.y + v.rect.height == row || v.rect.y == row + 1,
-        "{:?} beside row {row}",
-        v.rect
-    );
-    assert_eq!(v.rect.x, editor.x + hit.text_x[1], "at the right side's text column");
+    let (_editor, hit) = diff_hit(&root, &cx);
+    let v = layout(&root, &cx)
+        .popups
+        .hover
+        .clone()
+        .expect("the hover is laid out over the diff");
+    // The anchor is the thread's line: the row right above the thread block, in the right side's
+    // text column (editor-local cells, as the core mapped the model position).
+    assert_eq!(v.cell.0, hit.text_x[1], "at the right side's text column");
+    assert!(v.cell.1 >= hit.rows.y, "inside the diff's rows");
+    assert_eq!(v.at, jed::gui::pos::ByteIdx(0));
 }
 
 /// Inline blame in a review diff: the caret's line shows its hash, whose cells the frame holds
@@ -2842,7 +2910,10 @@ fn gui_i_the_find_widget_shows_over_a_hex_tab_and_takes_typed_text(cx: &mut Test
     // The hex search counts the matches off-thread (the file has 200 lines).
     until(&root, &mut cx, |a| a.find.hex.count_label(None) == "? of 200");
     let f = layout(&root, &cx);
-    assert!(f.find.is_some(), "the widget is laid out over the hex tab");
+    assert!(
+        root.read_with(&cx, |r, _| r.app.find_view().is_some()),
+        "the widget is open over the hex tab"
+    );
     assert_eq!(f.groups[0].content, jed::gui::GroupContent::Hex);
     assert_eq!(root.read_with(&cx, |r, _| r.app.find.query.text.clone()), "line");
     assert!(root.read_with(&cx, |r, _| r.app.active_hex().is_some()));
@@ -3399,15 +3470,13 @@ fn gui_j_c_the_overlays_stay_over_theeditor_not_the_panel(cx: &mut TestAppContex
         "the overlays exclude the panel"
     );
 
-    // The cheat sheet, once open, sits inside the editor area (above the panel).
+    // The cheat sheet, once open, is laid out inside the editor area (above the panel): its
+    // content is fitted to the rows that area holds.
     run(&root, &mut cx, Command::CheatSheet);
     let cheat = cheat_view(&root, &mut cx);
-    assert!(
-        cheat.rect.bottom() <= editor.bottom(),
-        "the sheet stays above the panel: {} vs editor bottom {}",
-        cheat.rect.bottom(),
-        editor.bottom()
-    );
+    let lines = cheat.columns.iter().map(|c| c.lines.len()).max().unwrap_or(0);
+    assert!(!cheat.columns.is_empty(), "the sheet has content");
+    assert!(lines <= cheat.rows && cheat.rows > 0, "fitted to the editor area");
 }
 
 // gui-j3: the terminal area. A shell in it paints its screen below the bottom panel.
@@ -4911,4 +4980,112 @@ fn gui_native_chrome_c_a_lost_release_moves_nothing(cx: &mut TestAppContext) {
     assert_eq!(drop_of(&root, &cx), None, "the insertion line is gone");
     assert_eq!(tab_titles(&root, &cx, from), before.0, "the tab stayed in its group");
     assert_eq!(tab_titles(&root, &cx, to), before.1, "and the other bar is unchanged");
+}
+
+// ---- gui_native_chrome-d: overlays and popups from content models, laid out in pixels ----
+
+/// The palette is sized here: its input field's shaped text starts where the centred box's
+/// padding puts it (the model gives the rows, not a rect).
+#[gpui::test]
+fn gui_native_chrome_d_palette_field_is_pixel_placed(cx: &mut TestAppContext) {
+    use crate::field::FieldKey;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    run(&root, &mut cx, Command::ShowCommands);
+    type_in(&root, &mut cx, "abc");
+    cx.run_until_parked();
+    let size = cx.update(|window, _| window.viewport_size());
+    let width = gpui::px(crate::style::PALETTE_W).min(size.width - gpui::px(32.));
+    let expected = (size.width - width) / 2. + gpui::px(crate::style::BOX_PAD + 4. + 3.);
+    let left = root.read_with(&cx, |r, _| {
+        r.fields
+            .borrow()
+            .iter()
+            .find(|g| g.input == FieldKey::Palette)
+            .map(|g| g.left)
+    });
+    let left = left.expect("the palette's field registered its paint");
+    assert!(
+        (f32::from(left) - f32::from(expected)).abs() < 2.0,
+        "the field at {left:?}, expected about {expected:?}"
+    );
+    // The content is the model's: one selected row, the typed text.
+    let v = palette_view(&root, &mut cx);
+    assert!(v.field.text.ends_with("abc"));
+    assert_eq!(v.rows.iter().filter(|r| r.selected).count(), 1);
+}
+
+/// The find widget is placed at the content's top right in pixels; a press at its input's left
+/// edge maps to the field's byte 0 through the element's own handler.
+#[gpui::test]
+fn gui_native_chrome_d_find_input_is_pixel_placed(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "alpha beta alpha\n");
+    run(&root, &mut cx, Command::OpenFind);
+    cx.simulate_keystrokes("a b c");
+    cx.run_until_parked();
+    let content = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("painted");
+        let g = f.area.groups.iter().find(|g| g.model.active_group).expect("a group");
+        g.rect
+    });
+    let width = gpui::px(crate::style::FIND_W)
+        .min(content.size.width - gpui::px(8.))
+        .max(gpui::px(120.));
+    let x = content.origin.x + content.size.width - width;
+    let y = content.origin.y + gpui::px(crate::style::FIND_TOP);
+    let left = point(
+        x + gpui::px(crate::style::BOX_PAD + 4. + 1.),
+        y + gpui::px(crate::style::BOX_PAD + crate::style::UI_ROW_H / 2.),
+    );
+    click_at(&mut cx, left);
+    assert_eq!(root.read_with(&cx, |r, _| r.app.find.query.cursor), 0);
+}
+
+/// A completion list's anchor is the model's `ByteIdx` mapped to its cell, then pixels: a press
+/// on the first row's box accepts it.
+#[gpui::test]
+fn gui_native_chrome_d_completion_box_is_placed_from_its_byte_anchor(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = completing(cx);
+    let (anchor, cell, rows, gutter) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("painted");
+        let v = f.popups.completion.as_ref().expect("the list");
+        let g = f.area.groups.iter().find(|g| g.id == v.group).expect("its group");
+        let m = &f.metrics;
+        let a = g.editor_origin + point(m.advance * f32::from(v.cell.0), m.line_height * f32::from(v.cell.1));
+        let gutter = f.layouts.get(v.group).expect("the grid").grid.gutter_cols as u16;
+        (a, v.cell, v.content.rows.len(), gutter)
+    });
+    assert_eq!(cell.0, gutter, "the word's first cell, gutter included");
+    let (bounds, line) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("painted");
+        let bounds = gpui::Bounds::new(
+            f.origin,
+            gpui::size(
+                f.metrics.advance * f32::from(f.window_cells.0),
+                f.metrics.line_height * f32::from(f.window_cells.1),
+            ),
+        );
+        (bounds, f.metrics.line_height)
+    });
+    let height = gpui::px(crate::style::UI_ROW_H) * rows as f32 + gpui::px(2. * crate::style::BOX_PAD + 2.);
+    let below = anchor.y + line + height <= bounds.origin.y + bounds.size.height;
+    let top = if below { anchor.y + line } else { anchor.y - height };
+    let at = point(
+        (anchor.x + gpui::px(30.)).min(bounds.origin.x + bounds.size.width - gpui::px(10.)),
+        top + gpui::px(crate::style::BOX_PAD + crate::style::UI_ROW_H / 2.),
+    );
+    // A right press on the box is the popup's: it does not open the editor's menu under it.
+    right_click_at(&mut cx, at);
+    assert!(root.read_with(&cx, |r, _| r.app.context_menu_view().is_none()));
+    assert!(root.read_with(&cx, |r, _| r.app.completion.popup.is_some()));
+    click_at(&mut cx, at);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.completion.popup.is_none()),
+        "the row accepted"
+    );
 }

@@ -86,7 +86,7 @@ pub use gui::{
     GroupLayouts, GroupRows, MarkdownView, PanelPoint, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools,
     Wake,
 };
-pub use gui_popups::EditorPopups;
+pub use gui_popups::{EditorPopups, HoverPop, ListPop, PeekPop, TabTipPop};
 pub use mode::Mode;
 pub use tab_drag::{TabDrop, can_dock};
 

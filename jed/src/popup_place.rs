@@ -1,7 +1,8 @@
 //! Where an editor popup goes, in cells and with no drawing: `cell_of` finds a buffer position's
-//! cell in a view's text area, `place` the popup's rect around it (clipped to the editor),
-//! `bulb_rect` the code action lightbulb's two gutter cells. The terminal's `ui` and the GUI's
-//! `app::gui` popup views both place with these.
+//! cell in a view's text area, `diff_cell_of` the same on a review diff, `place` the popup's rect
+//! around it (clipped to the editor), `tip_rect` the tab tooltip's row, `bulb_rect` the code
+//! action lightbulb's two gutter cells. The terminal's `ui` places with these; the GUI's
+//! `app/gui_popups.rs` maps its model anchors with `cell_of` / `diff_cell_of` / `bulb_rect`.
 
 use ratatui::layout::Rect;
 use ropey::Rope;

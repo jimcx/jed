@@ -1,49 +1,76 @@
-//! The editor's popups for jed-gui (gui-h1, h2): the hover, the completion list, the code action list, the quick diff peek, the tab tooltip
-//! and the lightbulb as neutral views in window cells (`popup_rows`, placed with `popup_place`
-//! from a group's editor area), and the pointer on them as `MouseTarget`s (`popup_target`, which
-//! `Frame::target` asks first). The TUI's `ui::hover` / `completion` / `code_action` build the
-//! same views while drawing.
+//! The editor's popups for jed-gui (gui-h1, h2, d): the hover, the completion list, the code
+//! action list, the quick diff peek and the tab tooltip as content (`popup_rows`' rows, runs and
+//! fields) with the anchor the frontend maps to pixels: a `ByteIdx` in a group, a diff row, a
+//! peek's line, a tab index. The cells are the core's mapping of that model position, in the
+//! group's editor area. The frontend sizes and places each pixel box itself; presses on them go
+//! through `App::mouse_on` from the frontend's own elements. The lightbulb stays a cell in the
+//! gutter (`bulb_at` tests the pointer on it).
 
 use ratatui::layout::{Position, Rect};
 
 use super::App;
 use super::gui::{GroupContent, PopupArea};
-use crate::layout::{CellRect, GroupId};
-use crate::mouse_target::{MouseTarget, PeekPart};
-use crate::popup_place::{BulbSpot, bulb_rect, cell_of, tip_rect};
-use crate::popup_rows::{self, HoverView, ListView, PeekView};
-use unicode_width::UnicodeWidthStr;
+use crate::buffer::pos::ByteIdx;
+use crate::layout::GroupId;
+use crate::popup_place::{BulbSpot, bulb_rect, cell_of};
+use crate::popup_rows::{self, HoverContent, ListContent, PeekContent};
 
-/// The editor popups drawn over a workspace, in window cells (`App::fill_popups`).
+/// The editor popups as content, each with the group and model position it anchors to.
 #[derive(Debug, Clone, Default)]
 pub struct EditorPopups {
-    pub hover: Option<HoverView>,
-    pub completion: Option<ListView>,
-    pub code_actions: Option<ListView>,
-    /// The lightbulb: its group and the two cells over the gutter.
+    pub hover: Option<HoverPop>,
+    pub completion: Option<ListPop>,
+    pub code_actions: Option<ListPop>,
+    /// The lightbulb: its group and the two window cells over the gutter.
     pub bulb: Option<(GroupId, Rect)>,
     /// The gutter's quick diff peek.
-    pub peek: Option<PeekView>,
-    /// The tab tooltip: its one row and its text.
-    pub tab_tip: Option<(Rect, String)>,
+    pub peek: Option<PeekPop>,
+    /// The tab tooltip: the group and tab it belongs to, and its text.
+    pub tab_tip: Option<TabTipPop>,
 }
 
-/// The list row at window row `y` of a list whose first shown item is `top`.
-fn list_row(view: &ListView, y: u16) -> Option<usize> {
-    (y >= view.inner.y && y < view.inner.y + view.inner.height).then(|| view.top + (y - view.inner.y) as usize)
+/// The hover: its group, the anchor byte in the group's active tab and the anchor's cell
+/// (editor-local, the core's mapping of `at`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverPop {
+    pub group: GroupId,
+    pub at: ByteIdx,
+    pub cell: (u16, u16),
+    pub content: HoverContent,
+}
+
+/// A completion or code action list: its anchor byte (below it, flipped above when it doesn't
+/// fit), the anchor's cell and the rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListPop {
+    pub group: GroupId,
+    pub at: ByteIdx,
+    pub cell: (u16, u16),
+    pub content: ListContent,
+}
+
+/// The gutter's quick diff peek: the group, the line it is about (its anchor) and the rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeekPop {
+    pub group: GroupId,
+    pub line: usize,
+    pub cell: (u16, u16),
+    pub content: PeekContent,
+}
+
+/// The tab tooltip: the tab (the frontend has its pixel bounds) and the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabTipPop {
+    pub group: GroupId,
+    pub index: usize,
+    pub text: String,
 }
 
 impl App {
     /// Builds the editor popups from the groups the frontend laid out (`areas`, whose content
-    /// areas are in window cells for the popups' placement), fitting each popup to what it shows
-    /// (scroll, selection) as drawing does. `tab_tip` is the shown tooltip's tab bar (window
-    /// cells) and the tab's x cell, when a tooltip is due.
-    pub fn fill_popups(
-        &mut self,
-        areas: &[PopupArea],
-        tab_tip: Option<(CellRect, u16)>,
-        size: (u16, u16),
-    ) -> EditorPopups {
+    /// areas are in window cells for the anchor mapping), fitting each popup to what it shows
+    /// (scroll, selection) as drawing does.
+    pub fn fill_popups(&mut self, areas: &[PopupArea]) -> EditorPopups {
         let mut popups = EditorPopups::default();
         self.code_actions.bulb_hit = None;
         let bulb = self.bulb_line();
@@ -65,8 +92,13 @@ impl App {
                 let Some(p) = self.hover.popup.as_mut().filter(|p| p.group == g.group) else {
                     continue;
                 };
-                if let Some((x, y)) = crate::popup_place::diff_cell_of(&buf.rope, d, h, p.anchor, tab_width) {
-                    popups.hover = popup_rows::hover_view(p, (editor.x + x, editor.y + y), editor);
+                if let Some(cell) = crate::popup_place::diff_cell_of(&buf.rope, d, h, p.anchor, tab_width) {
+                    popups.hover = Some(HoverPop {
+                        group: g.group,
+                        at: p.anchor,
+                        cell,
+                        content: popup_rows::hover_content(p),
+                    });
                 }
                 continue;
             }
@@ -74,9 +106,17 @@ impl App {
                 continue;
             }
             let hit = &g.hit;
-            let text = Rect::new(
+            // The text area: window cells (the lightbulb's test) and editor-local cells (the
+            // anchor mapping the frontend turns into pixels).
+            let text_window = Rect::new(
                 editor.x + hit.grid.gutter_cols as u16,
                 editor.y,
+                hit.grid.text_cols as u16,
+                hit.grid.rows as u16,
+            );
+            let text = Rect::new(
+                hit.grid.gutter_cols as u16,
+                0,
                 hit.grid.text_cols as u16,
                 hit.grid.rows as u16,
             );
@@ -92,9 +132,14 @@ impl App {
                 .popup
                 .as_mut()
                 .filter(|p| p.group == g.group && p.buffer == tab.buffer)
-                && let Some(anchor) = cell_of(&buf.rope, &mut tab.view, text, p.anchor, tab_width)
+                && let Some(cell) = cell_of(&buf.rope, &mut tab.view, text, p.anchor, tab_width)
             {
-                popups.hover = popup_rows::hover_view(p, anchor, editor);
+                popups.hover = Some(HoverPop {
+                    group: g.group,
+                    at: p.anchor,
+                    cell,
+                    content: popup_rows::hover_content(p),
+                });
             }
             if let Some(p) = self
                 .completion
@@ -103,9 +148,16 @@ impl App {
                 .filter(|p| p.anchor.group == g.group && p.anchor.buffer == tab.buffer)
             {
                 let head = tab.view.selections.primary().head;
-                if let Some(anchor) = cell_of(&buf.rope, &mut tab.view, text, p.anchor.start, tab_width) {
-                    popups.completion =
-                        popup_rows::completion_view(p, &mut self.completion.filter, &buf.rope, head, anchor, editor);
+                if let Some(cell) = cell_of(&buf.rope, &mut tab.view, text, p.anchor.start, tab_width)
+                    && let Some(content) =
+                        popup_rows::completion_content(p, &mut self.completion.filter, &buf.rope, head)
+                {
+                    popups.completion = Some(ListPop {
+                        group: g.group,
+                        at: p.anchor.start,
+                        cell,
+                        content,
+                    });
                 }
             }
             if let Some(p) = self
@@ -113,9 +165,15 @@ impl App {
                 .popup
                 .as_mut()
                 .filter(|p| p.group == g.group && p.buffer == tab.buffer)
-                && let Some(anchor) = cell_of(&buf.rope, &mut tab.view, text, p.anchor, tab_width)
+                && let Some(cell) = cell_of(&buf.rope, &mut tab.view, text, p.anchor, tab_width)
+                && let Some(content) = popup_rows::code_actions_content(p)
             {
-                popups.code_actions = popup_rows::code_actions_view(p, anchor, editor);
+                popups.code_actions = Some(ListPop {
+                    group: g.group,
+                    at: p.anchor,
+                    cell,
+                    content,
+                });
             }
             if let Some(p) = self
                 .quick_diff
@@ -123,7 +181,22 @@ impl App {
                 .as_ref()
                 .filter(|p| p.group == g.group && p.buffer == tab.buffer)
             {
-                popups.peek = popup_rows::peek_view(p, &buf.rope, &mut tab.view, (text, editor), tab_width);
+                use crate::buffer::pos;
+                let last = p.lines.end.saturating_sub(1).min(pos::line_count(&buf.rope) - 1);
+                if let Some(cell) = cell_of(
+                    &buf.rope,
+                    &mut tab.view,
+                    text,
+                    pos::line_start(&buf.rope, last),
+                    tab_width,
+                ) {
+                    popups.peek = Some(PeekPop {
+                        group: g.group,
+                        line: last,
+                        cell,
+                        content: popup_rows::peek_content(p, &buf.rope),
+                    });
+                }
             }
             if let Some((bg, line)) = bulb
                 && bg == g.group
@@ -134,7 +207,7 @@ impl App {
                     tab_width,
                     BulbSpot {
                         editor,
-                        text,
+                        text: text_window,
                         wrapping,
                         line,
                     },
@@ -144,44 +217,14 @@ impl App {
                 self.code_actions.bulb_hit = Some((g.group, at));
             }
         }
-        if let Some(shown) = &self.tab_tip.shown
-            && let Some((bar, x0)) = tab_tip
-        {
-            let screen = Rect::new(0, 0, size.0, size.1);
-            let bottom = self.touch() && self.settings.tabs_at_bottom;
-            popups.tab_tip =
-                tip_rect(screen, Rect::from(bar), x0, shown.text.width(), bottom).map(|r| (r, shown.text.clone()));
+        if let Some(shown) = &self.tab_tip.shown {
+            popups.tab_tip = Some(TabTipPop {
+                group: shown.group,
+                index: shown.index,
+                text: shown.text.clone(),
+            });
         }
         popups
-    }
-
-    /// The popup under window cell (`x`, `y`), if any (they cover what's below).
-    pub fn popup_target(&self, p: &EditorPopups, x: u16, y: u16) -> Option<MouseTarget> {
-        let at = Position { x, y };
-        if let Some(v) = p.code_actions.as_ref().filter(|v| v.rect.contains(at)) {
-            return Some(MouseTarget::CodeActions {
-                row: list_row(v, y).filter(|_| v.inner.contains(at)),
-            });
-        }
-        if let Some(v) = p.completion.as_ref().filter(|v| v.rect.contains(at)) {
-            return Some(MouseTarget::Completion {
-                row: list_row(v, y).filter(|_| v.inner.contains(at)),
-            });
-        }
-        if let Some(v) = p.peek.as_ref().filter(|v| v.rect.contains(at)) {
-            return Some(MouseTarget::QuickDiff(if v.stage.contains(at) {
-                PeekPart::Stage
-            } else if v.close.contains(at) {
-                PeekPart::Close
-            } else {
-                PeekPart::Body
-            }));
-        }
-        if let Some(v) = p.hover.as_ref().filter(|v| v.rect.contains(at)) {
-            let link = v.link.is_some_and(|r| v.inner.y + r as u16 == y);
-            return Some(MouseTarget::Hover { link });
-        }
-        None
     }
 
     /// Where the lightbulb's group has it, as `Special::Bulb`'s hit test.
@@ -197,7 +240,6 @@ impl App {
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn demo_hover(&mut self, rows: usize) {
-        use crate::buffer::pos::ByteIdx;
         use crate::hover::{Kind, Line, Popup};
         let group = self.groups.active;
         // A text tab's cursor, or the start of a review diff's file.

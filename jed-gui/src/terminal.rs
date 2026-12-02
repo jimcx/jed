@@ -293,7 +293,7 @@ impl Element for TerminalElement {
                     layout_tabs(&model, bar, &tab_font, &system, hovered, scroll, reveal);
                 root.tab_scroll.insert(id, scroll);
                 let kind = root.app.group_content_kind(id).unwrap_or(GroupContent::Splash);
-                let frame = root.app.group_content(id, cols, rows);
+                let frame = root.app.group_content(id, cols, rows, 0);
                 let mut shell = None;
                 let mut bars = None;
                 let mut editor_cells = CellRect::new(0, 0, cols, rows);

@@ -11,9 +11,9 @@ use gpui::{
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
 use jed::gui::{
-    CellRect, CursorStyle, DiffRows, DividerId, EditorGrid, EditorPopups, EditorRows, FindView, GroupBarViews,
-    GroupContent, GroupContentFrame, GroupLayout, GroupLayouts, GroupRows, HexRows, MouseTarget, NodeView, PopupArea,
-    Run, SIDE_STEP, SplitDir, TabBarModel, TabKind, TermRows, WHEEL_LINES, splash_items,
+    CellRect, CursorStyle, DiffRows, DividerId, EditorGrid, EditorPopups, EditorRows, GroupBarViews, GroupContent,
+    GroupContentFrame, GroupLayout, GroupLayouts, GroupRows, HexRows, MouseTarget, NodeView, PopupArea, Run, SIDE_STEP,
+    SplitDir, TabBarModel, TabKind, TermRows, WHEEL_LINES, splash_items,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -168,10 +168,8 @@ pub struct Frame {
     pub area: AreaGeom,
     /// Every group's small hit data, for the app's pointer entries.
     pub layouts: GroupLayouts,
-    /// The editor popups (window cells, until the overlays move into the GUI).
+    /// The editor popups' content and anchors (the boxes are the element's own).
     pub popups: EditorPopups,
-    /// The find widget's local cells and its group's content origin (pixels).
-    pub find: Option<(FindView, Point<Pixels>)>,
 }
 
 impl Frame {
@@ -213,54 +211,14 @@ impl Frame {
         )
     }
 
-    /// The find widget's input under `p`, when it is over one.
-    pub fn find_field_at(&self, p: Point<Pixels>) -> Option<jed::gui::FindField> {
-        let (view, origin) = self.find.as_ref()?;
-        let d = p - *origin;
-        let x = (d.x / self.metrics.advance).floor().max(0.) as u16;
-        let y = (d.y / self.metrics.line_height).floor().max(0.) as u16;
-        view.field_at(x, y)
+    /// What the pointer at `p` is over: a divider, a tab's close / the tab / its bar, a banner's
+    /// action, a scroll bar, or a group's content (through the core's `group_content_target`).
+    pub fn target(&self, app: &mut jed::gui::App, p: Point<Pixels>) -> MouseTarget {
+        self.under(app, p)
     }
 
-    /// What the pointer at `p` is over: a popup, the find widget (over what is under it), a
-    /// divider, a tab's close / the tab / its bar, a banner's action, a scroll bar, or a group's
-    /// content (through the core's `group_content_target`).
-    pub fn target(&self, app: &mut jed::gui::App, p: Point<Pixels>, field_at: Option<usize>) -> MouseTarget {
-        use jed::gui::{FindField, FindPart, MouseTarget};
-        let under = self.under(app, p);
-        if under.is_popup() || !app.find.visible {
-            return under;
-        }
-        let Some((view, origin)) = self.find.as_ref() else {
-            return under;
-        };
-        let d = p - *origin;
-        let x = (d.x / self.metrics.advance).floor().max(0.) as u16;
-        let y = (d.y / self.metrics.line_height).floor().max(0.) as u16;
-        let at = jed::gui::Position { x, y };
-        if !view.rect.contains(at) {
-            return under;
-        }
-        let part = if let Some(i) = view.toggles.iter().position(|t| t.rect.contains(at)) {
-            FindPart::Toggle(i)
-        } else if view.query.contains(at) {
-            FindPart::Input(FindField::Find, field_at.unwrap_or(0))
-        } else if view.replace.is_some_and(|r| r.contains(at)) {
-            FindPart::Input(FindField::Replace, field_at.unwrap_or(0))
-        } else {
-            FindPart::Row(match view.replace {
-                Some(r) if y == r.y => FindField::Replace,
-                _ => FindField::Find,
-            })
-        };
-        MouseTarget::Find {
-            part,
-            under: Box::new(under),
-        }
-    }
-
-    /// `target` without the find widget: the popups, the dividers, the tab bars, the banners, the
-    /// bars and a group's content.
+    /// `target` without the find widget: the dividers, the tab bars, the banners, the bars and a
+    /// group's content.
     fn under(&self, app: &mut jed::gui::App, p: Point<Pixels>) -> MouseTarget {
         use jed::gui::{MouseTarget, Special};
         if app.prompt.is_some() {
@@ -271,9 +229,6 @@ impl Frame {
             cx.clamp(0, i32::from(u16::MAX)) as u16,
             cy.clamp(0, i32::from(u16::MAX)) as u16,
         );
-        if let Some(popup) = app.popup_target(&self.popups, px, py) {
-            return popup;
-        }
         if let Some(d) = self.area.divider_at(p) {
             return MouseTarget::Divider(d.id.clone());
         }
@@ -793,10 +748,8 @@ pub struct Laid {
     /// The window's cursor shape over the pointer's last surface (gui-k3); `None` while a prompt
     /// or overlay is up, whose native elements set their own cursors.
     cursor: Option<gpui::CursorStyle>,
-    /// The editor popups, resolved to paint operations.
-    popups: Vec<crate::popups::Op>,
-    /// The find widget, built and laid out over the workspace.
-    find: Option<(gpui::AnyElement, Point<Pixels>)>,
+    /// The find widget and the popups, as native elements over the workspace.
+    overlays: Vec<gpui::AnyElement>,
     /// The tab font and the bar the pointer is over (`gui_k3`).
     tab_font: TabFont,
     hovered_bar: Option<jed::gui::GroupId>,
@@ -847,6 +800,8 @@ impl Element for EditorElement {
         let metrics = Metrics::measure(window, font, font_size);
         let (window_cols, window_rows) = metrics.cells(bounds);
         let origin = bounds.origin;
+        let ui = crate::overlay::Ui::of(window);
+        let this = self.root.clone();
         self.root.update(cx, |root, _| {
             let editor = root.app.theme.neutral("editor");
             let cursor_color = root
@@ -866,6 +821,18 @@ impl Element for EditorElement {
             let cursor_style = root.app.settings.cursor_style;
             let show_cursor = root.cursor_visible();
             let window_cursor = (!root.app.mouse_taken()).then(|| cursor_style_for(root.pointer));
+
+            // The find widget's height in editor rows: the element lays it out in the UI font,
+            // but the text under it starts below the rows it covers.
+            let find_content = root.app.find_view();
+            let find_pad = match find_content.as_ref() {
+                Some(v) => {
+                    let rows = 1 + u16::from(v.replace_text.is_some()) + u16::from(v.error.is_some());
+                    let height = ui.row() * rows as f32 + px(2. * crate::style::BOX_PAD);
+                    (height / metrics.line_height).ceil() as u16
+                }
+                None => 0,
+            };
 
             // The split tree in pixels: groups meet at each 1 px divider.
             let tree = root.app.tree_view(false);
@@ -914,7 +881,7 @@ impl Element for EditorElement {
                     layout_tabs(&model, bar, &tab_font, &system, hovered, scroll, reveal);
                 root.tab_scroll.insert(id, scroll);
                 let kind = root.app.group_content_kind(id).unwrap_or(GroupContent::Splash);
-                let content_frame = root.app.group_content(id, cols, rows);
+                let content_frame = root.app.group_content(id, cols, rows, find_pad);
                 let (mut text_rows, mut diff, mut hex, mut shell) = (None, None, None, None);
                 let mut editor_cells = CellRect::new(0, 0, cols, rows);
                 let mut bars = None;
@@ -932,10 +899,10 @@ impl Element for EditorElement {
                     editor_cells = cells;
                     bars = views;
                     if let Some(f) = f {
-                        // `find_view` laid the widget out from the group's content area (its own
-                        // cells, the banner's row included), before the pad that pushes the rows
-                        // below it: place it at the content's origin, not at the rows'.
-                        find = Some((f, content.origin));
+                        // The find widget sits at the group's content top (its pad pushes the
+                        // rows below it); its element lays it out in pixels, relative to the
+                        // editor element's origin.
+                        find = Some((f, Bounds::new(content.origin - origin, content.size)));
                     }
                     if let Some(b) = b {
                         let base = root.app.theme.neutral("banner");
@@ -1063,39 +1030,7 @@ impl Element for EditorElement {
                 });
             }
             root.forget_markdown(&markdown);
-            let tab_tip = root.app.tab_tip_group().and_then(|(g, i)| {
-                let geom = &laid_groups.iter().find(|lg| lg.geom.id == g)?.geom;
-                let tab = geom.tabs.iter().find(|t| t.index == i)?;
-                let cell_x = |p: Point<Pixels>| ((p.x - origin.x) / metrics.advance).floor() as u16;
-                let cell_y = |p: Point<Pixels>| ((p.y - origin.y) / metrics.line_height).floor() as u16;
-                let bar = CellRect::new(
-                    cell_x(geom.bar.origin),
-                    cell_y(geom.bar.origin),
-                    (geom.bar.size.width / metrics.advance).floor() as u16,
-                    (geom.bar.size.height / metrics.line_height).floor() as u16,
-                );
-                Some((bar, cell_x(tab.bounds.origin)))
-            });
-            // A tooltip over a terminal-area tab: placed from the terminal element's last layout.
-            let tab_tip = tab_tip.or_else(|| {
-                let (id, i) = root.app.tab_tip_group()?;
-                let t = root.terminal.as_ref()?;
-                let geom = t.view.group(id)?;
-                let tab = geom.tabs.iter().find(|t| t.index == i)?;
-                let cell_x = |p: Point<Pixels>| ((p.x - t.origin.x) / t.metrics.advance).floor() as u16;
-                let cell_y = |p: Point<Pixels>| ((p.y - t.origin.y) / t.metrics.line_height).floor() as u16;
-                let bar = CellRect::new(
-                    cell_x(geom.bar.origin),
-                    cell_y(geom.bar.origin),
-                    (geom.bar.size.width / t.metrics.advance).floor() as u16,
-                    (geom.bar.size.height / t.metrics.line_height).floor() as u16,
-                );
-                Some((bar, cell_x(tab.bounds.origin)))
-            });
-            let popups = root
-                .app
-                .fill_popups(&popup_areas, tab_tip, (window_cols as u16, window_rows as u16));
-            let popup_ops = crate::popups::popup_ops(&root.app.theme, &popups, origin, &metrics);
+            let popups = root.app.fill_popups(&popup_areas);
 
             let (area, grid, cursor) = focused.unwrap_or((
                 bounds,
@@ -1119,21 +1054,34 @@ impl Element for EditorElement {
                 },
                 layouts,
                 popups: popups.clone(),
-                find: find.clone(),
             };
             let has_keys = root.app.ui.focus == jed::gui::Focus::Find;
-            let find = find.as_ref().map(|(v, at)| {
-                let element = gpui::IntoElement::into_any_element(crate::find::find_widget(
+            let mut overlays = Vec::new();
+            if let Some((v, content)) = find.as_ref() {
+                overlays.push(crate::find::find_widget(
                     &root.app.theme,
                     v,
                     has_keys,
-                    &frame.metrics,
+                    &ui,
                     &root.fields,
+                    *content,
+                    this.clone(),
+                    root.app.prompt.is_none(),
                 ));
-                (element, *at)
-            });
+            }
+            let geoms: Vec<&GroupGeom> = laid_groups.iter().map(|g| &g.geom).collect();
+            overlays.extend(crate::popups::elements(
+                &root.app.theme,
+                &popups,
+                &geoms,
+                &ui,
+                &metrics,
+                this.clone(),
+                origin,
+                bounds,
+                root.app.settings.tabs_at_bottom,
+            ));
             Laid {
-                find,
                 frame,
                 groups: laid_groups,
                 divider_color,
@@ -1143,7 +1091,7 @@ impl Element for EditorElement {
                 cursor_style,
                 show_cursor,
                 cursor: window_cursor,
-                popups: popup_ops,
+                overlays,
                 tab_font,
                 hovered_bar: root.tab_bar_hover,
             }
@@ -1271,22 +1219,24 @@ impl Element for EditorElement {
                 window.paint_quad(fill(shade, laid.shade_color));
             }
         }
-        if let Some((find, at)) = laid.find.take() {
+        // The find widget and the editor popups: their own elements, at the pixels the core's
+        // model anchors mapped to (over the rows, under the dialog and the overlays).
+        if !laid.overlays.is_empty() {
             use gpui::{ParentElement as _, Styled as _};
-            let wrapper = gpui::div()
+            let mut wrapper = gpui::div()
                 .absolute()
-                .left(at.x - bounds.origin.x)
-                .top(at.y - bounds.origin.y)
+                .left_0()
+                .top_0()
                 .w(bounds.size.width)
-                .h(bounds.size.height)
-                .child(find);
+                .h(bounds.size.height);
+            for el in laid.overlays.drain(..) {
+                wrapper = wrapper.child(el);
+            }
             let mut whole = gpui::IntoElement::into_any_element(wrapper);
             let space = bounds.size.map(gpui::AvailableSpace::Definite);
             whole.prepaint_as_root(bounds.origin, space, window, cx);
             whole.paint(window, cx);
         }
-        // Over the find widget, as the TUI draws them and as the app hit-tests them.
-        crate::popups::paint(&laid.popups, laid.frame.origin, m, window, cx);
         self.root.update(cx, |root, _| root.app.after_frame());
     }
 }

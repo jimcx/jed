@@ -1,6 +1,6 @@
 //! The tab tooltip (`app.tab_tip.shown`): one line, the file's path, under its tab (the hover
 //! popup's colours, `editorHoverWidget.*`), moved left to stay inside the screen and cut at its
-//! edge (`popup_place::tip_rect`, also jed-gui's).
+//! edge (`popup_place::tip_rect`; jed-gui places its own from the tab's pixels).
 
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;

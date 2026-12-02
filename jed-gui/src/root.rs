@@ -16,8 +16,9 @@ use gpui::{
 use jed::gui::crossterm::event::Event;
 use jed::gui::pos::ByteIdx;
 use jed::gui::{
-    App, Button, Drag, DragPoint, DropSide, EventSource, GroupId, MouseAction, MouseTarget, Pointer as MousePointer,
-    PointerKind, Rect, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint, TabDrop, can_dock,
+    App, Button, Drag, DragPoint, DropSide, EventSource, FindPart, GroupId, MouseAction, MouseTarget,
+    Pointer as MousePointer, PointerKind, Rect, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint,
+    TabDrop, can_dock,
 };
 use tokio::sync::Notify;
 
@@ -454,11 +455,11 @@ impl Root {
             Pointer::Middle => (PointerKind::Down(Button::Middle), clicks),
         };
         // Over (or dragging in) a find input: where in its text the pointer is.
-        let field = self.app.find_dragging().or_else(|| frame.find_field_at(position));
+        let field = self.app.find_dragging();
         let field_at = field.map(|f| self.field_offset(f, position));
         let mut action = MouseAction::new(kind, click_count);
         action.modifiers = keys::modifiers(&modifiers);
-        let target = self.target_at(&frame, position, field_at);
+        let target = self.target_at(&frame, position);
         let mut drag_point = self.drag_point_at(&frame, position, field_at, window);
         if let Some(press) = &mut self.tab_press {
             press.at = position;
@@ -905,6 +906,67 @@ impl Root {
         }
     }
 
+    /// A press on an editor popup part, resolved by the popup's own element: it goes through
+    /// `mouse_on`, which closes the other popups and applies the row / link / peek button.
+    pub fn popup_press(&mut self, target: MouseTarget, position: Point<Pixels>, clicks: u8, cx: &mut Context<Self>) {
+        let _ = position;
+        self.note_input();
+        self.app.request_redraw();
+        let action = MouseAction::new(PointerKind::Down(Button::Left), clicks);
+        self.app.mouse_on(target, action);
+        self.turn(cx);
+    }
+
+    /// The pointer moving over an editor popup: the popup is the target under it (the TUI's hit
+    /// map), so a mouse-rest hover stays open while the pointer is on it.
+    pub fn popup_move(&mut self, target: MouseTarget, cx: &mut Context<Self>) {
+        self.note_input();
+        let action = MouseAction::new(PointerKind::Move { button: None }, 0);
+        self.app.mouse_on(target.clone(), action);
+        self.set_pointer_shape(self.app.pointer_for(&target), cx);
+        self.turn(cx);
+    }
+
+    /// The wheel over an editor popup.
+    pub fn popup_wheel(&mut self, target: MouseTarget, dx: f32, dy: f32, cx: &mut Context<Self>) {
+        self.note_input();
+        self.app.request_redraw();
+        let action = MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
+        self.app.mouse_on(target, action);
+        self.turn(cx);
+    }
+
+    /// A press on a find widget part, resolved by the widget's own element.
+    pub fn find_press(
+        &mut self,
+        part: FindPart,
+        position: Point<Pixels>,
+        shift: bool,
+        clicks: u8,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = position;
+        let mut action = MouseAction::new(PointerKind::Down(Button::Left), clicks);
+        if shift {
+            action.modifiers |= jed::gui::crossterm::event::KeyModifiers::SHIFT;
+        }
+        self.note_input();
+        self.app.request_redraw();
+        self.app.mouse_on(
+            MouseTarget::Find {
+                part,
+                under: Box::new(MouseTarget::Nothing),
+            },
+            action,
+        );
+        let pointer = match part {
+            FindPart::Input(..) => MousePointer::Text,
+            _ => MousePointer::Named("pointer"),
+        };
+        self.set_pointer_shape(pointer, cx);
+        self.turn(cx);
+    }
+
     /// The wheel over the terminal area: `dx` columns and `dy` rows in lines (positive: content
     /// down).
     pub fn terminal_wheel(&mut self, dx: f32, dy: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -927,13 +989,13 @@ impl Root {
     }
 
     /// What the pointer at `position` is over: the terminal area's hit, else the editor's.
-    fn target_at(&mut self, frame: &Frame, position: Point<Pixels>, field_at: Option<usize>) -> MouseTarget {
+    fn target_at(&mut self, frame: &Frame, position: Point<Pixels>) -> MouseTarget {
         if let Some(t) = &self.terminal
             && t.bounds.contains(&position)
         {
             return crate::terminal::target(&mut self.app, t, position);
         }
-        frame.target(&mut self.app, position, field_at)
+        frame.target(&mut self.app, position)
     }
 
     /// The group whose content holds `position` (either area), for a press on nothing.
@@ -1378,9 +1440,7 @@ impl Root {
             self.turn(cx);
             return;
         }
-        let field = self.app.find_dragging().or_else(|| frame.find_field_at(position));
-        let field_at = field.map(|f| self.field_offset(f, position));
-        let target = self.target_at(&frame, position, field_at);
+        let target = self.target_at(&frame, position);
         let mut action = MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
         action.modifiers = keys::modifiers(&modifiers);
         self.app.workspace_mouse(target, DragPoint::None, action, None);
@@ -1426,35 +1486,57 @@ impl Root {
         self.app.column_heights(rows.saturating_sub(1)).0
     }
 
-    /// The open overlays as children of `row`.
+    /// The open overlays as children of `row`: each the app's content laid out in pixels here.
     fn overlays(
         &mut self,
         mut row: gpui::Div,
         m: &Metrics,
         size: gpui::Size<Pixels>,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let (window, editor) = self.overlay_areas(m, size);
+        let (_, editor_cells) = self.overlay_areas(m, size);
+        let ui = overlay::Ui::of(window);
         let live = self.app.prompt.is_none();
+        let window_px = gpui::Bounds::new(Point::default(), size);
+        let editor_px = overlay::cell_area(editor_cells, m);
+        // The cheat sheet and the Keyboard Shortcuts view clear the box padding (and the latter
+        // its title, search and blank rows) before the lines they can show.
+        let rows_in = |reserved: f32| {
+            ((f32::from(editor_px.size.height) - reserved) / crate::style::UI_ROW_H)
+                .floor()
+                .max(1.) as usize
+        };
+        let cheat_rows = rows_in(crate::style::UI_ROW_H + 2. * crate::style::BOX_PAD);
+        let visible_rows = rows_in(3. * crate::style::UI_ROW_H + 2. * crate::style::BOX_PAD);
+        let max_columns = (f32::from(editor_px.size.width) / 240.).floor().max(1.) as usize;
         self.overlay_bar = None;
-        if let Some(v) = self.app.palette_view(window) {
-            row = row.child(overlay::palette(&self.app.theme, &v, m, &self.fields, live, cx));
+        if let Some(v) = self.app.palette_view(jed::gui::PALETTE_ROWS) {
+            row = row.child(overlay::palette(
+                &self.app.theme,
+                &v,
+                &ui,
+                &self.fields,
+                live,
+                window_px,
+                cx,
+            ));
         }
-        if let Some(v) = self.app.cheat_sheet_view(editor) {
-            let thumb = self.app.side_bar(
-                ScrollTarget::CheatSheet,
-                f32::from(m.line_height * f32::from(v.track.height)) as u16,
-            );
-            let (el, geom) = overlay::cheat_sheet(&self.app.theme, &v, thumb, m, live, cx);
+        if let Some(v) = self.app.cheat_sheet_view(max_columns, cheat_rows) {
+            let shown = v.columns.iter().map(|c| c.lines.len()).max().unwrap_or(0);
+            let thumb = self
+                .app
+                .side_bar(ScrollTarget::CheatSheet, (shown as f32 * crate::style::UI_ROW_H) as u16);
+            let (el, geom) = overlay::cheat_sheet(&self.app.theme, &v, thumb, &ui, editor_px, window_px, live, cx);
             self.overlay_bar = Some(geom);
             row = row.child(el);
         }
-        if let Some(v) = self.app.keys_pane(editor) {
+        if let Some(v) = self.app.keys_pane(visible_rows) {
             let thumb = self.app.side_bar(
                 ScrollTarget::Keys,
-                f32::from(m.line_height * f32::from(v.track.height)) as u16,
+                (visible_rows as f32 * crate::style::UI_ROW_H) as u16,
             );
-            let (el, geom) = overlay::keys_view(&self.app.theme, &v, thumb, m, live, cx);
+            let (el, geom) = overlay::keys_view(&self.app.theme, &v, thumb, &ui, editor_px, window_px, live, cx);
             self.overlay_bar = Some(geom);
             row = row.child(el);
         }
@@ -1530,6 +1612,19 @@ impl Render for Root {
             );
         }
         let terminal_rows = self.app.column_heights(column_rows).0;
+        // A tab tooltip over a terminal-area tab, placed from the last terminal layout before it
+        // is cleared for the new frame (the editor element places its own groups' tooltips).
+        let terminal_tip = self.terminal.as_ref().and_then(|t| {
+            let shown = self.app.tab_tip.shown.as_ref()?;
+            let g = t.view.group(shown.group)?;
+            let tab = g.tabs.iter().find(|tab| tab.index == shown.index)?;
+            let y = if self.app.settings.tabs_at_bottom {
+                g.bar.origin.y - px(crate::style::UI_ROW_H)
+            } else {
+                g.bar.origin.y + g.bar.size.height
+            };
+            Some((point(tab.bounds.origin.x, y), shown.text.clone()))
+        });
         self.terminal = None;
         if terminal_rows > 0 {
             column = column.child(
@@ -1565,9 +1660,41 @@ impl Render for Root {
             );
         }
         let row = row.child(column);
-        let row = self.overlays(row, &metrics, size, cx);
-        let row = match self.app.dialog_view(cells.0, column_rows) {
-            Some(view) => row.child(dialog::dialog(&self.app.theme, &view, &metrics, &self.fields, cx)),
+        let row = self.overlays(row, &metrics, size, window, cx);
+        let row = match terminal_tip {
+            Some((at, text)) => {
+                let ui = overlay::Ui::of(window);
+                let (fg, bg) = side::colors(
+                    &self.app.theme,
+                    &["editorHoverWidget.background", "editorHoverWidget.foreground"],
+                );
+                row.child(
+                    side::painted(
+                        div()
+                            .absolute()
+                            .left(at.x)
+                            .top(at.y)
+                            .px(px(6.))
+                            .h(px(crate::style::UI_ROW_H))
+                            .flex()
+                            .items_center()
+                            .whitespace_nowrap()
+                            .child(text),
+                        (fg, bg),
+                    )
+                    .font(ui.font.clone())
+                    .text_size(ui.size)
+                    .line_height(ui.line_height),
+                )
+            }
+            None => row,
+        };
+        let row = match self.app.dialog_view() {
+            Some(view) => {
+                let ui = overlay::Ui::of(window);
+                let bounds = gpui::Bounds::new(Point::default(), size);
+                row.child(dialog::dialog(&self.app.theme, &view, &ui, &self.fields, bounds, cx))
+            }
             None => row,
         };
         let row = match self.app.context_menu_view() {

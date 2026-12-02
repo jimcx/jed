@@ -1,7 +1,8 @@
-//! The modal prompt as data, with no drawing: its text lines as styled pieces (a theme tone each),
-//! its buttons (a piece that stands for a key), the input field's text and the box's rect centred
-//! in the window. `ui::dialog` paints it in cells, jed-gui in pixels (pressing a button sends its
-//! key through the same `handle_prompt_key`). The title row and blank rows are lines too.
+//! The modal prompt as content, with no drawing or placement: its text lines as styled pieces (a
+//! theme tone each), its buttons (a piece that stands for a key), the input field's text and the
+//! field's row. `ui::dialog` lays the centred box out in cells; jed-gui sizes and places it in
+//! pixels (pressing a button sends its key through the same `handle_prompt_key`). The title row
+//! and blank rows are lines too.
 
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
@@ -83,18 +84,20 @@ pub struct DialogInput {
     /// The row among `lines`.
     pub row: usize,
     pub field: FieldText,
-    /// The caret's cell in the row (counting the padding cell before the text).
-    pub cursor_col: usize,
-    /// The field's cells in the window: inside the border, across the box.
-    pub rect: Rect,
 }
 
-/// The prompt laid out in window cells.
+impl DialogInput {
+    /// The caret's cell in the row (after the one-cell padding before the text).
+    pub fn cursor_col(&self) -> usize {
+        let text = &self.field.text;
+        1 + text[..self.field.cursor.min(text.len())].width()
+    }
+}
+
+/// The prompt's content: its lines and, for a name prompt, the input row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogView {
-    /// The box with its border.
-    pub rect: Rect,
-    /// The content rows, the first just under the top border (the first is blank).
+    /// The content rows (the first is blank).
     pub lines: Vec<DialogLine>,
     pub input: Option<DialogInput>,
 }
@@ -120,8 +123,35 @@ fn buttons(choices: &[(&str, &str)]) -> DialogLine {
     DialogLine { pieces, centered: true }
 }
 
-/// The prompt as it is drawn over `area` (the whole window), the box centred in it.
-pub fn dialog_view(app: &App, prompt: &Prompt, area: Rect) -> DialogView {
+/// The prompt's box in cells over `area` and its input row's rect. The TUI's placement (the GUI
+/// sizes and centres its own box).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialogCells {
+    pub rect: Rect,
+    pub input: Option<Rect>,
+}
+
+pub fn dialog_cells(view: &DialogView, area: Rect) -> DialogCells {
+    let content_w = view.lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16;
+    let width = (content_w + 4).clamp(44.min(area.width), area.width);
+    let height = (view.lines.len() as u16 + 3).min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    let input = view.input.as_ref().map(|input| Rect {
+        x: rect.x + 1,
+        y: rect.y + 1 + input.row as u16,
+        width: width.saturating_sub(2),
+        height: 1,
+    });
+    DialogCells { rect, input }
+}
+
+/// The prompt as content.
+pub fn dialog_view(app: &App, prompt: &Prompt) -> DialogView {
     let name_of = |id| app.buffers.get(id).map(|b| b.name()).unwrap_or_default();
     // Paths relative to the workspace, which itself shows as its name.
     let rel = |p: &std::path::Path| match p.strip_prefix(&app.workspace.root) {
@@ -133,7 +163,6 @@ pub fn dialog_view(app: &App, prompt: &Prompt, area: Rect) -> DialogView {
 
     let mut lines = vec![raw(String::new())];
     let mut input_row = None;
-    let mut cursor_col = 0;
     let mut field = None;
     match prompt {
         Prompt::SaveBeforeClose { buffer, .. } => {
@@ -373,7 +402,6 @@ pub fn dialog_view(app: &App, prompt: &Prompt, area: Rect) -> DialogView {
                 centered: false,
             });
             input_row = Some(lines.len() - 1);
-            cursor_col = 1 + text[..input.field.cursor].width();
             field = Some(field_text(&input.field));
             lines.push(match input.error {
                 Some(e) => DialogLine::of(format!(" {e}"), Tone::Error),
@@ -383,25 +411,6 @@ pub fn dialog_view(app: &App, prompt: &Prompt, area: Rect) -> DialogView {
         }
     }
 
-    let content_w = lines.iter().map(DialogLine::width).max().unwrap_or(0) as u16;
-    let width = (content_w + 4).clamp(44.min(area.width), area.width);
-    let height = (lines.len() as u16 + 3).min(area.height);
-    let rect = Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
-        width,
-        height,
-    };
-    let input = input_row.zip(field).map(|(row, field)| DialogInput {
-        row,
-        field,
-        cursor_col,
-        rect: Rect {
-            x: rect.x + 1,
-            y: rect.y + 1 + row as u16,
-            width: width.saturating_sub(2),
-            height: 1,
-        },
-    });
-    DialogView { rect, lines, input }
+    let input = input_row.zip(field).map(|(row, field)| DialogInput { row, field });
+    DialogView { lines, input }
 }

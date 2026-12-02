@@ -247,6 +247,12 @@ pub fn sections(keymap: &Keymap, context: Context) -> Vec<Section> {
     out
 }
 
+/// The sections flowed into at most `count` measured columns (a frontend that lays the columns
+/// out itself picks the count its width holds).
+pub fn flow(sections: &[Section], count: usize) -> Vec<Column<'_>> {
+    columns(sections, count).into_iter().map(measure).collect()
+}
+
 /// One column of the layout: its lines and its width.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Column<'a> {

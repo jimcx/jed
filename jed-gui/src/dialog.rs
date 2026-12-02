@@ -1,18 +1,21 @@
-//! The modal prompt, native gpui: `jed::gui::DialogView` (the box, its lines and its field in
-//! window cells) over the whole window at the cells' pixels, above everything (`deferred`) and
-//! occluding the mouse. Button pieces press their key through `Root::dialog_press` (the same
-//! `handle_prompt_key` as typing it); the name field is a `FieldElement` whose press places the
-//! caret. A press anywhere else on the box does nothing, and the app swallows the mouse under it.
+//! The modal prompt, native gpui: `jed::gui::DialogView`'s content (its lines, buttons and field)
+//! laid out in the UI font and centred over the window by this element, above everything
+//! (`deferred`) and occluding the mouse. Button pieces press their key through `Root::dialog_press`
+//! (the same `handle_prompt_key` as typing it); the name field is a `FieldElement` whose press
+//! places the caret. A press anywhere else on the box does nothing, and the app swallows the
+//! mouse under it.
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Styled, deferred, div,
+    AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Styled, deferred,
+    div, px,
 };
-use jed::gui::{DialogLine, DialogTone, DialogView, Rect, Theme};
+use jed::gui::{DialogLine, DialogTone, DialogView, Theme};
 
-use crate::editor::Metrics;
 use crate::field::{FieldColors, FieldElement, FieldKey, Fields};
+use crate::overlay::Ui;
 use crate::root::Root;
 use crate::side::{colors, painted};
+use crate::style;
 
 /// The tone's text colour and background over the `dialog` base.
 fn tone_colors(theme: &Theme, tone: DialogTone) -> (gpui::Hsla, Option<gpui::Hsla>) {
@@ -25,17 +28,15 @@ fn tone_colors(theme: &Theme, tone: DialogTone) -> (gpui::Hsla, Option<gpui::Hsl
     }
 }
 
-/// The prompt's element over the window.
-pub fn dialog(theme: &Theme, v: &DialogView, m: &Metrics, fields: &Fields, cx: &mut Context<Root>) -> AnyElement {
-    let px_of = |cells: u16, unit: Pixels| unit * f32::from(cells);
-    let at = |r: Rect| {
-        div()
-            .absolute()
-            .left(px_of(r.x, m.advance))
-            .top(px_of(r.y, m.line_height))
-            .w(px_of(r.width, m.advance))
-            .h(px_of(r.height, m.line_height))
-    };
+/// The prompt's element over the window `bounds`.
+pub fn dialog(
+    theme: &Theme,
+    v: &DialogView,
+    ui: &Ui,
+    fields: &Fields,
+    bounds: Bounds<Pixels>,
+    cx: &mut Context<Root>,
+) -> AnyElement {
     let base = colors(theme, &["dialog"]);
     let border = colors(theme, &["dialog", "dialog.border"]).0;
     let input_colors = colors(theme, &["dialog", "dialog.input"]);
@@ -46,76 +47,103 @@ pub fn dialog(theme: &Theme, v: &DialogView, m: &Metrics, fields: &Fields, cx: &
         selection: colors(theme, &["dialog", "dialog.input", "editor.selection"]).1,
         placeholder: dim,
     };
+    let pad = px(style::BOX_PAD);
+    let avail = (bounds.size.width - px(32.)).max(px(0.));
+    let width = px(style::DIALOG_MAX_W)
+        .min(avail)
+        .max(px(style::DIALOG_MIN_W).min(avail));
+    let height = (ui.row() * v.lines.len() as f32 + pad * 2.).min((bounds.size.height - px(32.)).max(px(0.)));
+    let x = bounds.origin.x + (bounds.size.width - width) / 2.;
+    let y = bounds.origin.y + (bounds.size.height - height) / 2.;
     let mut boxed = painted(
-        at(v.rect)
+        div()
             .id("dialog")
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(width)
+            .h(height)
             .occlude()
+            .rounded(px(style::BOX_RADIUS))
+            .border_1()
+            .border_color(border)
+            .flex()
+            .flex_col()
+            .p(pad)
+            .overflow_hidden()
             // A press on the box is the dialog's: nothing under it sees it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
         base,
     )
-    .font(m.font.clone())
-    .text_size(m.font_size)
-    .line_height(m.line_height);
-    // The border is a pixel line inside the box's edge cells; rows sit inside those cells.
-    boxed = boxed.child(div().absolute().inset_0().border_1().border_color(border));
+    .font(ui.font.clone())
+    .text_size(ui.size)
+    .line_height(ui.line_height);
     if v.input.is_none() {
         fields.borrow_mut().retain(|g| g.input != FieldKey::Dialog);
     }
     for (i, line) in v.lines.iter().enumerate() {
         let mut row = div()
-            .absolute()
-            .left(m.advance)
-            .top(m.line_height * (i as f32 + 1.))
-            .w(m.advance * f32::from(v.rect.width.saturating_sub(2)))
-            .h(m.line_height)
+            .h(ui.row())
+            .w_full()
             .flex()
             .flex_row()
-            .items_center();
+            .items_center()
+            .overflow_hidden();
+        if line.centered {
+            row = row.justify_center();
+        }
         if let Some(input) = v.input.as_ref().filter(|input| input.row == i) {
-            row = row.child(
-                div().flex_1().child(
-                    FieldElement::new(input.field.clone(), "", field_colors, true)
-                        .register(fields.clone(), FieldKey::Dialog),
+            let field = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .px(px(4.))
+                .bg(input_colors
+                    .1
+                    .unwrap_or_else(|| colors(theme, &["dialog"]).1.unwrap_or_default()));
+            boxed = boxed.child(
+                row.child(
+                    field
+                        .id("dialog-field")
+                        .cursor_text()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                FieldElement::new(input.field.clone(), "", field_colors, true)
+                                    .register(fields.clone(), FieldKey::Dialog),
+                            ),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, ev: &gpui::MouseDownEvent, _w, cx| {
+                                root.dialog_field_down(ev.position, ev.click_count, ev.modifiers.shift, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
                 ),
             );
-            // A press in the field places the caret (its offset from the registered text).
-            boxed = boxed.child(
-                row.id("dialog-field")
-                    .cursor_text()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|root, ev: &gpui::MouseDownEvent, _w, cx| {
-                            root.dialog_field_down(ev.position, ev.click_count, ev.modifiers.shift, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .bg(input_colors.1.unwrap_or_default()),
-            );
         } else {
-            boxed = boxed.child(pieces(row, theme, line, v.rect.width.saturating_sub(2), m, cx));
+            boxed = boxed.child(pieces(row, theme, line, ui, cx));
         }
     }
-    deferred(div().absolute().inset_0().child(boxed))
-        .with_priority(10)
-        .into_any_element()
+    deferred(
+        div()
+            .absolute()
+            .left(bounds.origin.x)
+            .top(bounds.origin.y)
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .child(boxed),
+    )
+    .with_priority(10)
+    .into_any_element()
 }
 
 /// `line`'s pieces in `row`; a piece that stands for a key presses it.
-fn pieces(
-    mut row: gpui::Div,
-    theme: &Theme,
-    line: &DialogLine,
-    width: u16,
-    m: &Metrics,
-    cx: &mut Context<Root>,
-) -> gpui::Div {
-    if line.centered {
-        // Centred on whole cells, as the TUI does.
-        let pad = usize::from(width).saturating_sub(line.width()) / 2;
-        row = row.pl(m.advance * pad as f32);
-    }
+fn pieces(mut row: gpui::Div, theme: &Theme, line: &DialogLine, ui: &Ui, cx: &mut Context<Root>) -> gpui::Div {
+    let _ = ui;
     for (i, p) in line.pieces.iter().enumerate() {
         let el = painted(div().flex_none().whitespace_nowrap(), tone_colors(theme, p.tone)).child(p.text.clone());
         row = match p.press {

@@ -801,8 +801,8 @@ pub mod gui {
     pub use crate::app::MarkdownView;
     pub use crate::app::{
         ActivityItem, App, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent,
-        GroupContentFrame, GroupHits, GroupLayout, GroupLayouts, GroupRows, Mode, PanelPoint, PopupArea, SideBar,
-        SideExplorer, SidePoint, SideScm, SideTools, Wake,
+        GroupContentFrame, GroupHits, GroupLayout, GroupLayouts, GroupRows, HoverPop, ListPop, Mode, PanelPoint,
+        PeekPop, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TabTipPop, Wake,
     };
     pub use crate::app::{TabDrop, bar_target, can_dock};
     pub use crate::buffer::Buffer;
@@ -830,11 +830,11 @@ pub mod gui {
     pub use crate::layout::{Divider, DividerId, DropSide, GroupId, NodeView, SplitDir};
     pub use crate::mouse_target::*;
     pub use crate::overlay_rows::{
-        CheatColumn, CheatLine, CheatView, KeysColumns, KeysPane, KeysRowView, LabelRun, PaletteRowView, PaletteView,
+        CheatColumn, CheatLine, CheatView, KeysPane, KeysRowView, LabelRun, PALETTE_ROWS, PaletteRowView, PaletteView,
     };
     pub use crate::panel_rows::PanelView;
     pub use crate::popup_rows::{
-        Chrome, HOVER, HoverRow, HoverView, ListRow, ListView, PEEK_CLOSE, PEEK_STAGE, PeekRow, PeekView, PopupRun,
+        Chrome, HOVER, HoverContent, HoverLine, ListContent, ListRow, PEEK_CLOSE, PEEK_STAGE, PeekContent, PopupRun,
     };
     pub use crate::review::Pane as ReviewPane;
     pub use crate::review_rows::*;

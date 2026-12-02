@@ -1,9 +1,10 @@
 //! The rows of the editor's popups as data, with no drawing: the hover, the completion list, the
-//! code action list and the quick diff peek (`peek_view` / `PeekView`), each placed
-//! (`popup_place`) around its anchor cell in a group's editor area and cut into styled runs.
-//! `ui::hover` / `ui::completion` / `ui::code_action` paint them in cells, jed-gui's
-//! `EditorElement` in pixels (from `App::fill_popups`, `app/gui_popups.rs`). A run's `key` is a
-//! theme key patched over the row's style (`None`: the row's own).
+//! code action list and the quick diff peek, cut into styled runs. The TUI's `*_view` builders
+//! place them (`popup_place`) around the anchor cell in a group's editor area and clip them to
+//! cells; `ui::hover` / `ui::completion` / `ui::code_action` paint them. The `*_content` builders
+//! give the same rows unwrapped with their model anchor for jed-gui (`App::fill_popups`,
+//! `app/gui_popups.rs`), which sizes and places the pixel boxes itself. A run's `key` is a theme
+//! key patched over the row's style (`None`: the row's own).
 
 use ratatui::layout::Rect;
 use ropey::Rope;
@@ -519,6 +520,250 @@ pub fn code_actions_view(popup: &mut code_action::Popup, (ax, ay): (u16, u16), a
         more_above: popup.top > 0,
         more_below: popup.top + shown < popup.actions.len(),
     })
+}
+
+/// One logical hover line (unwrapped): a rule, or runs of text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverLine {
+    pub rule: bool,
+    /// The "Quick Fix…" link line.
+    pub link: bool,
+    pub runs: Vec<PopupRun>,
+}
+
+/// The hover's content, unwrapped: the frontend wraps it to the width it gives the box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverContent {
+    pub chrome: Chrome,
+    pub lines: Vec<HoverLine>,
+    /// The link line's index.
+    pub link: Option<usize>,
+    /// The first line shown (the wheel scrolls a long one).
+    pub top: usize,
+    pub more_above: bool,
+    pub more_below: bool,
+}
+
+/// The hover's lines as unwrapped runs, the theme keys already chosen; fits the popup's scroll
+/// to the lines (one line a row, the GUI wraps at its pixel width).
+pub fn hover_content(popup: &mut hover::Popup) -> HoverContent {
+    let mut lines = Vec::new();
+    let mut link = None;
+    for (i, line) in popup.lines.iter().enumerate() {
+        if line.kind == Kind::Rule {
+            lines.push(HoverLine {
+                rule: true,
+                link: false,
+                runs: Vec::new(),
+            });
+            continue;
+        }
+        let is_link = line.kind == Kind::Link;
+        if is_link {
+            link = Some(i);
+        }
+        let mut spans = line.code.iter().peekable();
+        let mut parts = Vec::new();
+        for (at, g) in line.text.grapheme_indices(true) {
+            while spans.peek().is_some_and(|s| s.end <= at) {
+                spans.next();
+            }
+            let key = match line.kind {
+                Kind::Code => Some("textPreformat.foreground"),
+                Kind::Diagnostic(severity) if at == 0 => Some(severity.icon_key()),
+                Kind::Source => Some("editorHoverWidget.source"),
+                Kind::Link => Some("textLink.foreground"),
+                _ if spans.peek().is_some_and(|s| s.start <= at) => Some("textPreformat.foreground"),
+                Kind::Heading => Some("editorHoverWidget.heading"),
+                _ => None,
+            };
+            parts.push((g.to_string(), key));
+        }
+        lines.push(HoverLine {
+            rule: false,
+            link: is_link,
+            runs: runs(parts),
+        });
+    }
+    let shown = lines.len().min(hover::MAX_HEIGHT);
+    popup.fit(lines.len(), shown);
+    HoverContent {
+        chrome: HOVER,
+        lines,
+        link,
+        top: popup.top,
+        more_above: popup.top > 0,
+        more_below: popup.top + shown < popup.rows,
+    }
+}
+
+/// A list popup's content (completion, code actions): its rows, the first shown and whether
+/// rows are cut above / below.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListContent {
+    pub chrome: Chrome,
+    pub rows: Vec<ListRow>,
+    pub top: usize,
+    pub more_above: bool,
+    pub more_below: bool,
+}
+
+/// The completion list's content, fitted to the rows it shows at most.
+pub fn completion_content(
+    popup: &mut completion::Popup,
+    filter: &mut Filter,
+    rope: &Rope,
+    head: ByteIdx,
+) -> Option<ListContent> {
+    if popup.shown.is_empty() {
+        return None;
+    }
+    let count = popup.shown.len().min(completion::MAX_ROWS);
+    popup.fit(count);
+    let mut hits = Vec::new();
+    let mut rows = Vec::new();
+    for r in 0..count {
+        let Some(&index) = popup.shown.get(popup.top + r) else {
+            break;
+        };
+        let item = &popup.items[index];
+        let selected = popup.top + r == popup.selected;
+        let (icon, key) = completion::icon(item.kind);
+        let query = popup.item_query(rope, head, item).unwrap_or_default();
+        filter.score(&query, &item.label, Some(&mut hits));
+        let mut chars = 0u32;
+        let mut matched = hits.iter().peekable();
+        let mut parts = Vec::new();
+        for g in clean(&item.label).graphemes(true) {
+            while matched.peek().is_some_and(|&&h| h < chars) {
+                matched.next();
+            }
+            let key = matched
+                .peek()
+                .is_some_and(|&&h| h == chars)
+                .then_some("editorSuggestWidget.highlightForeground");
+            if g.width() > 0 {
+                parts.push((g.to_string(), key));
+            }
+            chars += g.chars().count() as u32;
+        }
+        let detail = item.detail.as_deref().filter(|_| selected).map(|d| PopupRun {
+            text: clean(d),
+            key: Some("editorSuggestWidget.detail"),
+        });
+        rows.push(ListRow {
+            selected,
+            mark: Some(PopupRun {
+                text: icon.to_string(),
+                key: Some(key),
+            }),
+            runs: runs(parts),
+            detail,
+        });
+    }
+    Some(ListContent {
+        chrome: SUGGEST,
+        rows,
+        top: popup.top,
+        more_above: popup.top > 0,
+        more_below: popup.top + count < popup.shown.len(),
+    })
+}
+
+/// The code action list's content, fitted to the rows it shows at most.
+pub fn code_actions_content(popup: &mut code_action::Popup) -> Option<ListContent> {
+    // An empty list would still take a border and a row as a cell box, so the TUI draws none.
+    if popup.actions.is_empty() {
+        return None;
+    }
+    let count = popup.actions.len().min(code_action::MAX_ROWS);
+    popup.fit(count);
+    let mut rows = Vec::new();
+    for r in 0..count {
+        let index = popup.top + r;
+        let Some(action) = popup.actions.get(index) else {
+            break;
+        };
+        let key = action
+            .disabled
+            .is_some()
+            .then_some("editorActionList.disabledForeground");
+        rows.push(ListRow {
+            selected: index == popup.selected,
+            mark: action.preferred.then(|| PopupRun {
+                text: "★".to_string(),
+                key: Some("editorActionList.preferred"),
+            }),
+            runs: vec![PopupRun {
+                text: action_label(action),
+                key,
+            }],
+            detail: None,
+        });
+    }
+    Some(ListContent {
+        chrome: ACTIONS,
+        rows,
+        top: popup.top,
+        more_above: popup.top > 0,
+        more_below: popup.top + count < popup.actions.len(),
+    })
+}
+
+/// The gutter peek's content: its title and its removed / added rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeekContent {
+    pub chrome: Chrome,
+    pub title: String,
+    pub rows: Vec<PeekRow>,
+    /// Rows were cut (there are more than `PEEK_MAX_ROWS`).
+    pub more: bool,
+}
+
+/// The peek's content for its buffer's text, with no placement.
+pub fn peek_content(peek: &crate::app::Peek, rope: &Rope) -> PeekContent {
+    use crate::buffer::pos;
+    let mark = &peek.mark;
+    let mut rows: Vec<PeekRow> = mark
+        .removed
+        .iter()
+        .map(|l| PeekRow {
+            added: false,
+            text: printable(l),
+        })
+        .collect();
+    if mark.removed_count > mark.removed.len() {
+        rows.push(PeekRow {
+            added: false,
+            text: format!("… {} more", mark.removed_count - mark.removed.len()),
+        });
+    }
+    let deleted = mark.kind == crate::git::HunkKind::Deleted;
+    if !deleted {
+        for line in peek.lines.clone() {
+            if line >= pos::line_count(rope) {
+                break;
+            }
+            rows.push(PeekRow {
+                added: true,
+                text: printable(&pos::line_text(rope, line).to_string()),
+            });
+        }
+    }
+    let added = if deleted { 0 } else { peek.lines.len() };
+    let title = match (mark.removed_count, added) {
+        (0, n) => format!(" {n} line{} added", plural(n)),
+        (n, 0) => format!(" {n} line{} deleted", plural(n)),
+        (r, a) => format!(" {r} line{} changed to {a}", plural(r)),
+    };
+    let more = rows.len() > PEEK_MAX_ROWS;
+    rows.truncate(PEEK_MAX_ROWS);
+    PeekContent {
+        chrome: HOVER,
+        title,
+        rows,
+        more,
+    }
 }
 
 #[cfg(test)]

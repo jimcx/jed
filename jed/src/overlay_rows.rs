@@ -1,7 +1,8 @@
-//! The palette, the cheat sheet and the Keyboard Shortcuts view as data, with no drawing: their
-//! boxes in cells, the visible rows with their runs and columns. `ui::palette`, `ui::cheatsheet`
-//! and `ui::keys` share the geometry and the highlight runs (their output is unchanged); jed-gui
-//! paints the views (`App::palette_view` and the others in `app/gui_overlays.rs`) in pixels.
+//! The palette, the cheat sheet and the Keyboard Shortcuts view as content, with no drawing or
+//! placement: the visible rows with their runs and columns, the fields and the scroll.
+//! `ui::palette`, `ui::cheatsheet` and `ui::keys` paint them in cells with this module's geometry
+//! helpers (their output is unchanged); jed-gui sizes and places its own pixel boxes from
+//! `App::palette_view` and the others in `app/gui_overlays.rs`.
 
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
@@ -96,28 +97,28 @@ pub struct PaletteRowView {
     pub selected: bool,
 }
 
-/// The open palette: its box, input, hint and the visible rows. Inside the border the input is
-/// the first row, then the hint (if any), then the rows.
+/// The open palette as content: its input, hint and the visible rows (from its scroll). The
+/// frontend sizes and places the box itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteView {
-    pub rect: Rect,
     pub field: FieldText,
     pub placeholder: &'static str,
     pub hint: Option<String>,
     pub rows: Vec<PaletteRowView>,
+    /// The first row shown (the list's scroll).
+    pub top: usize,
 }
 
-/// The palette laid out in `area`, its list fitted (the scroll clamped, the page size set).
-pub fn palette_view(p: &mut Palette, area: Rect) -> PaletteView {
-    let (rect, list_cap) = palette_rect(area, p.hint.is_some(), p.rows.len());
-    p.fit(list_cap);
-    let shown = usize::from(rect.height.saturating_sub(3 + u16::from(p.hint.is_some())));
+/// The palette's content with room for `max_rows` list rows, its list fitted (the scroll clamped,
+/// the page size set).
+pub fn palette_view(p: &mut Palette, max_rows: u16) -> PaletteView {
+    p.fit(max_rows);
     let rows = p
         .rows
         .iter()
         .enumerate()
         .skip(p.scroll)
-        .take(shown)
+        .take(usize::from(max_rows))
         .map(|(index, r)| PaletteRowView {
             index,
             label: runs(&r.label, &r.label_hits),
@@ -127,11 +128,11 @@ pub fn palette_view(p: &mut Palette, area: Rect) -> PaletteView {
         })
         .collect();
     PaletteView {
-        rect,
         field: field_text(&p.field),
         placeholder: palette_placeholder(p),
         hint: p.hint.clone(),
         rows,
+        top: p.scroll,
     }
 }
 
@@ -164,23 +165,26 @@ pub enum CheatLine {
     Blank,
 }
 
-/// A column's cell offset from the box's inner left edge and its visible lines.
+/// A column's visible lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheatColumn {
-    pub x: usize,
     pub lines: Vec<CheatLine>,
 }
 
-/// The open cheat sheet: the box, the columns' visible lines (from `top`, as many as the box's
-/// inner height) and the bar's track (the box's last inner column).
+/// The open cheat sheet as content: its columns' visible lines (from `top`, as many as the box's
+/// inner height allows) and the scroll. The frontend draws the box and its bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheatView {
-    pub rect: Rect,
     pub columns: Vec<CheatColumn>,
-    pub track: Rect,
+    /// The first line shown (the scroll).
+    pub top: usize,
+    /// Lines in all (the tallest column).
+    pub rows: usize,
 }
 
-/// A bordered `rect`'s inner rect and its right column as a scroll bar's track.
+/// A bordered `rect`'s inner rect and its right column as a scroll bar's track. The TUI's
+/// geometry, kept for the cell-frame tests.
+#[cfg(test)]
 pub fn bordered_track(rect: Rect) -> (Rect, Rect) {
     let inner = Rect {
         x: rect.x + 1,
@@ -198,7 +202,6 @@ pub fn bordered_track(rect: Rect) -> (Rect, Rect) {
 
 /// The visible lines of `cols` for a view `height` rows tall from `top`.
 pub fn cheat_columns(cols: &[Column], top: usize, height: usize) -> Vec<CheatColumn> {
-    let mut x = 1;
     let mut out = Vec::new();
     for col in cols {
         let lines = col
@@ -216,8 +219,7 @@ pub fn cheat_columns(cols: &[Column], top: usize, height: usize) -> Vec<CheatCol
                 Line::Blank => CheatLine::Blank,
             })
             .collect();
-        out.push(CheatColumn { x, lines });
-        x += col.width + COLUMN_GAP;
+        out.push(CheatColumn { lines });
     }
     out
 }
@@ -294,21 +296,20 @@ pub struct KeysRowView {
     pub selected: bool,
 }
 
-/// The open Keyboard Shortcuts view: the box (the whole `area`), the search line's text, the
-/// visible rows with their columns and the bar's track.
+/// The open Keyboard Shortcuts view as content: the search line's text, the visible rows and the
+/// scroll. The frontend lays out the box, its columns and its bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeysPane {
-    pub rect: Rect,
     pub query: String,
     pub record: bool,
-    pub rows_rect: Rect,
-    pub columns: KeysColumns,
     pub rows: Vec<KeysRowView>,
-    pub track: Rect,
+    /// The first row shown (the scroll).
+    pub top: usize,
 }
 
 /// The rows area (the list minus the bar's column) and the bar's track, for the box `rect`: the
-/// search row and a blank row come first.
+/// search row and a blank row come first. The TUI's layout, kept for the cell-frame tests.
+#[cfg(test)]
 pub fn keys_areas(rect: Rect) -> (Rect, Rect) {
     let (inner, _) = bordered_track(rect);
     let list = Rect {
@@ -328,17 +329,16 @@ pub fn keys_areas(rect: Rect) -> (Rect, Rect) {
     (rows, track)
 }
 
-/// The view laid out in `area` and fitted.
-pub fn keys_pane(view: &mut KeysView, area: Rect) -> KeysPane {
-    let (rows_rect, track) = keys_areas(area);
-    view.fit(rows_rect.height as usize);
-    let columns = keys_columns(view, rows_rect.width);
+/// The view's content with room for `max_rows` rows, fitted (the scroll clamped, the page size
+/// set).
+pub fn keys_pane(view: &mut KeysView, max_rows: usize) -> KeysPane {
+    view.fit(max_rows);
     let rows = view
         .rows
         .iter()
         .enumerate()
         .skip(view.top)
-        .take(rows_rect.height as usize)
+        .take(max_rows)
         .map(|(index, r)| KeysRowView {
             index,
             key: r.key.clone(),
@@ -349,13 +349,10 @@ pub fn keys_pane(view: &mut KeysView, area: Rect) -> KeysPane {
         })
         .collect();
     KeysPane {
-        rect: area,
         query: view.query.clone(),
         record: view.record,
-        rows_rect,
-        columns,
         rows,
-        track,
+        top: view.top,
     }
 }
 
@@ -377,12 +374,5 @@ mod tests {
         assert_eq!((r.x, r.y, r.width, r.height, cap), (20, 1, 60, 8, 14));
         let (r, _) = palette_rect(Rect::new(0, 0, 100, 40), true, 50);
         assert_eq!(r.height, 3 + 1 + 14);
-    }
-
-    #[test]
-    fn the_bordered_track_is_the_last_inner_column() {
-        let (inner, track) = bordered_track(Rect::new(2, 3, 10, 6));
-        assert_eq!(inner, Rect::new(3, 4, 8, 4));
-        assert_eq!(track, Rect::new(10, 4, 1, 4));
     }
 }

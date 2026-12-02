@@ -27,16 +27,29 @@ pub(crate) struct TestGroup {
     pub shell: Option<CellRect>,
 }
 
+/// The find widget in the cell frame: its content and the cells the TUI lays it out in.
+#[derive(Debug, Clone)]
+pub(crate) struct FindFrame {
+    pub view: crate::find_rows::FindView,
+    pub cells: crate::find_rows::FindCells,
+}
+
+impl std::ops::Deref for FindFrame {
+    type Target = crate::find_rows::FindCells;
+    fn deref(&self) -> &Self::Target {
+        &self.cells
+    }
+}
+
 /// A workspace laid out in cells through the new seams, for the model tests that need the
 /// terminal UI's cell geometry (the GUI's pixels are its own).
 #[derive(Debug)]
 pub(crate) struct TestFrame {
     pub groups: Vec<TestGroup>,
     pub dividers: Vec<Divider>,
-    pub size: (u16, u16),
     pub layouts: GroupLayouts,
     pub popups: EditorPopups,
-    pub find: Option<crate::find_rows::FindView>,
+    pub find: Option<FindFrame>,
 }
 
 impl TestFrame {
@@ -60,9 +73,6 @@ impl TestFrame {
             y.clamp(0, i32::from(u16::MAX)) as u16,
         );
         let at = Position { x: px, y: py };
-        if let Some(popup) = app.popup_target(&self.popups, px, py) {
-            return popup;
-        }
         if let Some(d) = self.dividers.iter().find(|d| d.rect.contains(at)) {
             return MouseTarget::Divider(d.id());
         }
@@ -93,15 +103,13 @@ impl TestFrame {
         let Some(find) = self.find.as_ref().filter(|_| app.find.visible) else {
             return under;
         };
-        if !find.rect.contains(at) || under.is_popup() {
+        if !find.rect.contains(at) {
             return under;
-        }
-        let part = if let Some(i) = find.toggles.iter().position(|t| t.rect.contains(at)) {
+        };
+        let part = if let Some(i) = find.toggles.iter().position(|t| t.contains(at)) {
             FindPart::Toggle(i)
-        } else if find.query.contains(at) {
-            FindPart::Input(crate::find::Field::Find, field_at.unwrap_or(0))
-        } else if find.replace.is_some_and(|r| r.contains(at)) {
-            FindPart::Input(crate::find::Field::Replace, field_at.unwrap_or(0))
+        } else if let Some(field) = find.field_at(at.x, at.y) {
+            FindPart::Input(field, field_at.unwrap_or(0))
         } else {
             FindPart::Row(match find.replace {
                 Some(r) if py == r.y => crate::find::Field::Replace,
@@ -170,13 +178,7 @@ impl TestFrame {
                 })
             })
             .collect();
-        let tab_tip = app.tab_tip_group().and_then(|(id, i)| {
-            let g = self.group(id)?;
-            let tab = g.tab_bar.hit.tabs.iter().find(|t| t.index == i)?;
-            let bar = CellRect::from(g.bar);
-            Some((bar, tab.x0))
-        });
-        self.popups = app.fill_popups(&areas, tab_tip, self.size);
+        self.popups = app.fill_popups(&areas);
         &self.popups
     }
 
@@ -313,8 +315,9 @@ fn offset_banner(mut b: crate::disk::BannerView, dx: u16, dy: u16) -> crate::dis
     b
 }
 
-/// A find view whose cells are moved by (`dx`, `dy`).
-fn offset_find(mut v: crate::find_rows::FindView, dx: u16, dy: u16) -> crate::find_rows::FindView {
+/// A find view's cells moved by (`dx`, `dy`), for the cell-frame tests.
+#[allow(dead_code)]
+fn offset_find(mut v: crate::find_rows::FindCells, dx: u16, dy: u16) -> crate::find_rows::FindCells {
     let at = |r: &mut Rect| {
         r.x += dx;
         r.y += dy;
@@ -325,7 +328,7 @@ fn offset_find(mut v: crate::find_rows::FindView, dx: u16, dy: u16) -> crate::fi
         at(r);
     }
     for t in &mut v.toggles {
-        at(&mut t.rect);
+        at(t);
     }
     v.count_at = (v.count_at.0 + dx, v.count_at.1 + dy);
     if let Some((_, row)) = &mut v.error {
@@ -347,7 +350,8 @@ pub(crate) fn test_frame(app: &mut App, cols: u16, rows: u16) -> TestFrame {
     for (id, rect) in cells {
         let (bar, area) = bar_and_rest(rect, metrics, app.settings.tabs_at_bottom);
         let active = id == app.groups.active;
-        let frame = app.group_content(id, area.width, area.height);
+        let pad = crate::find_rows::pad(app, area);
+        let frame = app.group_content(id, area.width, area.height, pad);
         if let Some(l) = frame.as_ref().and_then(|f| f.layout.as_ref()) {
             layouts.push(l.hit.clone());
         }
@@ -356,17 +360,17 @@ pub(crate) fn test_frame(app: &mut App, cols: u16, rows: u16) -> TestFrame {
             .map(|f| f.content)
             .or_else(|| app.group_content_kind(id))
             .unwrap_or(GroupContent::Splash);
-        // The banner and find widget are local to the content area: move them into window cells
-        // as the old cell frame had them.
+        // The banner is local to the content area: move it into window cells as the old cell
+        // frame had it. The find widget's cells come from its content at the area's top right.
         let shell = frame.as_ref().and_then(|f| f.layout.as_ref()).and_then(|l| l.hit.shell);
         let banner = frame
             .as_ref()
             .and_then(|f| f.banner.clone())
             .map(|b| offset_banner(b, area.x, area.y));
-        let view = frame
-            .as_ref()
-            .and_then(|f| f.find.clone())
-            .map(|v| offset_find(v, area.x, area.y));
+        let view = frame.as_ref().and_then(|f| f.find.clone()).map(|v| {
+            let cells = crate::find_rows::find_cells(&v, area);
+            FindFrame { view: v, cells }
+        });
         let editor = frame.as_ref().map_or(area, |f| {
             Rect::new(
                 area.x + f.editor.x,
@@ -405,7 +409,6 @@ pub(crate) fn test_frame(app: &mut App, cols: u16, rows: u16) -> TestFrame {
     TestFrame {
         groups,
         dividers,
-        size: (cols, rows),
         layouts,
         popups: EditorPopups::default(),
         find,
@@ -477,7 +480,7 @@ pub(crate) fn test_terminal(app: &mut App, cols: u16, rows: u16) -> TestTerminal
     for (id, rect) in cells {
         let (bar, area) = bar_and_rest(rect, metrics, app.settings.tabs_at_bottom);
         let active = id == app.terminals.active;
-        let frame = app.group_content(id, area.width, area.height);
+        let frame = app.group_content(id, area.width, area.height, 0);
         let shell = frame.as_ref().and_then(|f| f.layout.as_ref()).and_then(|l| l.hit.shell);
         if let Some(l) = frame.as_ref().and_then(|f| f.layout.as_ref()) {
             layouts.push(l.hit.clone());
@@ -649,7 +652,7 @@ mod tests {
         app.test_open_file(p);
         assert!(app.settle(|a| a.groups.active_group().tabs.len() == 1).await);
         let g = app.groups.active;
-        let frame = app.group_content(g, 40, 10).expect("a text tab");
+        let frame = app.group_content(g, 40, 10, 0).expect("a text tab");
         assert_eq!(frame.content, GroupContent::Text);
         assert_eq!(frame.editor, CellRect::new(0, 0, 40, 10));
         assert_eq!(
@@ -665,5 +668,121 @@ mod tests {
             MouseTarget::Editor(hit) => assert_eq!(hit.group, g),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// gui_native_chrome_d: the palette's content is rows and a scroll, not cells; the wheel
+    /// moves `top` and the rows that follow it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_native_chrome_d_palette_content_is_rows_and_scroll() {
+        use crate::mouse_target::{MouseAction, MouseTarget, PalettePart, PointerKind};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
+        app.begin();
+        app.test_execute(crate::command::Command::ShowCommands);
+        let v = app.palette_view(crate::overlay_rows::PALETTE_ROWS).unwrap();
+        assert_eq!(v.rows.len(), usize::from(crate::overlay_rows::PALETTE_ROWS));
+        assert_eq!(v.top, 0);
+        assert_eq!(v.rows.iter().filter(|r| r.selected).count(), 1);
+        app.overlay_pointer(
+            MouseTarget::Palette(PalettePart::Inside),
+            Default::default(),
+            MouseAction::new(PointerKind::Wheel { x: 0., y: 3. }, 0),
+        );
+        let v = app.palette_view(crate::overlay_rows::PALETTE_ROWS).unwrap();
+        assert!(v.top > 0 && v.rows[0].index == v.top, "top {}", v.top);
+    }
+
+    /// gui_native_chrome_d: the prompt's content carries its lines and buttons and the input
+    /// row; the TUI centres it in cells from the content's width.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_native_chrome_d_dialog_content_and_centred_cells() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "a\n").unwrap();
+        let mut app = crate::milestone_tests::test_app(dir.path(), crate::buffer::Buffer::open(&path).unwrap());
+        app.test_start();
+        app.prompt = Some(crate::app::Prompt::ConfirmDelete {
+            path: path.clone(),
+            is_dir: false,
+        });
+        let v = app.dialog_view().unwrap();
+        assert!(v.input.is_none());
+        assert!(
+            v.lines
+                .last()
+                .unwrap()
+                .buttons()
+                .any(|p| p.press == Some(crossterm::event::KeyCode::Char('C')))
+        );
+        let area = Rect::new(0, 0, 100, 30);
+        let cells = crate::dialog_rows::dialog_cells(&v, area);
+        assert_eq!(cells.rect.x, area.x + (area.width - cells.rect.width) / 2);
+        assert_eq!(cells.rect.y, area.y + (area.height - cells.rect.height) / 2);
+
+        // A name prompt's field: its row and the caret's column come from the content.
+        app.test_execute(crate::command::Command::SaveAs);
+        let v = app.dialog_view().unwrap();
+        let field = v.input.as_ref().expect("the field");
+        let cells = crate::dialog_rows::dialog_cells(&v, area);
+        let input = cells.input.expect("the field's row");
+        assert_eq!(input.y, cells.rect.y + 1 + field.row as u16);
+        assert_eq!(
+            field.cursor_col(),
+            1 + field.field.text[..field.field.cursor].chars().count()
+        );
+    }
+
+    /// gui_native_chrome_d: the find widget's content (inputs, toggles, count) has no rects; the
+    /// TUI lays it out at the editor's top right and `pad` counts the rows it covers.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_native_chrome_d_find_content_and_cells() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "alpha beta\n").unwrap();
+        let mut app = crate::milestone_tests::test_app(dir.path(), crate::buffer::Buffer::open(&path).unwrap());
+        app.test_start();
+        app.test_execute(crate::command::Command::OpenFind);
+        app.type_text("alpha");
+        let v = app.find_view().expect("the widget is open");
+        assert_eq!(v.query_text.text, "alpha");
+        assert!(v.replace_text.is_none() && v.error.is_none());
+        let area = Rect::new(5, 3, 80, 20);
+        let cells = crate::find_rows::find_cells(&v, area);
+        assert_eq!(cells.rect.right(), area.right(), "at the top right");
+        assert_eq!(cells.rect.y, area.y);
+        assert_eq!(cells.query.y, cells.rect.y);
+        assert_eq!(cells.toggles[0].y, cells.rect.y);
+        // The text at the top gives the widget's rows up.
+        let rows = app.group_content(app.groups.active, 40, 10, 1);
+        let frame = rows.expect("a text tab");
+        assert_eq!(frame.editor.y, 1, "one row of pad");
+    }
+
+    /// gui_native_chrome_d: a hover's anchor is its `ByteIdx` and that position's cell in the
+    /// group; the rows are content, unwrapped.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_native_chrome_d_popup_anchor_is_the_byte_and_its_cell() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "aa\nbb\n").unwrap();
+        let mut app = crate::milestone_tests::test_app(dir.path(), crate::buffer::Buffer::open(&path).unwrap());
+        app.test_start();
+        app.demo_hover(2);
+        let mut f = test_frame(&mut app, 50, 20);
+        f.fill_popups(&mut app);
+        let v = f.popups.hover.as_ref().expect("the hover");
+        assert_eq!(v.at, crate::buffer::pos::ByteIdx(0));
+        let g = f.group(app.groups.active).unwrap();
+        let gutter = f.layouts.get(g.id).unwrap().grid.gutter_cols as u16;
+        assert_eq!(v.cell, (gutter, 0), "the model position's cell");
+        assert_eq!(v.content.lines.len(), 2);
+        assert_eq!(
+            v.content.lines[0]
+                .runs
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<String>(),
+            "hover row 0"
+        );
     }
 }

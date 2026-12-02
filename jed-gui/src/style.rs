@@ -33,6 +33,26 @@ pub const DRAG_THRESHOLD: f32 = 4.0;
 #[allow(dead_code)]
 pub const DROP_ANIM_MS: u64 = 150;
 
+/// An overlay or popup box's UI row, padding, border and corner.
+pub const UI_ROW_H: f32 = 22.0;
+pub const BOX_PAD: f32 = 8.0;
+pub const BOX_BORDER: f32 = 1.0;
+pub const BOX_RADIUS: f32 = 4.0;
+/// The palette's width and its distance from the window's top.
+pub const PALETTE_W: f32 = 560.0;
+pub const PALETTE_TOP: f32 = 28.0;
+/// The find widget's distance from the content's top and its width.
+pub const FIND_TOP: f32 = 4.0;
+pub const FIND_W: f32 = 380.0;
+/// The hover wraps to this width at most.
+pub const HOVER_MAX_W: f32 = 480.0;
+/// The editor popups' widths.
+pub const POPUP_MAX_W: f32 = 420.0;
+pub const PEEK_MAX_W: f32 = 720.0;
+/// The dialog box's width.
+pub const DIALOG_MIN_W: f32 = 360.0;
+pub const DIALOG_MAX_W: f32 = 640.0;
+
 /// The glyph shown before a tab's label for what it shows.
 pub fn kind_glyph(kind: jed::gui::TabKind) -> &'static str {
     use jed::gui::TabKind;
