@@ -979,7 +979,9 @@ impl Root {
             return;
         };
         if let Some(g) = state.view.groups.iter().find(|g| g.bar.contains(&position)) {
-            let step = (dx + dy) * style::TAB_WHEEL_STEP;
+            // A positive delta is the content moving down / right: the strip follows it towards
+            // the earlier tabs (VS Code's direction), so subtract.
+            let step = -(dx + dy) * style::TAB_WHEEL_STEP;
             let scroll = self.tab_scroll.entry(g.id).or_insert(0.);
             *scroll = (*scroll + step).clamp(0., g.max_scroll);
             cx.notify();
@@ -1467,7 +1469,8 @@ impl Root {
         }
         // The wheel over a tab bar moves the strip sideways in pixels.
         if let Some((group, max_scroll)) = self.bar_under(&frame, position) {
-            let step = (dx + dy) * style::TAB_WHEEL_STEP;
+            // Positive delta: content down / right, earlier tabs (VS Code), so subtract.
+            let step = -(dx + dy) * style::TAB_WHEEL_STEP;
             let scroll = self.tab_scroll.entry(group).or_insert(0.);
             *scroll = (*scroll + step).clamp(0., max_scroll);
             cx.notify();

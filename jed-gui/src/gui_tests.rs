@@ -587,6 +587,39 @@ fn editor_cell(root: &Entity<Root>, cx: &VisualTestContext, x: u16, y: u16) -> P
     })
 }
 
+/// The window point of a row in a hover/completion/code-action box, placed as
+/// `popups::elements` places it: `rows` content rows (the first `more_above` one being the
+/// ellipsis), a `max_w`-wide box anchored at (`cell`) in `group`.
+#[allow(clippy::too_many_arguments)]
+fn popup_row_point(
+    root: &Entity<Root>,
+    cx: &VisualTestContext,
+    group: jed::gui::GroupId,
+    cell: (u16, u16),
+    rows: usize,
+    more_above: bool,
+    max_w: f32,
+    row: usize,
+) -> Point<Pixels> {
+    root.read_with(cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        let g = f.area.group(group).expect("the popup's group");
+        let m = &f.metrics;
+        let at = g.editor_origin + point(m.advance * f32::from(cell.0), m.line_height * f32::from(cell.1));
+        let area = gpui::Bounds::new(g.rect.origin, g.rect.size);
+        let row_h = gpui::px(crate::style::UI_ROW_H);
+        let width = gpui::px(max_w).min((area.size.width - gpui::px(16.)).max(gpui::px(120.)));
+        let height = row_h * rows as f32 + gpui::px(2. * crate::style::BOX_PAD + 2. * crate::style::BOX_BORDER);
+        let (top, above) = crate::popups::place_vertical(at.y, m.line_height, height, area);
+        let box_top = if above { top - height } else { top };
+        let extra = if more_above { row_h } else { gpui::px(0.) };
+        point(
+            at.x + width / 2.,
+            box_top + gpui::px(crate::style::BOX_BORDER + crate::style::BOX_PAD) + extra + row_h * (row as f32 + 0.5),
+        )
+    })
+}
+
 fn layout(root: &Entity<Root>, cx: &VisualTestContext) -> TestLayout {
     root.read_with(cx, |r, _| {
         let f = r.frame.as_ref().expect("the workspace has painted");
@@ -1846,15 +1879,18 @@ fn gui_h_completion_list_is_placed_from_the_cursor_cell_and_a_click_accepts(cx: 
     let len = root.read_with(&cx, |r, _| r.app.active_buffer().unwrap().rope.len());
     assert_eq!(v.at.0, len - 2, "the word's first byte");
     let label: String = v.content.rows[1].runs.iter().map(|r| r.text.as_str()).collect();
-    // A press on the second row accepts it (the row element's target).
-    root.update_in(&mut cx, |r, _, cx| {
-        r.popup_press(
-            jed::gui::MouseTarget::Completion { row: Some(1) },
-            Point::default(),
-            1,
-            cx,
-        );
-    });
+    // A real press on the second row's pixels accepts it (the box is placed from its anchor cell).
+    let at = popup_row_point(
+        &root,
+        &cx,
+        v.group,
+        v.cell,
+        v.content.rows.len(),
+        v.content.more_above,
+        crate::style::POPUP_MAX_W,
+        1,
+    );
+    click_at(&mut cx, at);
     cx.run_until_parked();
     assert!(root.read_with(&cx, |r, _| r.app.completion.popup.is_none()));
     assert!(text(&root, &cx).ends_with(&format!("\n{label}")), "{label} inserted");
@@ -1871,10 +1907,17 @@ fn gui_h_the_wheel_scrolls_the_completion_list_and_not_the_editor(cx: &mut TestA
         root.update(cx, |r, _| r.app.active_mut().map_or(0, |(_, v)| v.top_line()))
     };
     let before = top(&root, &mut cx);
-    root.update_in(&mut cx, |r, _, cx| {
-        r.popup_wheel(jed::gui::MouseTarget::Completion { row: None }, 0., -6., cx);
-    });
-    cx.run_until_parked();
+    let at = popup_row_point(
+        &root,
+        &cx,
+        v.group,
+        v.cell,
+        v.content.rows.len(),
+        v.content.more_above,
+        crate::style::POPUP_MAX_W,
+        0,
+    );
+    wheel_at(&mut cx, at, true);
     let after = layout(&root, &cx).popups.completion.clone().expect("still open");
     assert!(after.content.top > 0, "the list scrolled");
     assert_eq!(top(&root, &mut cx), before, "the editor did not");
@@ -1907,10 +1950,21 @@ fn gui_h_hover_is_laid_out_above_its_anchor_and_scrolls_with_the_wheel(cx: &mut 
     assert_eq!(v.cell.1, 20, "the cursor's row");
     let at = root.update(&mut cx, |r, _| r.app.active_mut().unwrap().1.selections.primary().head);
     assert_eq!(v.at, at);
-    root.update_in(&mut cx, |r, _, cx| {
-        r.popup_wheel(jed::gui::MouseTarget::Hover { link: false }, 0., -3., cx);
-    });
-    cx.run_until_parked();
+    let over = popup_row_point(
+        &root,
+        &cx,
+        v.group,
+        v.cell,
+        v.content
+            .lines
+            .len()
+            .saturating_sub(v.content.top)
+            .min(crate::popups::HOVER_ROWS),
+        v.content.more_above,
+        crate::style::HOVER_MAX_W,
+        0,
+    );
+    wheel_at(&mut cx, over, true);
     let v = layout(&root, &cx).popups.hover.clone().unwrap();
     let (top, rows, shown) = root.read_with(&cx, |r, _| {
         let p = r.app.hover.popup.as_ref().expect("still open");
@@ -1993,11 +2047,80 @@ fn gui_h_the_find_widget_pads_the_editor_and_takes_toggle_and_input_presses(cx: 
         closed + line_height * pad as f32,
         "the rows start below the find-closed layout by the widget's pixel height"
     );
-
-    // A toggle press (its element's target) flips the option.
-    root.update_in(&mut cx, |r, _, cx| {
-        r.find_press(FindPart::Toggle(0), Point::default(), false, 1, cx);
+    // The frame's bounds are those rows (the input method's popup and `cell_at` use them), not
+    // the whole content above the find pad.
+    let (frame_bounds, rows_origin, cells, advance, line) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        let g = f
+            .area
+            .groups
+            .iter()
+            .find(|g| g.model.active_group)
+            .expect("a focused group");
+        (
+            f.bounds,
+            g.editor_origin,
+            g.editor,
+            f.metrics.advance,
+            f.metrics.line_height,
+        )
     });
+    assert_eq!(frame_bounds.origin, rows_origin);
+    assert_eq!(
+        frame_bounds.size,
+        gpui::size(advance * f32::from(cells.width), line * f32::from(cells.height))
+    );
+
+    // A real press on the first toggle's pixels flips the option (the widget's own element).
+    let (area, group_y, count, toggles) = root.read_with(&cx, |r, _| {
+        let g = r
+            .frame
+            .as_ref()
+            .expect("the workspace has painted")
+            .area
+            .groups
+            .iter()
+            .find(|g| g.model.active_group)
+            .expect("a focused group");
+        let v = r.app.find_view().expect("the widget is open");
+        (
+            gpui::Bounds::new(g.rect.origin, g.rect.size),
+            g.rect.origin.y,
+            v.count,
+            v.toggles.len(),
+        )
+    });
+    // From the right: padding, the count (its text, at least 60 px), a gap, then the 22 px
+    // toggles with 4 px gaps; the first toggle's centre is 11 px into its box.
+    let ui = cx.update(|window, _| crate::overlay::Ui::of(window));
+    let count_w = if count.is_empty() {
+        gpui::px(0.)
+    } else {
+        let run = gpui::TextRun {
+            len: count.len(),
+            font: ui.font.clone(),
+            color: gpui::Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        cx.update(|window, _| {
+            window
+                .text_system()
+                .shape_line(gpui::SharedString::from(count.clone()), ui.size, &[run], None)
+                .width()
+        })
+    }
+    .max(gpui::px(60.));
+    let toggle = area.origin.x + area.size.width
+        - gpui::px(crate::style::BOX_PAD + 4. - 11.)
+        - count_w
+        - gpui::px((toggles * 22 + toggles.saturating_sub(1) * 4) as f32);
+    let at = point(
+        toggle,
+        group_y + gpui::px(crate::style::FIND_TOP + crate::style::BOX_PAD + crate::style::UI_ROW_H / 2.),
+    );
+    click_at(&mut cx, at);
     assert!(root.read_with(&cx, |r, _| r.app.find_options.case_sensitive));
 
     // An input press puts the caret at the offset the field's paint mapped.
@@ -2071,15 +2194,25 @@ fn gui_h_the_peek_closes_with_its_x_and_the_tab_tooltip_shows_after_the_rest(cx:
         .expect("the peek opened below the change");
     assert_eq!(v.content.rows.len(), 2, "one removed line, one added");
     assert_eq!(v.line, 0, "anchored on the change's line");
-    // The close button (its element's target).
-    root.update_in(&mut cx, |r, _, cx| {
-        r.popup_press(
-            jed::gui::MouseTarget::QuickDiff(jed::gui::PeekPart::Close),
-            Point::default(),
-            1,
-            cx,
-        );
+    // A real press on the close button's pixels (the title row's right end).
+    let at = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        let g = f.area.group(v.group).expect("the peek's group");
+        let m = &f.metrics;
+        let anchor = g.editor_origin + point(m.advance * f32::from(v.cell.0), m.line_height * f32::from(v.cell.1));
+        let area = gpui::Bounds::new(g.rect.origin, g.rect.size);
+        let row_h = gpui::px(crate::style::UI_ROW_H);
+        let width = gpui::px(crate::style::PEEK_MAX_W).min((area.size.width - gpui::px(16.)).max(gpui::px(160.)));
+        let height = row_h * (v.content.rows.len() + 1) as f32
+            + gpui::px(2. * (crate::style::BOX_PAD + crate::style::BOX_BORDER));
+        let (top, above) = crate::popups::place_vertical(anchor.y, m.line_height, height, area);
+        let box_top = if above { top - height } else { top };
+        point(
+            anchor.x + width - gpui::px(crate::style::BOX_BORDER + crate::style::BOX_PAD + 6.),
+            box_top + gpui::px(crate::style::BOX_BORDER + crate::style::BOX_PAD) + row_h / 2.,
+        )
     });
+    click_at(&mut cx, at);
     assert!(root.read_with(&cx, |r, _| r.app.quick_diff.peek.is_none()));
     assert!(layout(&root, &cx).popups.peek.is_none());
 
@@ -2532,10 +2665,25 @@ fn gui_h_the_hovers_quick_fix_link_opens_the_code_action_list(cx: &mut TestAppCo
     });
     cx.run_until_parked();
     let v = layout(&root, &cx).popups.hover.clone().expect("the hover is drawn");
-    assert!(v.content.link.is_some(), "it has the Quick Fix row");
-    root.update_in(&mut cx, |r, _, cx| {
-        r.popup_press(jed::gui::MouseTarget::Hover { link: true }, Point::default(), 1, cx);
-    });
+    let link = v.content.link.expect("it has the Quick Fix row");
+    // A real press on the link row's pixels opens the list (the row is its own element).
+    let shown = v
+        .content
+        .lines
+        .len()
+        .saturating_sub(v.content.top)
+        .min(crate::popups::HOVER_ROWS);
+    let at = popup_row_point(
+        &root,
+        &cx,
+        v.group,
+        v.cell,
+        shown,
+        v.content.more_above,
+        crate::style::HOVER_MAX_W,
+        link.saturating_sub(v.content.top),
+    );
+    click_at(&mut cx, at);
     assert!(
         root.read_with(&cx, |r, _| r.app.hover.popup.is_none()),
         "the hover closed"
@@ -4732,12 +4880,32 @@ fn gui_native_chrome_b_the_tab_strip_scrolls_in_pixels_and_sits_at_the_bottom(cx
         (g.bar, g.max_scroll, g.model.tabs.len())
     });
     assert!(tabs > 1 && max_scroll > 0., "the tabs overflow the bar: {tabs}");
-    // The wheel over the bar moves the strip sideways, not the editor.
+    // Start the strip at the first tab; a wheel-down (content down, `dy` negative) follows it to
+    // the later tabs, and a wheel-up goes back.
+    let id = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].id);
+    root.update_in(&mut cx, |r, _, cx| {
+        r.tab_scroll.insert(id, 0.);
+        r.app.request_redraw();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
     let over = bar.origin + point(px(4.), bar.size.height / 2.);
+    let before = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].scroll);
+    assert_eq!(before, 0., "the strip starts at the first tab");
+    root.update_in(&mut cx, |r, _, cx| r.wheel(0., -3.0, over, Modifiers::default(), cx));
+    cx.run_until_parked();
+    let after = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].scroll);
+    assert!(
+        after > before,
+        "the wheel-down strip moved towards the later tabs: {after} > {before}"
+    );
     root.update_in(&mut cx, |r, _, cx| r.wheel(0., 3.0, over, Modifiers::default(), cx));
     cx.run_until_parked();
-    let scroll = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].scroll);
-    assert!(scroll > 0., "the wheel moved the strip: {scroll}");
+    let back = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].scroll);
+    assert!(
+        back < after,
+        "the wheel-up strip moved back towards the earlier tabs: {back} < {after}"
+    );
 
     // Activating the last tab (from the first) scrolls it into view.
     run(&root, &mut cx, Command::NextTab);
@@ -5315,4 +5483,28 @@ fn gui_native_chrome_e_terminal_tab_press_has_the_drag_threshold(cx: &mut TestAp
         "past 4 px the tab is dragged"
     );
     release(&mut cx, past);
+}
+
+/// A file deleted on disk keeps its tab, labelled "name (deleted)" (the TUI's tab bar does the
+/// same), in `tab.deleted`'s colour.
+#[gpui::test]
+fn gui_native_chrome_e_a_deleted_file_tab_says_so(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, dir) = open(cx, "hello\n");
+    std::fs::remove_file(dir.path().join("a.txt")).unwrap();
+    root.update(&mut cx, |r, _| r.app.check_files_now());
+    until(&root, &mut cx, |a| a.active_buffer().is_some_and(|b| b.deleted));
+    let tab = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        f.area
+            .groups
+            .iter()
+            .find(|g| g.model.active_group)
+            .expect("the focused group")
+            .tabs[0]
+            .clone()
+    });
+    assert!(tab.deleted);
+    assert!(tab.label.ends_with(" (deleted)"), "{:?}", tab.label);
 }

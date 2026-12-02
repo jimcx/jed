@@ -484,10 +484,6 @@ fn completion_row(
     let mut hits = Vec::new();
     filter.score(&query, &item.label, Some(&mut hits));
     let (parts, used) = completion_parts(&item.label, &hits, room);
-    eprintln!(
-        "DEBUG completion label={:?} detail={:?} selected={} room={:?} used={}",
-        item.label, item.detail, selected, room, used
-    );
     let detail = item.detail.as_deref().filter(|_| selected).and_then(|d| {
         let d = clean(d);
         match room {

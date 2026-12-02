@@ -89,6 +89,10 @@ pub struct TabGeom {
     pub description: Option<String>,
     pub kind: TabKind,
     pub dirty: bool,
+    /// The file is gone from disk: its label carries " (deleted)" in `tab.deleted`.
+    pub deleted: bool,
+    /// A shell tab's state glyph's theme key (the label's last character).
+    pub mark: Option<&'static str>,
     pub active: bool,
     /// The active tab of a group that doesn't have the focus.
     pub unfocused: bool,
@@ -235,7 +239,7 @@ impl AreaGeom {
 /// pixels (clicks, drags, the input method's popup).
 #[derive(Clone)]
 pub struct Frame {
-    /// The focused group's content area.
+    /// The focused group's rows (below the changed-on-disk banner and the find widget's pad).
     pub bounds: Bounds<Pixels>,
     pub metrics: Metrics,
     /// The focused group's editor grid.
@@ -514,8 +518,20 @@ pub(crate) fn layout_tabs(
     reveal: bool,
 ) -> (Vec<TabGeom>, f32, f32, Option<f32>) {
     let fixed = style::TAB_PAD * 2. + style::TAB_ICON + style::TAB_GAP + style::TAB_CLOSE;
+    // The files a tab shows, with "(deleted)" after a file gone from disk (as the TUI's tab bar).
+    let titles: Vec<String> = model
+        .tabs
+        .iter()
+        .map(|t| {
+            if t.deleted {
+                format!("{} (deleted)", t.title)
+            } else {
+                t.title.clone()
+            }
+        })
+        .collect();
     // Each title and description shaped once, for its width and its clipped form.
-    let labels: Vec<ShapedLine> = model.tabs.iter().map(|t| shape_ui(system, f, &t.title)).collect();
+    let labels: Vec<ShapedLine> = titles.iter().map(|t| shape_ui(system, f, t)).collect();
     let descs: Vec<Option<ShapedLine>> = model
         .tabs
         .iter()
@@ -566,7 +582,13 @@ pub(crate) fn layout_tabs(
         }
         let room = (w - fixed).max(0.);
         let label_max = px(room).min(labels[i].width());
-        let (label, lw) = fit_shaped(system, f, &labels[i], &item.title, label_max);
+        let (label, lw) = fit_shaped(system, f, &labels[i], &titles[i], label_max);
+        // A shell's state glyph (its label's last character) keeps its own colour when the
+        // fitted label still ends with it (not clipped away by the ellipsis).
+        let mark = item.mark.filter(|_| {
+            let last = titles[i].graphemes(true).next_back().unwrap_or("");
+            label.ends_with(last)
+        });
         let mut description = None;
         if let (Some(line), Some(desc)) = (&descs[i], &item.description) {
             let left = room - f32::from(lw) - style::TAB_GAP;
@@ -600,6 +622,8 @@ pub(crate) fn layout_tabs(
             description,
             kind: item.kind,
             dirty: item.dirty,
+            deleted: item.deleted,
+            mark,
             active: item.active,
             unfocused: item.active && !model.active_group,
             lifted: model.lifted == Some(i),
@@ -646,8 +670,13 @@ pub(crate) fn paint_tab_bar(
             "tab.inactive"
         };
         let style = theme.neutral(key);
+        let name_style = if tab.deleted {
+            style.patch(theme.neutral("tab.deleted"))
+        } else {
+            style
+        };
         let bg = style.bg.map_or(bar_bg, hsla);
-        let fg = style.fg.map_or_else(Hsla::default, hsla);
+        let fg = name_style.fg.map_or_else(Hsla::default, hsla);
         window.paint_quad(fill(tab.bounds, bg));
         // The 1 px separator between tabs.
         let line = Bounds::new(
@@ -663,6 +692,15 @@ pub(crate) fn paint_tab_bar(
         paint_ui(icon, tab.bounds.origin.x + px(style::TAB_PAD), y, f, dim, window, cx);
         let label_x = tab.bounds.origin.x + px(style::TAB_PAD + style::TAB_ICON + style::TAB_GAP);
         paint_ui(&tab.label, label_x, y, f, fg, window, cx);
+        // A shell's last character (its state glyph) in the state's own colour.
+        if let Some(mark) = tab.mark
+            && let Some(glyph) = tab.label.graphemes(true).next_back()
+        {
+            let prefix = &tab.label[..tab.label.len() - glyph.len()];
+            let at = label_x + ui_width(window.text_system(), f, prefix);
+            let color = theme.neutral(mark).fg.map_or(fg, hsla);
+            paint_ui(glyph, at, y, f, color, window, cx);
+        }
         if let Some(desc) = &tab.description {
             paint_ui(desc, label_x + tab.label_w + px(style::TAB_GAP), y, f, dim, window, cx);
         }
@@ -1015,7 +1053,20 @@ impl Element for EditorElement {
                         match lrows {
                             GroupRows::Text(r) => {
                                 if active {
-                                    focused = Some((content, grid, r.cursor));
+                                    // The input method and `cell_at` want the rows, not the whole
+                                    // content: they start below the banner and the find pad.
+                                    let rows_bounds = Bounds::new(
+                                        content.origin
+                                            + point(
+                                                metrics.advance * f32::from(editor_cells.x),
+                                                metrics.line_height * f32::from(editor_cells.y),
+                                            ),
+                                        size(
+                                            metrics.advance * f32::from(editor_cells.width),
+                                            metrics.line_height * f32::from(editor_cells.height),
+                                        ),
+                                    );
+                                    focused = Some((rows_bounds, grid, r.cursor));
                                 }
                                 text_rows = Some(r);
                             }

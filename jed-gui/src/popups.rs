@@ -23,7 +23,7 @@ use crate::side::{colors, painted};
 use crate::style;
 
 /// How many hover lines the GUI shows at once.
-const HOVER_ROWS: usize = 14;
+pub(crate) const HOVER_ROWS: usize = 14;
 
 /// A run's colour: its theme key patched over the popup's chrome, else the chrome's text.
 fn key_color(theme: &Theme, chrome: &Chrome, key: Option<&str>, fallback: Hsla) -> Hsla {
@@ -89,7 +89,7 @@ fn wheel(
 
 /// The `top` (the box's top, or its bottom when `above`) for a `height`-tall box anchored at the
 /// row `at`: below at `at + line`, above at `at`, else the roomier side, clamped into `area`.
-fn place_vertical(at: Pixels, line: Pixels, height: Pixels, area: Bounds<Pixels>) -> (Pixels, bool) {
+pub(crate) fn place_vertical(at: Pixels, line: Pixels, height: Pixels, area: Bounds<Pixels>) -> (Pixels, bool) {
     let (top, bottom) = (area.origin.y, area.origin.y + area.size.height);
     if at + line + height <= bottom {
         (at + line, false)
@@ -98,7 +98,10 @@ fn place_vertical(at: Pixels, line: Pixels, height: Pixels, area: Bounds<Pixels>
     } else if bottom - (at + line) >= at - top {
         ((bottom - height).max(top), false)
     } else {
-        ((top + height).min(at), true)
+        // Above, the box's bottom: at the area's top plus its height, so the box starts at the
+        // area's top rather than spilling above the content (it may spill below only if it is
+        // taller than the area).
+        (top + height, true)
     }
 }
 
@@ -523,4 +526,31 @@ fn peek(
         b = b.child(div().h(row_h).flex().items_center().text_color(border).child("…"));
     }
     placed(b, at.x, top, above, width, area, parent_height).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn place_vertical_uses_the_side_with_room_and_clamps_inside() {
+        let area = Bounds::new(Point::new(px(0.), px(100.)), gpui::size(px(200.), px(100.)));
+        let line = px(20.);
+        // Below: it fits under the anchor's row (the returned top is the box's top).
+        assert_eq!(place_vertical(px(110.), line, px(30.), area), (px(130.), false));
+        // Above: it fits above but not below (the returned top is the box's bottom).
+        assert_eq!(place_vertical(px(180.), line, px(30.), area), (px(180.), true));
+        // Neither fits; above has more room: the box's bottom is clamped to the area's top plus
+        // its height, so the box never starts above the content.
+        let tall = px(60.);
+        let (bottom, above) = place_vertical(px(150.), line, tall, area);
+        assert!(above);
+        assert_eq!(bottom, px(160.), "the box starts at the area's top");
+        assert!(bottom - tall >= area.origin.y, "never above the area");
+        // Neither fits; below has more room: the box's top is clamped inside the area's bottom.
+        let (top, above) = place_vertical(px(110.), line, px(80.), area);
+        assert!(!above);
+        assert_eq!(top, px(120.), "bottom - height");
+        assert!(top >= area.origin.y && top + px(80.) <= area.origin.y + area.size.height);
+    }
 }
