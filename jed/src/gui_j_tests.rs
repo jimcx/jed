@@ -559,7 +559,6 @@ async fn gui_j_the_terminal_border_drag_uses_the_windows_bottom() {
     app.drag_start(Drag::TerminalBorder);
     // The status bar is the window's last row, so the column's bottom is row 12.
     let point = DragPoint::TerminalBorder { row: 6, bottom: 12 };
-    assert_eq!(point, DragPoint::TerminalBorder { row: 6, bottom: 12 });
     app.drag_move(
         &MouseTarget::Nothing,
         point,
@@ -628,25 +627,19 @@ async fn gui_j_a_shell_drag_finds_the_hidden_areas_strip() {
     let mut app = shell_app(&root, &state);
     app.tasks.shell = jterm::testing::fake_shell();
     app.new_shell_in_editor();
-    draw(&mut app, 40, 20);
+    draw(&mut app, 40, 24);
     assert!(!app.ui.terminal_visible);
-    let f = test_frame(&mut app, 40, 20);
-    let tab = f.groups[0].tab_bar.hit.tabs[0];
-    let (tx, ty) = (tab.x0 + 1, f.groups[0].bar.y);
-    f.act(
-        &mut app,
-        MouseEventKind::Down(MouseButton::Left),
-        i32::from(tx),
-        i32::from(ty),
-    );
+    let strip = app.hits.terminal_strip.expect("the hidden area's strip");
+    let g = app.groups.active;
+    let hit = app.hits.group(g).expect("the group's cells");
+    let (tx, ty) = (hit.tabs[0].x0 + 1, hit.tab_bar.y);
+    app.mouse(MouseEventKind::Down(MouseButton::Left), tx, ty);
     assert!(app.dragging_tab(), "the press on the tab arms the drag");
-    // The hidden area's strip (its own cells), below the editor's 20 rows in a 24-row column.
-    let strip = app.terminal_strip(40, 24).expect("the hidden area's strip");
-    let point = DragPoint::Tab(Some(TabDrop::TerminalStrip));
-    app.drag_move(
-        &MouseTarget::Nothing,
-        point,
-        MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0),
+    // The pointer over the strip's cells (not a hand-built drop point) resolves to the strip.
+    app.mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        strip.x + strip.width / 2,
+        strip.y + strip.height / 2,
     );
     assert_eq!(
         app.dragging().and_then(|d| match d {

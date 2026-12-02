@@ -6,14 +6,14 @@
 
 use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, Entity, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
-    StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, ShapedLine,
+    SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
 use jed::gui::{
-    CellRect, CursorStyle, DiffRows, DividerId, EditorGrid, EditorPopups, EditorRows, GroupBarViews, GroupContent,
-    GroupContentFrame, GroupLayout, GroupLayouts, GroupRows, HexRows, MouseTarget, NodeView, PopupArea, Run, SIDE_STEP,
-    SplitDir, TabBarModel, TabKind, TermRows, WHEEL_LINES, splash_items,
+    CellRect, CursorStyle, DiffRows, DividerId, EditorGrid, EditorPopups, EditorRows, GroupContent, GroupContentFrame,
+    GroupLayout, GroupLayouts, GroupRows, HexRows, MouseTarget, NodeView, PopupArea, Run, SIDE_STEP, SplitDir,
+    TabBarModel, TabKind, TermRows, WHEEL_LINES,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -54,6 +54,15 @@ impl Metrics {
         let rows = (bounds.size.height / self.line_height).floor().max(1.) as usize;
         (cols, rows)
     }
+
+    /// The cell `p` is in, counted from window `origin`: floored (the one conversion paint and
+    /// hit-testing share), negative clamped to 0.
+    pub(crate) fn cell_offset(&self, origin: Point<Pixels>, p: Point<Pixels>) -> (u16, u16) {
+        (
+            ((p.x - origin.x) / self.advance).floor().max(0.) as u16,
+            ((p.y - origin.y) / self.line_height).floor().max(0.) as u16,
+        )
+    }
 }
 
 /// A gpui scroll delta as the core's fractional lines, `(columns, rows)`: a line delta is whole
@@ -75,6 +84,8 @@ pub struct TabGeom {
     pub close: Option<Bounds<Pixels>>,
     /// The label, clipped to the tab's room.
     pub label: String,
+    /// The clipped label's width, for the description's x.
+    pub label_w: Pixels,
     pub description: Option<String>,
     pub kind: TabKind,
     pub dirty: bool,
@@ -113,7 +124,78 @@ pub struct GroupGeom {
     pub banner: Option<LaidBanner>,
     /// The banner view the frontend hit-tests (cells local to the group).
     pub banner_view: Option<jed::gui::BannerView>,
-    pub bars: Option<GroupBarViews>,
+}
+
+impl GroupGeom {
+    /// The editor-local cell under `p` (negative above or left of the rows).
+    pub(crate) fn content_cell(&self, m: &Metrics, p: Point<Pixels>) -> (i32, i32) {
+        let d = p - self.editor_origin;
+        ((d.x / m.advance).floor() as i32, (d.y / m.line_height).floor() as i32)
+    }
+}
+
+/// A group's content split into its tab bar and the area left for its rows (`at_bottom` picks
+/// the side; the rows' height never goes negative).
+pub(crate) fn split_bar(content: Bounds<Pixels>, at_bottom: bool) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let bar = bar_height();
+    let rest = (content.size.height - bar).max(px(0.));
+    if at_bottom {
+        (
+            Bounds::new(
+                point(content.origin.x, content.origin.y + rest),
+                size(content.size.width, bar),
+            ),
+            Bounds::new(content.origin, size(content.size.width, rest)),
+        )
+    } else {
+        (
+            Bounds::new(content.origin, size(content.size.width, bar)),
+            Bounds::new(
+                point(content.origin.x, content.origin.y + bar),
+                size(content.size.width, rest),
+            ),
+        )
+    }
+}
+
+/// The half of `content` a tab drop would take, or all of it for a move into the group.
+pub(crate) fn drop_shade(content: Bounds<Pixels>, side: Option<jed::gui::DropSide>) -> Bounds<Pixels> {
+    use jed::gui::DropSide;
+    match side {
+        None => content,
+        Some(DropSide::Left) => Bounds::new(content.origin, size(content.size.width / 2., content.size.height)),
+        Some(DropSide::Right) => Bounds::new(
+            point(content.origin.x + content.size.width / 2., content.origin.y),
+            size(content.size.width / 2., content.size.height),
+        ),
+        Some(DropSide::Up) => Bounds::new(content.origin, size(content.size.width, content.size.height / 2.)),
+        Some(DropSide::Down) => Bounds::new(
+            point(content.origin.x, content.origin.y + content.size.height / 2.),
+            size(content.size.width, content.size.height / 2.),
+        ),
+    }
+}
+
+/// What a press at `p` hits on a group's tab bar: its close button, the tab, or the bar itself.
+pub(crate) fn bar_target_at(g: &GroupGeom, p: Point<Pixels>) -> Option<MouseTarget> {
+    if !g.bar.contains(&p) {
+        return None;
+    }
+    if let Some(t) = g.tabs.iter().find(|t| t.close.is_some_and(|c| c.contains(&p))) {
+        return Some(MouseTarget::TabClose(g.id, t.index));
+    }
+    if let Some(t) = g.tabs.iter().find(|t| t.bounds.contains(&p)) {
+        return Some(MouseTarget::Tab(g.id, t.index));
+    }
+    Some(MouseTarget::TabBar(g.id))
+}
+
+/// A splash group's lines and cells (the neutral `splash_items` in the editor's style).
+pub(crate) fn splash_rows(app: &jed::gui::App, cols: u16, rows: u16, editor: &Style) -> Vec<(u16, u16, String, Style)> {
+    jed::gui::splash_items(cols, rows)
+        .into_iter()
+        .map(|i| (i.x, i.y, i.text, editor.patch(app.theme.neutral(i.key))))
+        .collect()
 }
 
 /// One split divider as the pixel layout placed it: its 1 px line, 4 px grab band and the split's
@@ -204,11 +286,7 @@ impl Frame {
 
     /// The cell inside `g`'s content area under `p` (negative above or left of it).
     pub fn content_cell(&self, g: &GroupGeom, p: Point<Pixels>) -> (i32, i32) {
-        let d = p - g.editor_origin;
-        (
-            (d.x / self.metrics.advance).floor() as i32,
-            (d.y / self.metrics.line_height).floor() as i32,
-        )
+        g.content_cell(&self.metrics, p)
     }
 
     /// What the pointer at `p` is over: a divider, a tab's close / the tab / its bar, a banner's
@@ -224,31 +302,29 @@ impl Frame {
         if app.prompt.is_some() {
             return MouseTarget::Nothing;
         }
-        let (cx, cy) = self.window_cell_at(p);
-        let (px, py) = (
-            cx.clamp(0, i32::from(u16::MAX)) as u16,
-            cy.clamp(0, i32::from(u16::MAX)) as u16,
-        );
         if let Some(d) = self.area.divider_at(p) {
             return MouseTarget::Divider(d.id.clone());
         }
-        if let Some(g) = self.area.groups.iter().find(|g| g.bar.contains(&p)) {
-            if let Some(t) = g.tabs.iter().find(|t| t.close.is_some_and(|c| c.contains(&p))) {
-                return MouseTarget::TabClose(g.id, t.index);
-            }
-            if let Some(t) = g.tabs.iter().find(|t| t.bounds.contains(&p)) {
-                return MouseTarget::Tab(g.id, t.index);
-            }
-            return MouseTarget::TabBar(g.id);
+        if let Some(target) = self.area.groups.iter().find_map(|g| bar_target_at(g, p)) {
+            return target;
         }
         let Some(g) = self.area.group_at(p) else {
             return MouseTarget::Nothing;
         };
         let (col, row) = self.content_cell(g, p);
-        if let Some(b) = &g.banner_view
-            && b.hit.at(px, py)
-        {
-            return MouseTarget::Banner(g.id, b.hit.action_at(px, py));
+        // The banner is painted at its exact pixels (from the content's origin): hit-test it
+        // there, not through a cell, so its buttons don't miss by a cell's fraction.
+        if let Some(b) = &g.banner_view {
+            let at = CellRect::from(b.hit.row);
+            if cell_bounds(g.rect.origin, &self.metrics, at).contains(&p) {
+                let action = b
+                    .hit
+                    .actions
+                    .iter()
+                    .find(|(r, _)| cell_bounds(g.rect.origin, &self.metrics, CellRect::from(*r)).contains(&p))
+                    .map(|(_, action)| *action);
+                return MouseTarget::Banner(g.id, action);
+            }
         }
         let hit = self.layouts.get(g.id);
         let (x, y) = (
@@ -271,10 +347,27 @@ impl Frame {
             }
         }
         let mut target = app.group_content_target(g.id, hit, col, row);
+        // The lightbulb is hit in the pixels its gutter cells are painted at (below the tab bar
+        // and the find pad), not through the coarse window-cell grid.
         if let MouseTarget::Editor(hit) = &mut target
-            && let Some(group) = app.bulb_at(&self.popups, px, py)
+            && let Some((group, rect)) = self.popups.bulb
+            && group == g.id
         {
-            hit.special = Special::Bulb(group);
+            let (bx, by) = (
+                f32::from(rect.x.saturating_sub(g.editor.x)),
+                f32::from(rect.y.saturating_sub(g.editor.y)),
+            );
+            let origin = g.editor_origin + point(self.metrics.advance * bx, self.metrics.line_height * by);
+            let bounds = Bounds::new(
+                origin,
+                size(
+                    self.metrics.advance * f32::from(rect.width),
+                    self.metrics.line_height * f32::from(rect.height),
+                ),
+            );
+            if bounds.contains(&p) {
+                hit.special = Special::Bulb(group);
+            }
         }
         target
     }
@@ -364,11 +457,8 @@ pub(crate) struct TabFont {
     pub size: Pixels,
 }
 
-/// Measures `text` in the tab font.
-fn ui_width(system: &gpui::WindowTextSystem, f: &TabFont, text: &str) -> Pixels {
-    if text.is_empty() {
-        return px(0.);
-    }
+/// Shapes `text` in the tab font once.
+fn shape_ui(system: &gpui::WindowTextSystem, f: &TabFont, text: &str) -> ShapedLine {
     let run = TextRun {
         len: text.len(),
         font: f.font.clone(),
@@ -377,30 +467,38 @@ fn ui_width(system: &gpui::WindowTextSystem, f: &TabFont, text: &str) -> Pixels 
         underline: None,
         strikethrough: None,
     };
-    system
-        .shape_line(SharedString::from(text.to_string()), f.size, &[run], None)
-        .width()
+    system.shape_line(SharedString::from(text.to_string()), f.size, &[run], None)
 }
 
-/// `text` cut with an ellipsis to fit `max` pixels.
-fn fit_ui_text(system: &gpui::WindowTextSystem, f: &TabFont, text: &str, max: Pixels) -> (String, Pixels) {
-    let width = ui_width(system, f, text);
-    if width <= max || text.is_empty() {
-        return (text.to_string(), width);
+/// Measures `text` in the tab font.
+fn ui_width(system: &gpui::WindowTextSystem, f: &TabFont, text: &str) -> Pixels {
+    if text.is_empty() {
+        return px(0.);
     }
-    let ellipsis = "…";
-    let mut out = String::new();
-    for g in text.graphemes(true) {
-        let mut next = out.clone();
-        next.push_str(g);
-        if ui_width(system, f, &next) + ui_width(system, f, ellipsis) > max {
-            break;
-        }
-        out = next;
+    shape_ui(system, f, text).width()
+}
+
+/// `text` cut with an ellipsis to fit `max` pixels, from its line shaped once: the cut is the
+/// last grapheme whose x plus the ellipsis still fits.
+fn fit_shaped(
+    system: &gpui::WindowTextSystem,
+    f: &TabFont,
+    line: &ShapedLine,
+    text: &str,
+    max: Pixels,
+) -> (String, Pixels) {
+    if line.width() <= max || text.is_empty() {
+        return (text.to_string(), line.width());
     }
-    out.push_str(ellipsis);
-    let width = ui_width(system, f, &out);
-    (out, width)
+    let ellipsis = shape_ui(system, f, "…");
+    let room = (max - ellipsis.width()).max(px(0.));
+    let mut cuts: Vec<usize> = text.grapheme_indices(true).map(|(at, _)| at).collect();
+    cuts.push(text.len());
+    let i = cuts.partition_point(|&at| line.x_for_index(at) <= room);
+    let end = cuts[i.saturating_sub(1)];
+    let mut out = text[..end].to_string();
+    out.push('…');
+    (out, line.x_for_index(end) + ellipsis.width())
 }
 
 /// Lays a group's tab strip out in `bar`: tab widths, labels clipped to them, the pixel scroll
@@ -416,17 +514,21 @@ pub(crate) fn layout_tabs(
     reveal: bool,
 ) -> (Vec<TabGeom>, f32, f32, Option<f32>) {
     let fixed = style::TAB_PAD * 2. + style::TAB_ICON + style::TAB_GAP + style::TAB_CLOSE;
+    // Each title and description shaped once, for its width and its clipped form.
+    let labels: Vec<ShapedLine> = model.tabs.iter().map(|t| shape_ui(system, f, &t.title)).collect();
+    let descs: Vec<Option<ShapedLine>> = model
+        .tabs
+        .iter()
+        .map(|t| t.description.as_ref().map(|d| shape_ui(system, f, d)))
+        .collect();
     // Each tab's width first, from its whole label and description.
     let widths: Vec<f32> = model
         .tabs
         .iter()
-        .map(|t| {
-            let label = ui_width(system, f, &t.title);
-            let desc = t
-                .description
-                .as_ref()
-                .map_or(px(0.), |d| ui_width(system, f, d) + px(style::TAB_GAP));
-            (f32::from(label) + f32::from(desc) + fixed).clamp(style::TAB_MIN_WIDTH, style::TAB_MAX_WIDTH)
+        .enumerate()
+        .map(|(i, _)| {
+            let desc = descs[i].as_ref().map_or(px(0.), |d| d.width() + px(style::TAB_GAP));
+            (f32::from(labels[i].width()) + f32::from(desc) + fixed).clamp(style::TAB_MIN_WIDTH, style::TAB_MAX_WIDTH)
         })
         .collect();
     let total: f32 = widths.iter().sum();
@@ -463,13 +565,13 @@ pub(crate) fn layout_tabs(
             continue;
         }
         let room = (w - fixed).max(0.);
-        let label_max = px(room).min(ui_width(system, f, &item.title));
-        let (label, lw) = fit_ui_text(system, f, &item.title, label_max);
+        let label_max = px(room).min(labels[i].width());
+        let (label, lw) = fit_shaped(system, f, &labels[i], &item.title, label_max);
         let mut description = None;
-        if let Some(desc) = &item.description {
+        if let (Some(line), Some(desc)) = (&descs[i], &item.description) {
             let left = room - f32::from(lw) - style::TAB_GAP;
             if left > 12. {
-                let (d, _) = fit_ui_text(system, f, desc, px(left));
+                let (d, _) = fit_shaped(system, f, line, desc, px(left));
                 if !d.is_empty() {
                     description = Some(d);
                 }
@@ -494,6 +596,7 @@ pub(crate) fn layout_tabs(
             bounds,
             close,
             label,
+            label_w: lw,
             description,
             kind: item.kind,
             dirty: item.dirty,
@@ -559,10 +662,9 @@ pub(crate) fn paint_tab_bar(
         let icon = style::kind_glyph(tab.kind);
         paint_ui(icon, tab.bounds.origin.x + px(style::TAB_PAD), y, f, dim, window, cx);
         let label_x = tab.bounds.origin.x + px(style::TAB_PAD + style::TAB_ICON + style::TAB_GAP);
-        let label_w = ui_width(window.text_system(), f, &tab.label);
         paint_ui(&tab.label, label_x, y, f, fg, window, cx);
         if let Some(desc) = &tab.description {
-            paint_ui(desc, label_x + label_w + px(style::TAB_GAP), y, f, dim, window, cx);
+            paint_ui(desc, label_x + tab.label_w + px(style::TAB_GAP), y, f, dim, window, cx);
         }
         if let Some(close) = tab.close {
             paint_ui("×", close.origin.x + px(5.), close.origin.y + px(2.), f, fg, window, cx);
@@ -650,7 +752,7 @@ impl EditorElement {
 
     /// Reports the pointer over the editor to the root: presses and the wheel inside the bounds,
     /// moves and the release anywhere (a drag leaves the window's edge).
-    fn listen(&self, frame: &Frame, whole: Bounds<Pixels>, window: &mut Window) {
+    fn listen(&self, metrics: &Metrics, whole: Bounds<Pixels>, window: &mut Window) {
         let root = self.root.clone();
         window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
             let what = match ev.button {
@@ -684,11 +786,11 @@ impl EditorElement {
                 });
             }
         });
-        let (root, f) = (self.root.clone(), frame.clone());
+        let (root, advance, line_height) = (self.root.clone(), metrics.advance, metrics.line_height);
         window.on_mouse_event(move |ev: &ScrollEvent, phase, _window, cx| {
             if phase == DispatchPhase::Bubble && whole.contains(&ev.position) {
                 // Positive is content moving down (scrolling up).
-                let (dx, dy) = scroll_lines(ev.delta, f.metrics.advance, f.metrics.line_height);
+                let (dx, dy) = scroll_lines(ev.delta, advance, line_height);
                 root.update(cx, |r, cx| r.wheel(dx, dy, ev.position, ev.modifiers, cx));
             }
         });
@@ -707,9 +809,9 @@ pub struct LaidBanner {
     pub buttons: Vec<(u16, String)>,
 }
 
-/// One group as `prepaint` resolved it for `paint`.
+/// One group as `prepaint` resolved it for `paint` (its geometry is in the `Frame`).
 struct LaidGroup {
-    geom: GroupGeom,
+    id: jed::gui::GroupId,
     rows: Option<EditorRows>,
     diff: Option<DiffRows>,
     hex: Option<HexRows>,
@@ -727,9 +829,9 @@ pub(crate) struct LaidMarkdown {
     pub(crate) colors: crate::markdown::PageColors,
 }
 
-/// What `prepaint` hands to `paint`.
+/// What `prepaint` hands to `paint` (the frame moves into the `Root` once painted).
 pub struct Laid {
-    frame: Frame,
+    frame: Option<Frame>,
     groups: Vec<LaidGroup>,
     divider_color: Hsla,
     shade_color: Hsla,
@@ -835,6 +937,7 @@ impl Element for EditorElement {
             layout_tree(&tree, bounds, false, &mut cells, &mut dividers);
 
             let mut laid_groups = Vec::new();
+            let mut geoms = Vec::new();
             let mut layouts = GroupLayouts::default();
             let mut popup_areas = Vec::new();
             let mut find = None;
@@ -842,26 +945,7 @@ impl Element for EditorElement {
             let mut markdown = Vec::new();
             for (id, content) in cells {
                 let active = id == root.app.groups.active;
-                let (bar, content) = if root.app.settings.tabs_at_bottom {
-                    (
-                        Bounds::new(
-                            point(content.origin.x, content.origin.y + content.size.height - bar_height()),
-                            size(content.size.width, bar_height()),
-                        ),
-                        Bounds::new(
-                            content.origin,
-                            size(content.size.width, content.size.height - bar_height()),
-                        ),
-                    )
-                } else {
-                    (
-                        Bounds::new(content.origin, size(content.size.width, bar_height())),
-                        Bounds::new(
-                            point(content.origin.x, content.origin.y + bar_height()),
-                            size(content.size.width, content.size.height - bar_height()),
-                        ),
-                    )
-                };
+                let (bar, content) = split_bar(content, root.app.settings.tabs_at_bottom);
                 let (cols, rows) = metrics.cells(content);
                 let (cols, rows) = (
                     cols.min(usize::from(u16::MAX)) as u16,
@@ -878,20 +962,17 @@ impl Element for EditorElement {
                 let content_frame = root.app.group_content(id, cols, rows, find_pad);
                 let (mut text_rows, mut diff, mut hex, mut shell) = (None, None, None, None);
                 let mut editor_cells = CellRect::new(0, 0, cols, rows);
-                let mut bars = None;
                 let mut banner = None;
                 let mut banner_view = None;
                 if let Some(GroupContentFrame {
                     banner: b,
                     find: f,
                     layout,
-                    bars: views,
                     editor: cells,
                     ..
                 }) = content_frame
                 {
                     editor_cells = cells;
-                    bars = views;
                     if let Some(f) = f {
                         // The find widget sits at the group's content top (its pad pushes the
                         // rows below it); its element lays it out in pixels, relative to the
@@ -900,18 +981,9 @@ impl Element for EditorElement {
                     }
                     if let Some(b) = b {
                         let base = root.app.theme.neutral("banner");
-                        let (bx, by) = (
-                            ((content.origin.x - origin.x) / metrics.advance).round().max(0.) as u16,
-                            ((content.origin.y - origin.y) / metrics.line_height).round().max(0.) as u16,
-                        );
-                        let mut view = b.clone();
-                        view.hit.row.x += bx;
-                        view.hit.row.y += by;
-                        for (r, _) in &mut view.hit.actions {
-                            r.x += bx;
-                            r.y += by;
-                        }
-                        banner_view = Some(view);
+                        // The hit data stays in content cells: the pointer tests it at the
+                        // banner's painted pixels (`Frame::under`).
+                        banner_view = Some(b.clone());
                         banner = Some(LaidBanner {
                             row: CellRect::from(b.hit.row),
                             base,
@@ -927,24 +999,23 @@ impl Element for EditorElement {
                         });
                     }
                     if let Some(GroupLayout { rows: lrows, hit, .. }) = layout {
-                        layouts.push(hit.clone());
+                        let grid = hit.grid;
+                        let (x, y) = metrics.cell_offset(origin, content.origin);
                         popup_areas.push(PopupArea {
                             group: id,
                             content: kind,
                             editor: CellRect::new(
-                                (((content.origin.x - origin.x) / metrics.advance).round() as u16)
-                                    .saturating_add(editor_cells.x),
-                                (((content.origin.y - origin.y) / metrics.line_height).round() as u16)
-                                    .saturating_add(editor_cells.y),
+                                x.saturating_add(editor_cells.x),
+                                y.saturating_add(editor_cells.y),
                                 cols,
                                 rows,
                             ),
-                            hit: hit.clone(),
                         });
+                        layouts.push(hit);
                         match lrows {
                             GroupRows::Text(r) => {
                                 if active {
-                                    focused = Some((content, hit.grid, r.cursor));
+                                    focused = Some((content, grid, r.cursor));
                                 }
                                 text_rows = Some(r);
                             }
@@ -962,59 +1033,40 @@ impl Element for EditorElement {
                     None
                 };
                 let splash = if kind == GroupContent::Splash {
-                    splash_items(cols, rows)
-                        .into_iter()
-                        .map(|i| (i.x, i.y, i.text, editor.patch(root.app.theme.neutral(i.key))))
-                        .collect()
+                    splash_rows(&root.app, cols, rows, &editor)
                 } else {
                     Vec::new()
                 };
-                let shade = root.app.tab_drop_zone(id).map(|side| match side {
-                    None => content,
-                    Some(jed::gui::DropSide::Left) => {
-                        Bounds::new(content.origin, size(content.size.width / 2., content.size.height))
-                    }
-                    Some(jed::gui::DropSide::Right) => Bounds::new(
-                        point(content.origin.x + content.size.width / 2., content.origin.y),
-                        size(content.size.width / 2., content.size.height),
+                let shade = root.app.tab_drop_zone(id).map(|side| drop_shade(content, side));
+                let (x, y) = metrics.cell_offset(origin, content.origin);
+                geoms.push(GroupGeom {
+                    id,
+                    bar,
+                    rect: content,
+                    content: kind,
+                    editor: CellRect::new(
+                        x.saturating_add(editor_cells.x),
+                        y.saturating_add(editor_cells.y),
+                        editor_cells.width,
+                        editor_cells.height,
                     ),
-                    Some(jed::gui::DropSide::Up) => {
-                        Bounds::new(content.origin, size(content.size.width, content.size.height / 2.))
-                    }
-                    Some(jed::gui::DropSide::Down) => Bounds::new(
-                        point(content.origin.x, content.origin.y + content.size.height / 2.),
-                        size(content.size.width, content.size.height / 2.),
-                    ),
+                    editor_origin: content.origin
+                        + point(
+                            metrics.advance * f32::from(editor_cells.x),
+                            metrics.line_height * f32::from(editor_cells.y),
+                        ),
+                    model,
+                    tabs,
+                    scroll,
+                    max_scroll,
+                    drop_x,
+                    shade,
+                    shell: None,
+                    banner,
+                    banner_view,
                 });
                 laid_groups.push(LaidGroup {
-                    geom: GroupGeom {
-                        id,
-                        bar,
-                        rect: content,
-                        content: kind,
-                        editor: CellRect::new(
-                            ((content.origin.x - origin.x) / metrics.advance).round().max(0.) as u16 + editor_cells.x,
-                            ((content.origin.y - origin.y) / metrics.line_height).round().max(0.) as u16
-                                + editor_cells.y,
-                            editor_cells.width,
-                            editor_cells.height,
-                        ),
-                        editor_origin: content.origin
-                            + point(
-                                metrics.advance * f32::from(editor_cells.x),
-                                metrics.line_height * f32::from(editor_cells.y),
-                            ),
-                        model,
-                        tabs,
-                        scroll,
-                        max_scroll,
-                        drop_x,
-                        shade,
-                        shell: None,
-                        banner,
-                        banner_view,
-                        bars,
-                    },
+                    id,
                     rows: text_rows,
                     diff,
                     hex,
@@ -1024,7 +1076,7 @@ impl Element for EditorElement {
                 });
             }
             root.forget_markdown(&markdown);
-            let popups = root.app.fill_popups(&popup_areas);
+            let popups = root.app.fill_popups(&popup_areas, &layouts);
 
             let (area, grid, cursor) = focused.unwrap_or((
                 bounds,
@@ -1035,20 +1087,6 @@ impl Element for EditorElement {
                 },
                 None,
             ));
-            let frame = Frame {
-                bounds: area,
-                metrics: metrics.clone(),
-                grid,
-                cursor,
-                origin,
-                window_cells: (window_cols as u16, window_rows as u16),
-                area: AreaGeom {
-                    groups: laid_groups.iter().map(|g| g.geom.clone()).collect(),
-                    dividers,
-                },
-                layouts,
-                popups: popups.clone(),
-            };
             let has_keys = root.app.ui.focus == jed::gui::Focus::Find;
             let mut overlays = Vec::new();
             if let Some((v, content)) = find.as_ref() {
@@ -1063,11 +1101,11 @@ impl Element for EditorElement {
                     root.app.prompt.is_none(),
                 ));
             }
-            let geoms: Vec<&GroupGeom> = laid_groups.iter().map(|g| &g.geom).collect();
+            let geoms_ref: Vec<&GroupGeom> = geoms.iter().collect();
             overlays.extend(crate::popups::elements(
                 &root.app.theme,
                 &popups,
-                &geoms,
+                &geoms_ref,
                 &ui,
                 &metrics,
                 this.clone(),
@@ -1075,8 +1113,22 @@ impl Element for EditorElement {
                 bounds,
                 root.app.settings.tabs_at_bottom,
             ));
+            let frame = Frame {
+                bounds: area,
+                metrics: metrics.clone(),
+                grid,
+                cursor,
+                origin,
+                window_cells: (window_cols as u16, window_rows as u16),
+                area: AreaGeom {
+                    groups: geoms,
+                    dividers,
+                },
+                layouts,
+                popups,
+            };
             Laid {
-                frame,
+                frame: Some(frame),
                 groups: laid_groups,
                 divider_color,
                 shade_color,
@@ -1108,19 +1160,20 @@ impl Element for EditorElement {
             window.set_window_cursor_style(cursor);
         }
         let focus = self.root.read(cx).focus.clone();
+        let frame = laid.frame.as_ref().expect("prepaint laid the frame");
         window.handle_input(
             &focus,
-            gpui::ElementInputHandler::new(laid.frame.bounds, self.root.clone()),
+            gpui::ElementInputHandler::new(frame.bounds, self.root.clone()),
             cx,
         );
-        let frame = laid.frame.clone();
-        self.root.update(cx, |root, _| root.frame = Some(frame.clone()));
-        self.listen(&frame, bounds, window);
+        self.listen(&frame.metrics, bounds, window);
 
-        let m = &laid.frame.metrics;
+        let m = &frame.metrics;
         let editor_bg = laid.editor.bg.map_or_else(Hsla::default, hsla);
         for g in &laid.groups {
-            let geom = &g.geom;
+            let Some(geom) = frame.area.group(g.id) else {
+                continue;
+            };
             // The rows start below the banner and the find widget's pad (the content area), not
             // at its top; the banner and the widget are then painted above them.
             let editor = cell_bounds(
@@ -1178,7 +1231,7 @@ impl Element for EditorElement {
             }
             // The scroll bars and marks column, over the cells the rows left for them (in the
             // editor area, below the banner and the find pad).
-            if let Some(bars) = &geom.bars {
+            if let Some(bars) = frame.layouts.get(g.id).and_then(|h| h.bars.as_ref()) {
                 if let Some(bar) = &bars.vertical {
                     let area = cell_bounds(geom.editor_origin, m, bar.area);
                     paint_cells(&bar.base, &bar.rows, None, area, m, laid, window, cx);
@@ -1195,21 +1248,24 @@ impl Element for EditorElement {
         }
         self.root.update(cx, |root, cx| {
             for g in &laid.groups {
+                let Some(geom) = frame.area.group(g.id) else {
+                    continue;
+                };
                 paint_tab_bar(
-                    &g.geom,
+                    geom,
                     &root.app.theme,
                     &laid.tab_font,
-                    laid.hovered_bar == Some(g.geom.id),
+                    laid.hovered_bar == Some(g.id),
                     window,
                     cx,
                 );
             }
         });
-        for d in &laid.frame.area.dividers {
+        for d in &frame.area.dividers {
             window.paint_quad(fill(d.line, laid.divider_color));
         }
         for g in &laid.groups {
-            if let Some(shade) = g.geom.shade {
+            if let Some(shade) = frame.area.group(g.id).and_then(|g| g.shade) {
                 window.paint_quad(fill(shade, laid.shade_color));
             }
         }
@@ -1231,6 +1287,8 @@ impl Element for EditorElement {
             whole.prepaint_as_root(bounds.origin, space, window, cx);
             whole.paint(window, cx);
         }
+        // The frame is last paint's truth for the mouse: move it into the root (no clone).
+        self.root.update(cx, |root, _| root.frame = laid.frame.take());
         self.root.update(cx, |root, _| root.app.after_frame());
     }
 }

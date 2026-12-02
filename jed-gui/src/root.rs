@@ -100,8 +100,9 @@ pub struct Root {
     /// A press on a tab, until it becomes a drag or is released (`gui_native_chrome-c`).
     tab_press: Option<TabPress>,
     /// The scroll bar track of the open cheat sheet / Keyboard Shortcuts view (a drag of its
-    /// thumb is resolved against it).
+    /// thumb is resolved against it), and the box itself (tests check it against the editor).
     pub(crate) overlay_bar: Option<side::BarGeom>,
+    pub(crate) overlay_box: Option<Bounds<Pixels>>,
     /// Where the open context menu was asked for, in window pixels (`None`: place it from its
     /// cell, as a key-opened one is).
     pub menu_at: Option<Point<Pixels>>,
@@ -181,6 +182,7 @@ impl Root {
             dialog_drag: false,
             tab_press: None,
             overlay_bar: None,
+            overlay_box: None,
             menu_at: None,
             #[cfg(test)]
             turns: 0,
@@ -264,10 +266,12 @@ impl Root {
         let mut active = HashMap::new();
         let mut widths = HashMap::new();
         for &id in &ids {
-            let Some(model) = self.app.tab_bar_model(id) else {
+            // The active tab's index: the group itself, not a whole tab bar model per group.
+            let Some(group) = self.app.groups.get(id).or_else(|| self.app.terminals.get(id)) else {
                 continue;
             };
-            active.insert(id, model.active);
+            let index = group.active;
+            active.insert(id, index);
             let width = self
                 .frame
                 .as_ref()
@@ -280,7 +284,7 @@ impl Root {
                         .map(|g| f32::from(g.bar.size.width))
                 });
             widths.insert(id, width);
-            if self.tab_active.get(&id) != Some(&model.active) || self.tab_widths.get(&id) != Some(&width) {
+            if self.tab_active.get(&id) != Some(&index) || self.tab_widths.get(&id) != Some(&width) {
                 self.tab_reveal.insert(id);
             }
         }
@@ -497,17 +501,9 @@ impl Root {
         if what == Pointer::Down && self.app.tab_drag_info().is_some() {
             // The tab activated and armed the core's drag on the press; remember where, so only a
             // move past the threshold lets it start.
-            self.tab_press = self.tab_under(&frame, position).map(|mut tab| {
-                // The press activated it: the copy wears the active tab's colours.
-                tab.active = true;
-                TabPress {
-                    start: position,
-                    grab: position - tab.bounds.origin,
-                    tab,
-                    at: position,
-                    lifted: false,
-                }
-            });
+            if let Some(tab) = self.tab_under(&frame, position) {
+                self.arm_tab_press(position, tab);
+            }
         }
         if self.tab_press.as_ref().is_some_and(|p| p.lifted) {
             // The copy follows the pointer and the drop marker moves: a frame per move.
@@ -901,6 +897,14 @@ impl Root {
         action.modifiers = keys::modifiers(&modifiers);
         let fallback = state.view.group_at(position).map(|g| g.id);
         self.app.workspace_mouse(target, DragPoint::None, action, fallback);
+        if kind == PointerKind::Down(Button::Left)
+            && self.app.tab_drag_info().is_some()
+            && let Some(tab) = self.terminal_tab_under(position)
+        {
+            // A terminal-area tab press arms the same 4 px gate as the editor's: without this a
+            // pixel of shake would send a real drop, with no copy and no Esc / lost-release path.
+            self.arm_tab_press(position, tab);
+        }
         if !matches!(kind, PointerKind::Move { .. }) || self.app.redraw_pending() {
             self.turn(cx);
         }
@@ -1026,6 +1030,36 @@ impl Root {
         find(&frame.area.groups)
     }
 
+    /// Arms the 4 px drag gate on a tab press: the copy (wearing the active tab's colours, since
+    /// the press activates it) and the threshold, Esc and lost-release cleanup all start here.
+    /// Both the editor's and the terminal area's tab presses come through it.
+    fn arm_tab_press(&mut self, position: Point<Pixels>, mut tab: TabGeom) {
+        tab.active = true;
+        self.tab_press = Some(TabPress {
+            start: position,
+            grab: position - tab.bounds.origin,
+            tab,
+            at: position,
+            lifted: false,
+        });
+    }
+
+    /// The tab under `position` in the terminal area (its bar and bounds), if any.
+    fn terminal_tab_under(&self, position: Point<Pixels>) -> Option<TabGeom> {
+        let t = self.terminal.as_ref().filter(|t| t.bounds.contains(&position))?;
+        t.view
+            .groups
+            .iter()
+            .find(|g| g.bar.contains(&position))
+            .and_then(|g| g.tabs.iter().find(|tab| tab.bounds.contains(&position)).cloned())
+    }
+
+    /// Whether a tab press has moved past the drag threshold (the copy is following the pointer).
+    #[cfg(test)]
+    pub(crate) fn tab_lifted(&self) -> bool {
+        self.tab_press.as_ref().is_some_and(|p| p.lifted)
+    }
+
     /// Records the tab (and the bar) the pointer is over, asking for a frame when it changed.
     fn note_tab_hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let find = |groups: &[GroupGeom]| {
@@ -1135,7 +1169,7 @@ impl Root {
                 } else if let Some(t) = &self.terminal
                     && let Some(g) = t.view.group(id)
                 {
-                    let (col, row) = t.content_cell(g, position);
+                    let (col, row) = g.content_cell(&t.metrics, position);
                     self.app.content_drag_point(id, t.layouts.get(id), col, row)
                 } else {
                     DragPoint::None
@@ -1170,7 +1204,7 @@ impl Root {
         {
             (
                 t.layouts.get(group).and_then(|h| h.bars.as_ref()),
-                t.content_cell(g, position),
+                g.content_cell(&t.metrics, position),
             )
         } else {
             return DragPoint::None;
@@ -1511,6 +1545,7 @@ impl Root {
         let visible_rows = rows_in(3. * crate::style::UI_ROW_H + 2. * crate::style::BOX_PAD);
         let max_columns = (f32::from(editor_px.size.width) / 240.).floor().max(1.) as usize;
         self.overlay_bar = None;
+        self.overlay_box = None;
         if let Some(v) = self.app.palette_view(jed::gui::PALETTE_ROWS) {
             row = row.child(overlay::palette(
                 &self.app.theme,
@@ -1527,8 +1562,10 @@ impl Root {
             let thumb = self
                 .app
                 .side_bar(ScrollTarget::CheatSheet, (shown as f32 * crate::style::UI_ROW_H) as u16);
-            let (el, geom) = overlay::cheat_sheet(&self.app.theme, &v, thumb, &ui, editor_px, window_px, live, cx);
+            let (el, geom, bounds) =
+                overlay::cheat_sheet(&self.app.theme, &v, thumb, &ui, editor_px, window_px, live, cx);
             self.overlay_bar = Some(geom);
+            self.overlay_box = Some(bounds);
             row = row.child(el);
         }
         if let Some(v) = self.app.keys_pane(visible_rows) {
@@ -1536,8 +1573,10 @@ impl Root {
                 ScrollTarget::Keys,
                 (visible_rows as f32 * crate::style::UI_ROW_H) as u16,
             );
-            let (el, geom) = overlay::keys_view(&self.app.theme, &v, thumb, &ui, editor_px, window_px, live, cx);
+            let (el, geom, bounds) =
+                overlay::keys_view(&self.app.theme, &v, thumb, &ui, editor_px, window_px, live, cx);
             self.overlay_bar = Some(geom);
+            self.overlay_box = Some(bounds);
             row = row.child(el);
         }
         row
@@ -1839,8 +1878,8 @@ fn markdown_group_at(frame: &Frame, position: Point<Pixels>) -> Option<(GroupId,
     })
 }
 
-/// Which edge of `g`'s content the point is in (the nearer quarter), or `None` for the centre.
-/// An edge whose dimension can't hold two minimum groups is no edge at all.
+/// Which edge of `g`'s content the point is in (VS Code's outer third), or `None` for the
+/// centre. An edge whose dimension can't hold two minimum groups is no edge at all.
 fn edge_side(g: &GroupGeom, p: Point<Pixels>) -> Option<DropSide> {
     let (w, m) = (g.rect.size.width, g.rect.size.height);
     let (x, y) = (p.x - g.rect.origin.x, p.y - g.rect.origin.y);

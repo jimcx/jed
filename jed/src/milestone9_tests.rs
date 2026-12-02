@@ -3611,7 +3611,8 @@ async fn milestone_9_completion_trigger_characters_and_edits() {
     assert_eq!(resolved.last().unwrap()["label"], "meter", "the selected item as sent");
     let mut term = terminal();
     draw(&mut term, &mut app);
-    assert!(completion_rows(&term, &app)[0].ends_with("resolved detail"));
+    let rows = completion_rows(&term, &app);
+    assert!(rows[0].ends_with("resolved detail"), "{rows:?}");
     app.press(K::Esc, M::NONE);
 
     // An item inserted before its resolve answered: the answer's additional edits go in after.

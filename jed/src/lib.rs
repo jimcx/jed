@@ -790,7 +790,8 @@ pub fn load() -> Result<Loaded, ExitCode> {
 /// What jed-gui builds on: the app, its start-up (`load`), the editor's row model, the mouse
 /// targets and the types they mention. Everything else in this crate stays private; a new frontend
 /// need goes here. The frontend drives `App` like `run` does: `begin`, then per turn its input
-/// through `handle_event` / `workspace_mouse` (the pointer at a window cell), `Wake`s through
+/// through `handle_event` / `workspace_mouse` (a resolved `MouseTarget` and `DragPoint`; the
+/// pointer carries no cell), `Wake`s through
 /// `handle_wake`, `before_frame`, drawing from `tree_view` / `tab_bar_model` / `group_content`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
 pub mod gui {
     /// The Markdown preview's block model (`markdown_blocks.rs`) and its span styles.

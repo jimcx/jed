@@ -1479,17 +1479,16 @@ pub struct GroupContentFrame {
     pub banner: Option<crate::disk::BannerView>,
     pub find: Option<FindView>,
     pub layout: Option<GroupLayout>,
-    pub bars: Option<GroupBarViews>,
 }
 
 /// One group as `fill_popups` places its popups: the content area in window cells (the popups
-/// still sit on the window's cell grid) and the rows' hit data (cells local to `editor`).
+/// still sit on the window's cell grid); the rows' hit data is looked up in the `GroupLayouts`
+/// the frontend also hands it.
 #[derive(Debug, Clone)]
 pub struct PopupArea {
     pub group: GroupId,
     pub content: GroupContent,
     pub editor: CellRect,
-    pub hit: GroupHits,
 }
 
 impl App {
@@ -1569,7 +1568,7 @@ impl App {
         // reserve, as the TUI's second draw does.
         let mut bars = self.group_bar_geometry(group, editor);
         let mut pass = 0;
-        let (layout, views) = loop {
+        let layout = loop {
             let area = bars.as_ref().map_or(editor, |b| b.content);
             let mut laid = match content {
                 GroupContent::Text => self.group_layout(group, usize::from(area.width), usize::from(area.height)),
@@ -1583,15 +1582,17 @@ impl App {
                 .and_then(|l| l.text_rows())
                 .map(|r| (r.gutter_cols, r.text_cols));
             let views = bars.as_ref().map(|b| self.group_bar_views(group, b, text));
+            let relayout = views.as_ref().is_some_and(|v| v.relayout);
             if let Some(l) = &mut laid {
-                l.hit.bars = views.clone();
+                // The bars live in the hit data alone (the frame paints from there too).
+                l.hit.bars = views;
             }
-            if pass == 0 && views.as_ref().is_some_and(|v| v.relayout) {
+            if pass == 0 && relayout {
                 pass += 1;
                 bars = self.group_bar_geometry(group, editor);
                 continue;
             }
-            break (laid, views);
+            break laid;
         };
         let content_area = bars.as_ref().map_or(editor, |b| b.content);
         Some(GroupContentFrame {
@@ -1602,7 +1603,6 @@ impl App {
             banner,
             find,
             layout,
-            bars: views,
         })
     }
 
@@ -1767,12 +1767,6 @@ impl App {
             },
             _ => None,
         }
-    }
-
-    /// The tab tooltip's group and tab index, when one is shown (the frontend places it from its
-    /// own tab bar).
-    pub fn tab_tip_group(&self) -> Option<(GroupId, usize)> {
-        self.tab_tip.shown.as_ref().map(|s| (s.group, s.index))
     }
 }
 

@@ -11,12 +11,12 @@ use gpui::{
 use jed::gui::jtui::style::Style;
 use jed::gui::{
     Button, CellRect, CursorStyle, GroupContent, GroupLayout, GroupLayouts, GroupRows, MouseTarget, PointerKind,
-    bar_target, splash_items,
+    bar_target,
 };
 
 use crate::editor::{
-    AreaGeom, DividerGeom, GroupGeom, LaidMarkdown, Metrics, TabFont, cell_bounds, hsla, layout_tabs, layout_tree,
-    paint_cells_with, paint_tab_bar, paint_text, scroll_lines,
+    AreaGeom, GroupGeom, LaidMarkdown, Metrics, TabFont, bar_target_at, cell_bounds, drop_shade, hsla, layout_tabs,
+    layout_tree, paint_cells_with, paint_tab_bar, paint_text, scroll_lines, splash_rows, split_bar,
 };
 use crate::root::Root;
 use crate::style;
@@ -37,17 +37,6 @@ pub struct TerminalState {
     pub origin: Point<Pixels>,
 }
 
-impl TerminalState {
-    /// The cell inside `g`'s content area under `p`.
-    pub fn content_cell(&self, g: &GroupGeom, p: Point<Pixels>) -> (i32, i32) {
-        let d = p - g.rect.origin;
-        (
-            (d.x / self.metrics.advance).floor() as i32,
-            (d.y / self.metrics.line_height).floor() as i32,
-        )
-    }
-}
-
 /// What the pointer is over in the terminal area: the border, a divider, a tab's close / the tab
 /// / its bar, a scroll bar, or a shell's screen (through the core's `group_content_target`).
 pub(crate) fn target(app: &mut jed::gui::App, state: &TerminalState, p: Point<Pixels>) -> MouseTarget {
@@ -60,36 +49,30 @@ pub(crate) fn target(app: &mut jed::gui::App, state: &TerminalState, p: Point<Pi
     if let Some(d) = state.view.divider_at(p) {
         return MouseTarget::Divider(d.id.clone());
     }
-    let Some(g) = state.view.groups.iter().find(|g| g.bar.contains(&p)) else {
-        let Some(g) = state.view.group_at(p) else {
-            return MouseTarget::Nothing;
-        };
-        let (col, row) = state.content_cell(g, p);
-        let hit = state.layouts.get(g.id);
-        if let Some((x, y)) = (col >= 0 && row >= 0).then_some((col as u16, row as u16))
-            && let Some(bars) = hit.and_then(|h| h.bars.as_ref())
-        {
-            if let Some(v) = bars.vertical.as_ref().filter(|v| v.on_track(x, y)) {
-                return bar_target(v.target, v.hit, x, y);
-            }
-            if bars.marks.as_ref().is_some_and(|m| m.at(x, y)) {
-                return MouseTarget::Nothing;
-            }
-        }
-        return app.group_content_target(g.id, hit, col, row);
+    if let Some(target) = state.view.groups.iter().find_map(|g| bar_target_at(g, p)) {
+        return target;
+    }
+    let Some(g) = state.view.group_at(p) else {
+        return MouseTarget::Nothing;
     };
-    if let Some(t) = g.tabs.iter().find(|t| t.close.is_some_and(|c| c.contains(&p))) {
-        return MouseTarget::TabClose(g.id, t.index);
+    let (col, row) = g.content_cell(&state.metrics, p);
+    let hit = state.layouts.get(g.id);
+    if let Some((x, y)) = (col >= 0 && row >= 0).then_some((col as u16, row as u16))
+        && let Some(bars) = hit.and_then(|h| h.bars.as_ref())
+    {
+        if let Some(v) = bars.vertical.as_ref().filter(|v| v.on_track(x, y)) {
+            return bar_target(v.target, v.hit, x, y);
+        }
+        if bars.marks.as_ref().is_some_and(|m| m.at(x, y)) {
+            return MouseTarget::Nothing;
+        }
     }
-    if let Some(t) = g.tabs.iter().find(|t| t.bounds.contains(&p)) {
-        return MouseTarget::Tab(g.id, t.index);
-    }
-    MouseTarget::TabBar(g.id)
+    app.group_content_target(g.id, hit, col, row)
 }
 
 /// One group as `prepaint` resolved it for `paint`.
 struct LaidGroup {
-    geom: GroupGeom,
+    id: jed::gui::GroupId,
     splash: Vec<(u16, u16, String, Style)>,
     md: Option<LaidMarkdown>,
 }
@@ -99,7 +82,8 @@ pub struct LaidTerminal {
     metrics: Metrics,
     origin: Point<Pixels>,
     groups: Vec<LaidGroup>,
-    dividers: Vec<DividerGeom>,
+    /// The area's state (geometry, hits, layout), moved into the `Root` once painted.
+    state: Option<TerminalState>,
     divider_color: Hsla,
     shade_color: Hsla,
     cursor_color: Hsla,
@@ -241,37 +225,10 @@ impl Element for TerminalElement {
             let mut dividers = Vec::new();
             layout_tree(&tree, groups_area, true, &mut cells, &mut dividers);
             let mut laid_groups = Vec::new();
+            let mut geoms = Vec::new();
             let mut layouts = GroupLayouts::default();
             for (id, content) in cells {
-                let (bar, content) = if root.app.settings.tabs_at_bottom {
-                    (
-                        Bounds::new(
-                            point(
-                                content.origin.x,
-                                content.origin.y + content.size.height - px(style::TAB_HEIGHT),
-                            ),
-                            size(content.size.width, px(style::TAB_HEIGHT)),
-                        ),
-                        Bounds::new(
-                            content.origin,
-                            size(
-                                content.size.width,
-                                (content.size.height - px(style::TAB_HEIGHT)).max(px(0.)),
-                            ),
-                        ),
-                    )
-                } else {
-                    (
-                        Bounds::new(content.origin, size(content.size.width, px(style::TAB_HEIGHT))),
-                        Bounds::new(
-                            point(content.origin.x, content.origin.y + px(style::TAB_HEIGHT)),
-                            size(
-                                content.size.width,
-                                (content.size.height - px(style::TAB_HEIGHT)).max(px(0.)),
-                            ),
-                        ),
-                    )
-                };
+                let (bar, content) = split_bar(content, root.app.settings.tabs_at_bottom);
                 let (cols, rows) = metrics.cells(content);
                 let (cols, rows) = (
                     cols.min(usize::from(u16::MAX)) as u16,
@@ -287,11 +244,9 @@ impl Element for TerminalElement {
                 let kind = root.app.group_content_kind(id).unwrap_or(GroupContent::Splash);
                 let frame = root.app.group_content(id, cols, rows, 0);
                 let mut shell = None;
-                let mut bars = None;
                 let mut editor_cells = CellRect::new(0, 0, cols, rows);
                 if let Some(frame) = frame {
                     editor_cells = frame.editor;
-                    bars = frame.bars;
                     if let Some(GroupLayout { rows: lrows, hit, .. }) = frame.layout {
                         layouts.push(hit);
                         if let GroupRows::Shell(r) = lrows {
@@ -305,81 +260,57 @@ impl Element for TerminalElement {
                     None
                 };
                 let splash = if kind == GroupContent::Splash {
-                    splash_items(cols, rows)
-                        .into_iter()
-                        .map(|i| (i.x, i.y, i.text, editor.patch(root.app.theme.neutral(i.key))))
-                        .collect()
+                    splash_rows(&root.app, cols, rows, &editor)
                 } else {
                     Vec::new()
                 };
-                let shade = root.app.tab_drop_zone(id).map(|side| match side {
-                    None => content,
-                    Some(jed::gui::DropSide::Left) => {
-                        Bounds::new(content.origin, size(content.size.width / 2., content.size.height))
-                    }
-                    Some(jed::gui::DropSide::Right) => Bounds::new(
-                        point(content.origin.x + content.size.width / 2., content.origin.y),
-                        size(content.size.width / 2., content.size.height),
+                let shade = root.app.tab_drop_zone(id).map(|side| drop_shade(content, side));
+                let (x, y) = metrics.cell_offset(origin, content.origin);
+                geoms.push(GroupGeom {
+                    id,
+                    bar,
+                    rect: content,
+                    content: kind,
+                    editor: CellRect::new(
+                        x.saturating_add(editor_cells.x),
+                        y.saturating_add(editor_cells.y),
+                        editor_cells.width,
+                        editor_cells.height,
                     ),
-                    Some(jed::gui::DropSide::Up) => {
-                        Bounds::new(content.origin, size(content.size.width, content.size.height / 2.))
-                    }
-                    Some(jed::gui::DropSide::Down) => Bounds::new(
-                        point(content.origin.x, content.origin.y + content.size.height / 2.),
-                        size(content.size.width, content.size.height / 2.),
-                    ),
-                });
-                laid_groups.push(LaidGroup {
-                    geom: GroupGeom {
-                        id,
-                        bar,
-                        rect: content,
-                        content: kind,
-                        editor: CellRect::new(
-                            ((content.origin.x - origin.x) / metrics.advance).floor().max(0.) as u16 + editor_cells.x,
-                            ((content.origin.y - origin.y) / metrics.line_height).floor().max(0.) as u16
-                                + editor_cells.y,
-                            editor_cells.width,
-                            editor_cells.height,
+                    editor_origin: content.origin
+                        + point(
+                            metrics.advance * f32::from(editor_cells.x),
+                            metrics.line_height * f32::from(editor_cells.y),
                         ),
-                        editor_origin: content.origin
-                            + point(
-                                metrics.advance * f32::from(editor_cells.x),
-                                metrics.line_height * f32::from(editor_cells.y),
-                            ),
-                        model,
-                        tabs,
-                        scroll,
-                        max_scroll,
-                        drop_x,
-                        shade,
-                        shell: shell.clone(),
-                        banner: None,
-                        banner_view: None,
-                        bars,
-                    },
-                    splash,
-                    md,
+                    model,
+                    tabs,
+                    scroll,
+                    max_scroll,
+                    drop_x,
+                    shade,
+                    shell: shell.clone(),
+                    banner: None,
+                    banner_view: None,
                 });
+                laid_groups.push(LaidGroup { id, splash, md });
             }
             let state = TerminalState {
                 view: AreaGeom {
-                    groups: laid_groups.iter().map(|g| g.geom.clone()).collect(),
-                    dividers: dividers.clone(),
+                    groups: geoms,
+                    dividers,
                 },
                 size: (
                     (bounds.size.width / metrics.advance).floor() as u16,
                     (bounds.size.height / metrics.line_height).floor() as u16,
                 ),
                 bounds,
-                layouts: layouts.clone(),
+                layouts,
                 metrics: metrics.clone(),
                 origin,
             };
             (
                 state,
                 laid_groups,
-                dividers,
                 cursor_color,
                 cursor_style,
                 show_cursor,
@@ -388,14 +319,12 @@ impl Element for TerminalElement {
                 editor,
             )
         });
-        let (state, groups, dividers, cursor_color, cursor_style, show_cursor, divider_color, shade_color, editor) =
-            state;
-        self.root.update(cx, |root, _| root.terminal = Some(state));
+        let (state, groups, cursor_color, cursor_style, show_cursor, divider_color, shade_color, editor) = state;
         LaidTerminal {
             metrics,
             origin,
             groups,
-            dividers,
+            state: Some(state),
             divider_color,
             shade_color,
             cursor_color,
@@ -417,14 +346,17 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         let m = laid.metrics.clone();
+        let state = laid.state.as_ref().expect("prepaint laid the terminal state");
         // The top row is the border (as the TUI's `borders`).
         window.paint_quad(fill(
             Bounds::new(laid.origin, size(bounds.size.width, px(style::SASH_WIDTH))),
             laid.divider_color,
         ));
         for g in &laid.groups {
-            let geom = &g.geom;
-            match (&g.md, &g.geom.shell) {
+            let Some(geom) = state.view.groups.iter().find(|geom| geom.id == g.id) else {
+                continue;
+            };
+            match (&g.md, &geom.shell) {
                 (Some(md), _) => md
                     .layout
                     .paint(geom.rect, md.sx, md.sy, md.selection, md.colors, window, cx),
@@ -447,7 +379,7 @@ impl Element for TerminalElement {
                     }
                 }
             }
-            if let Some(bars) = &geom.bars
+            if let Some(bars) = state.layouts.get(g.id).and_then(|h| h.bars.as_ref())
                 && let Some(bar) = &bars.vertical
             {
                 paint_cells_with(
@@ -466,21 +398,23 @@ impl Element for TerminalElement {
                 window.paint_quad(fill(shade, laid.shade_color));
             }
         }
-        for d in &laid.dividers {
+        for d in &state.view.dividers {
             window.paint_quad(fill(d.line, laid.divider_color));
         }
         self.root.update(cx, |root, cx| {
-            for g in &laid.groups {
+            for geom in &state.view.groups {
                 paint_tab_bar(
-                    &g.geom,
+                    geom,
                     &root.app.theme,
                     &laid.tab_font,
-                    root.tab_bar_hover == Some(g.geom.id),
+                    root.tab_bar_hover == Some(geom.id),
                     window,
                     cx,
                 );
             }
         });
+        // The state is last paint's truth for the mouse: move it into the root (no clone).
+        self.root.update(cx, |root, _| root.terminal = laid.state.take());
         self.listen(m, bounds, window);
     }
 }

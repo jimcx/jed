@@ -169,16 +169,15 @@ impl TestFrame {
             .iter()
             .filter_map(|g| {
                 let frame = g.frame.as_ref()?;
-                let hit = frame.layout.as_ref()?.hit.clone();
+                frame.layout.as_ref()?;
                 Some(PopupArea {
                     group: g.id,
                     content: frame.content,
                     editor: CellRect::from(g.editor),
-                    hit,
                 })
             })
             .collect();
-        self.popups = app.fill_popups(&areas);
+        self.popups = app.fill_popups(&areas, &self.layouts);
         &self.popups
     }
 
@@ -313,28 +312,6 @@ fn offset_banner(mut b: crate::disk::BannerView, dx: u16, dy: u16) -> crate::dis
         r.y += dy;
     }
     b
-}
-
-/// A find view's cells moved by (`dx`, `dy`), for the cell-frame tests.
-#[allow(dead_code)]
-fn offset_find(mut v: crate::find_rows::FindCells, dx: u16, dy: u16) -> crate::find_rows::FindCells {
-    let at = |r: &mut Rect| {
-        r.x += dx;
-        r.y += dy;
-    };
-    at(&mut v.rect);
-    at(&mut v.query);
-    if let Some(r) = &mut v.replace {
-        at(r);
-    }
-    for t in &mut v.toggles {
-        at(t);
-    }
-    v.count_at = (v.count_at.0 + dx, v.count_at.1 + dy);
-    if let Some((_, row)) = &mut v.error {
-        *row += dy;
-    }
-    v
 }
 
 /// Lays a scratch workspace out in `cols` x `rows` cells through the new seams: the split tree's

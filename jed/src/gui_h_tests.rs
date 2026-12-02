@@ -11,7 +11,7 @@
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use serde_json::{Value, json};
 
-use crate::app::{App, GroupLayouts};
+use crate::app::App;
 use crate::command::Command;
 use crate::fixes_tests::{actions_app, at, workspace_edit};
 use crate::gui_native_chrome_tests::{TestFrame, test_frame};
@@ -45,14 +45,7 @@ fn frame(app: &mut App) -> Drawn {
     Drawn { frame: f }
 }
 
-fn mouse_field(
-    app: &mut App,
-    f: &TestFrame,
-    _layouts: &GroupLayouts,
-    kind: MouseEventKind,
-    (x, y): (u16, u16),
-    field_at: Option<usize>,
-) {
+fn mouse_field(app: &mut App, f: &TestFrame, kind: MouseEventKind, (x, y): (u16, u16), field_at: Option<usize>) {
     let point = match kind {
         MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
             if app.find_dragging().is_some() =>
@@ -64,13 +57,13 @@ fn mouse_field(
     f.act_point(app, kind, i32::from(x), i32::from(y), point, field_at);
 }
 
-fn mouse(app: &mut App, f: &TestFrame, layouts: &GroupLayouts, kind: MouseEventKind, at: (u16, u16)) {
-    mouse_field(app, f, layouts, kind, at, None);
+fn mouse(app: &mut App, f: &TestFrame, kind: MouseEventKind, at: (u16, u16)) {
+    mouse_field(app, f, kind, at, None);
 }
 
-fn click(app: &mut App, f: &TestFrame, layouts: &GroupLayouts, at: (u16, u16)) {
-    mouse(app, f, layouts, MouseEventKind::Down(MouseButton::Left), at);
-    mouse(app, f, layouts, MouseEventKind::Up(MouseButton::Left), at);
+fn click(app: &mut App, f: &TestFrame, at: (u16, u16)) {
+    mouse(app, f, MouseEventKind::Down(MouseButton::Left), at);
+    mouse(app, f, MouseEventKind::Up(MouseButton::Left), at);
 }
 
 fn completion_list(items: Value) -> Value {
@@ -171,13 +164,7 @@ async fn gui_h_completion_wheel_scrolls() {
     );
     assert_eq!(v.content.rows[0].runs[0].text, format!("item{:02}", v.content.top));
     let elsewhere = f.group(app.groups.active).unwrap().editor;
-    mouse(
-        &mut app,
-        &f,
-        &f.layouts,
-        MouseEventKind::ScrollDown,
-        (elsewhere.x, elsewhere.y),
-    );
+    mouse(&mut app, &f, MouseEventKind::ScrollDown, (elsewhere.x, elsewhere.y));
     assert!(app.completion.popup.is_none(), "the wheel elsewhere closes it");
 }
 
@@ -301,7 +288,7 @@ async fn gui_h_code_actions_list_and_lightbulb() {
         panic!("{target:?}")
     };
     assert_eq!(hit.special, Special::Bulb(g.id));
-    click(&mut app, &f, &f.layouts, (rect.x, rect.y));
+    click(&mut app, &f, (rect.x, rect.y));
     assert!(app.settle(|a| a.code_actions.popup.is_some()).await, "the list opened");
 
     let f = frame(&mut app);
@@ -361,7 +348,7 @@ async fn gui_h_quick_diff_peek_view_and_buttons() {
         g.editor.x + f.layouts.get(g.id).expect("a laid-out text tab").grid.gutter_cols as u16 - 1,
         g.editor.y + 2,
     );
-    click(&mut app, &f, &f.layouts, marker);
+    click(&mut app, &f, marker);
     assert_eq!(app.quick_diff.peek.as_ref().map(|p| p.lines.clone()), Some(2..4));
 
     let f = frame(&mut app);
@@ -386,7 +373,7 @@ async fn gui_h_quick_diff_peek_view_and_buttons() {
     assert!(frame(&mut app).popups.peek.is_none());
 
     // Stage Change stages the hunk.
-    click(&mut app, &f, &f.layouts, marker);
+    click(&mut app, &f, marker);
     let f = frame(&mut app);
     let _v = f.popups.peek.clone().expect("opened again");
     app.mouse_on(
@@ -410,7 +397,7 @@ async fn gui_h_tab_tooltip_view_under_the_tab() {
     let g = f.group(app.groups.active).unwrap();
     let tab = g.tab_bar.hit.tabs[0];
     let (bar_y, editor_y) = (g.bar.y, g.editor.y);
-    mouse(&mut app, &f, &f.layouts, MouseEventKind::Moved, (tab.x0 + 1, bar_y));
+    mouse(&mut app, &f, MouseEventKind::Moved, (tab.x0 + 1, bar_y));
     assert!(app.tab_tip.deadline().is_some());
     assert!(frame(&mut app).popups.tab_tip.is_none(), "not before the rest");
     app.test_tab_tip_tick(std::time::Instant::now() + std::time::Duration::from_secs(2));
@@ -418,13 +405,7 @@ async fn gui_h_tab_tooltip_view_under_the_tab() {
     let tip = f.popups.tab_tip.clone().expect("the tooltip");
     assert_eq!(tip.text, "a.txt");
     assert_eq!((tip.group, tip.index), (g.id, tab.index), "under its own tab");
-    mouse(
-        &mut app,
-        &f,
-        &f.layouts,
-        MouseEventKind::Moved,
-        (tab.x0 + 1, editor_y + 2),
-    );
+    mouse(&mut app, &f, MouseEventKind::Moved, (tab.x0 + 1, editor_y + 2));
     assert!(frame(&mut app).popups.tab_tip.is_none());
 }
 
@@ -486,17 +467,17 @@ async fn gui_h_find_widget_view_pad_and_presses() {
         .enumerate()
     {
         let t = v.toggles[i];
-        click(&mut app, &f, &f.layouts, (t.x + 1, t.y));
+        click(&mut app, &f, (t.x + 1, t.y));
         assert_eq!(opts(&app), *want, "a press on toggle {i}'s last cell");
     }
     for i in [2, 1] {
         let t = v.toggles[i];
-        click(&mut app, &f, &f.layouts, (t.x, t.y));
+        click(&mut app, &f, (t.x, t.y));
     }
     assert_eq!(opts(&app), [true, false, false], "the first cells turn them off again");
     // The gaps between toggles are the row, not a toggle.
     let gap = v.toggles[0].x + 2;
-    click(&mut app, &f, &f.layouts, (gap, v.rect.y));
+    click(&mut app, &f, (gap, v.rect.y));
     assert_eq!(opts(&app), [true, false, false]);
     let f = frame(&mut app);
     assert_eq!(f.find.as_ref().unwrap().view.toggles[0].key, "find.option.active");
@@ -511,7 +492,6 @@ async fn gui_h_find_widget_view_pad_and_presses() {
     mouse_field(
         &mut app,
         &f,
-        &f.layouts,
         MouseEventKind::Down(MouseButton::Left),
         (q.x + 1, q.y),
         Some(2),
@@ -520,7 +500,6 @@ async fn gui_h_find_widget_view_pad_and_presses() {
     mouse_field(
         &mut app,
         &f,
-        &f.layouts,
         MouseEventKind::Drag(MouseButton::Left),
         (q.x + 3, q.y),
         Some(4),
@@ -528,7 +507,6 @@ async fn gui_h_find_widget_view_pad_and_presses() {
     mouse_field(
         &mut app,
         &f,
-        &f.layouts,
         MouseEventKind::Up(MouseButton::Left),
         (q.x + 3, q.y),
         Some(4),
@@ -562,13 +540,13 @@ async fn gui_h_right_click_opens_the_editor_menu() {
     );
     let bar = (g.tab_bar.hit.tabs[0].x0 + 1, g.bar.y);
     assert!(app.context_menu_view().is_none());
-    mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Right), at);
+    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Right), at);
     let menu = app.context_menu_view().expect("the menu");
     assert_eq!(menu.anchor, (0, 0), "the pixel frontend places its own menu");
     assert!(!menu.rows.is_empty());
     app.press(KeyCode::Esc, KeyModifiers::NONE);
     assert!(app.context_menu_view().is_none());
-    mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Right), bar);
+    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Right), bar);
     assert!(app.context_menu_view().is_some());
 }
 
@@ -721,26 +699,24 @@ mod dialog {
             g.editor.y,
         );
         // A selection drag begun before the prompt opened does not go on under it.
-        mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Left), at);
+        mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
         app.prompt = Some(Prompt::RestoreBackups);
         let before = *app.group().active_tab().unwrap().view.selections.primary();
         mouse(
             &mut app,
             &f,
-            &f.layouts,
             MouseEventKind::Drag(MouseButton::Left),
             (at.0 + 5, at.1 + 3),
         );
         mouse(
             &mut app,
             &f,
-            &f.layouts,
             MouseEventKind::Up(MouseButton::Left),
             (at.0 + 5, at.1 + 3),
         );
         assert_eq!(app.group().active_tab().unwrap().view.selections.primary(), &before);
-        click(&mut app, &f, &f.layouts, at);
-        mouse(&mut app, &f, &f.layouts, MouseEventKind::ScrollDown, at);
+        click(&mut app, &f, at);
+        mouse(&mut app, &f, MouseEventKind::ScrollDown, at);
         assert_eq!(
             app.group().active_tab().unwrap().view.top_line(),
             0,
@@ -775,20 +751,8 @@ async fn gui_h_find_widget_floats_over_a_scrolled_view() {
     let area = f.group(app.groups.active).unwrap().editor;
     assert!(f.find.is_some());
     assert_eq!(area.y, 2, "at the top the text starts under the widget's row");
-    mouse(
-        &mut app,
-        &f,
-        &f.layouts,
-        MouseEventKind::ScrollDown,
-        (area.x + 10, area.y + 3),
-    );
-    mouse(
-        &mut app,
-        &f,
-        &f.layouts,
-        MouseEventKind::ScrollDown,
-        (area.x + 10, area.y + 3),
-    );
+    mouse(&mut app, &f, MouseEventKind::ScrollDown, (area.x + 10, area.y + 3));
+    mouse(&mut app, &f, MouseEventKind::ScrollDown, (area.x + 10, area.y + 3));
     assert!(
         app.group().active_tab().unwrap().view.top_line() > 0,
         "the wheel scrolled"
@@ -900,7 +864,7 @@ mod overlays {
             g.editor.x + f.layouts.get(g.id).expect("a laid-out text tab").grid.gutter_cols as u16 + 4,
             g.editor.y,
         );
-        click(&mut app, &f, &f.layouts, at);
+        click(&mut app, &f, at);
         assert_eq!(
             app.group().active_tab().unwrap().view.selections.primary().head,
             crate::buffer::pos::ByteIdx(0)

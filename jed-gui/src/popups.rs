@@ -87,6 +87,21 @@ fn wheel(
     }
 }
 
+/// The `top` (the box's top, or its bottom when `above`) for a `height`-tall box anchored at the
+/// row `at`: below at `at + line`, above at `at`, else the roomier side, clamped into `area`.
+fn place_vertical(at: Pixels, line: Pixels, height: Pixels, area: Bounds<Pixels>) -> (Pixels, bool) {
+    let (top, bottom) = (area.origin.y, area.origin.y + area.size.height);
+    if at + line + height <= bottom {
+        (at + line, false)
+    } else if at - height >= top {
+        (at, true)
+    } else if bottom - (at + line) >= at - top {
+        ((bottom - height).max(top), false)
+    } else {
+        ((top + height).min(at), true)
+    }
+}
+
 /// A box at `(x, top)` or, when `above`, its bottom at `top` (`parent_height` is the container's
 /// height), with its width clamped to the group's `clamp` area.
 fn placed(
@@ -144,7 +159,7 @@ pub fn elements(
         let (fg, bg, border) = box_colors(theme, &h.content.chrome);
         let shown = h.content.lines.len().saturating_sub(h.content.top).min(HOVER_ROWS);
         let height = row_h * shown as f32 + px(2. * style::BOX_PAD) + px(2. * style::BOX_BORDER);
-        let above = at.y >= area.origin.y + height + px(8.);
+        let (top, above) = place_vertical(at.y, metrics.line_height, height, area);
         let mut b = opaque(painted(
             div()
                 .w(width)
@@ -182,7 +197,7 @@ pub fn elements(
         if h.content.more_below {
             b = b.child(div().text_color(border).child("…"));
         }
-        out.push(placed(b, at.x, at.y, above, width, area, bounds.size.height).into_any_element());
+        out.push(placed(b, at.x, top, above, width, area, bounds.size.height).into_any_element());
     }
     if let Some(c) = &popups.completion
         && let Some(g) = groups.iter().find(|g| g.id == c.group)
@@ -308,7 +323,7 @@ fn list(
     let (fg, bg, border) = box_colors(theme, &content.chrome);
     let row_h = ui.row();
     let height = row_h * content.rows.len() as f32 + px(2. * style::BOX_PAD) + px(2. * style::BOX_BORDER);
-    let below = at.y + metrics.line_height + height <= area.origin.y + area.size.height;
+    let (top, above) = place_vertical(at.y, metrics.line_height, height, area);
     let target = if completion {
         MouseTarget::Completion { row: None }
     } else {
@@ -383,8 +398,7 @@ fn list(
         b = b.child(div().h(row_h).flex().items_center().text_color(border).child("…"));
     }
     // Below, the box starts under the anchor's row; above, its bottom ends at the row's top.
-    let top = if below { at.y + metrics.line_height } else { at.y };
-    placed(b, at.x, top, !below, width, area, parent_height).into_any_element()
+    placed(b, at.x, top, above, width, area, parent_height).into_any_element()
 }
 
 /// One run as a styled, non-wrapping fragment.
@@ -415,7 +429,7 @@ fn peek(
     let (fg, bg, border) = box_colors(theme, &content.chrome);
     let row_h = ui.row();
     let height = row_h * content.rows.len() as f32 + px(2. * style::BOX_PAD) + px(2. * style::BOX_BORDER) + row_h;
-    let below = at.y + metrics.line_height + height <= area.origin.y + area.size.height;
+    let (top, above) = place_vertical(at.y, metrics.line_height, height, area);
     let body = MouseTarget::QuickDiff(PeekPart::Body);
     let mut b = opaque(painted(
         div()
@@ -508,6 +522,5 @@ fn peek(
     if content.more {
         b = b.child(div().h(row_h).flex().items_center().text_color(border).child("…"));
     }
-    let top = if below { at.y + metrics.line_height } else { at.y };
-    placed(b, at.x, top, !below, width, area, parent_height).into_any_element()
+    placed(b, at.x, top, above, width, area, parent_height).into_any_element()
 }

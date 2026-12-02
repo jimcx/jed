@@ -555,6 +555,8 @@ const _: () = assert!(ROW_PR >= SASH_W + BAR_W);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BarGeom {
     pub target: ScrollTarget,
+    /// The track's left edge in window pixels.
+    pub x: Pixels,
     pub top: Pixels,
     /// The track's length in pixels.
     pub len: u16,
@@ -586,6 +588,7 @@ impl SideState {
             .filter_map(|r| r.bar(self.panel))
             .map(|(target, first, rows)| BarGeom {
                 target,
+                x: self.layout.left + self.layout.width - px(SASH_W + BAR_W),
                 top: self.layout.body_top + px(ROW_H * first as f32),
                 len: (ROW_H * rows as f32) as u16,
             })

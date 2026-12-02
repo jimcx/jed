@@ -9,7 +9,7 @@
 use ratatui::layout::{Position, Rect};
 
 use super::App;
-use super::gui::{GroupContent, PopupArea};
+use super::gui::{GroupContent, GroupLayouts, PopupArea};
 use crate::buffer::pos::ByteIdx;
 use crate::layout::GroupId;
 use crate::popup_place::{BulbSpot, bulb_rect, cell_of};
@@ -68,19 +68,22 @@ pub struct TabTipPop {
 
 impl App {
     /// Builds the editor popups from the groups the frontend laid out (`areas`, whose content
-    /// areas are in window cells for the anchor mapping), fitting each popup to what it shows
-    /// (scroll, selection) as drawing does.
-    pub fn fill_popups(&mut self, areas: &[PopupArea]) -> EditorPopups {
+    /// areas are in window cells for the anchor mapping; `layouts` has each group's hit data),
+    /// fitting each popup to what it shows (scroll, selection) as drawing does.
+    pub fn fill_popups(&mut self, areas: &[PopupArea], layouts: &GroupLayouts) -> EditorPopups {
         let mut popups = EditorPopups::default();
         self.code_actions.bulb_hit = None;
         let bulb = self.bulb_line();
         let wrapping = self.word_wrap() == crate::edit::WordWrap::On;
         for g in areas {
             let editor = Rect::from(g.editor);
+            let Some(hit) = layouts.get(g.group) else {
+                continue;
+            };
             if g.content == GroupContent::Diff {
                 // A review diff: only the hover (its anchor's row, in the right side's text column).
                 let (Some(h), Some(buf)) = (
-                    g.hit.diff.as_ref(),
+                    hit.diff.as_ref(),
                     self.hover.popup.as_ref().and_then(|p| self.buffers.get(p.buffer)),
                 ) else {
                     continue;
@@ -105,7 +108,6 @@ impl App {
             if g.content != GroupContent::Text {
                 continue;
             }
-            let hit = &g.hit;
             // The text area: window cells (the lightbulb's test) and editor-local cells (the
             // anchor mapping the frontend turns into pixels).
             let text_window = Rect::new(

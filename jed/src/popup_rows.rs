@@ -122,6 +122,52 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
+/// The peek's `-` rows from the index and `+` rows from the buffer (none for a deletion),
+/// stopped at `PEEK_MAX_ROWS` + 1 so a huge hunk costs no more than a drawn one.
+fn peek_rows(peek: &crate::app::Peek, rope: &Rope) -> (Vec<PeekRow>, bool) {
+    use crate::buffer::pos;
+    let mark = &peek.mark;
+    let mut rows = Vec::new();
+    for l in mark.removed.iter() {
+        if rows.len() > PEEK_MAX_ROWS {
+            break;
+        }
+        rows.push(PeekRow {
+            added: false,
+            text: printable(l),
+        });
+    }
+    if rows.len() <= PEEK_MAX_ROWS && mark.removed_count > mark.removed.len() {
+        rows.push(PeekRow {
+            added: false,
+            text: format!("… {} more", mark.removed_count - mark.removed.len()),
+        });
+    }
+    if mark.kind != crate::git::HunkKind::Deleted {
+        for line in peek.lines.clone() {
+            if line >= pos::line_count(rope) || rows.len() > PEEK_MAX_ROWS {
+                break;
+            }
+            rows.push(PeekRow {
+                added: true,
+                text: printable(&pos::line_text(rope, line).to_string()),
+            });
+        }
+    }
+    let more = rows.len() > PEEK_MAX_ROWS;
+    rows.truncate(PEEK_MAX_ROWS);
+    (rows, more)
+}
+
+/// The peek's title: the changed line counts.
+fn peek_title(peek: &crate::app::Peek, added: usize) -> String {
+    match (peek.mark.removed_count, added) {
+        (0, n) => format!(" {n} line{} added", plural(n)),
+        (n, 0) => format!(" {n} line{} deleted", plural(n)),
+        (r, a) => format!(" {r} line{} changed to {a}", plural(r)),
+    }
+}
+
 /// The peek of `peek` for the view of its buffer: below the change's last line, above its first
 /// when there is no room below, in `area` (its group's editor) as wide as `text` (up to 100
 /// cells); `None` when the change isn't on screen.
@@ -136,41 +182,13 @@ pub fn peek_view(
     let last = peek.lines.end.saturating_sub(1).min(pos::line_count(rope) - 1);
     let (_, y) = crate::popup_place::cell_of(rope, view, text, pos::line_start(rope, last), tab_width)?;
 
-    // `-` lines from the index, `+` lines from the buffer (not for a deletion).
-    let mark = &peek.mark;
-    let mut rows: Vec<PeekRow> = mark
-        .removed
-        .iter()
-        .map(|l| PeekRow {
-            added: false,
-            text: printable(l),
-        })
-        .collect();
-    if mark.removed_count > mark.removed.len() {
-        rows.push(PeekRow {
-            added: false,
-            text: format!("… {} more", mark.removed_count - mark.removed.len()),
-        });
-    }
-    let deleted = mark.kind == crate::git::HunkKind::Deleted;
-    if !deleted {
-        for line in peek.lines.clone() {
-            if line >= pos::line_count(rope) || rows.len() > PEEK_MAX_ROWS {
-                break;
-            }
-            rows.push(PeekRow {
-                added: true,
-                text: printable(&pos::line_text(rope, line).to_string()),
-            });
-        }
-    }
-    let added = if deleted { 0 } else { peek.lines.len() };
-    let title = match (mark.removed_count, added) {
-        (0, n) => format!(" {n} line{} added", plural(n)),
-        (n, 0) => format!(" {n} line{} deleted", plural(n)),
-        (r, a) => format!(" {r} line{} changed to {a}", plural(r)),
+    let (mut rows, cut) = peek_rows(peek, rope);
+    let added = if peek.mark.kind == crate::git::HunkKind::Deleted {
+        0
+    } else {
+        peek.lines.len()
     };
-
+    let title = peek_title(peek, added);
     let width = text.width.min(PEEK_MAX_WIDTH);
     let height = (rows.len().min(PEEK_MAX_ROWS) + 3) as u16;
     // Below the change's last line if it fits, else above its first (on screen or not).
@@ -190,7 +208,7 @@ pub fn peek_view(
     let stage_w = (PEEK_STAGE.width() as u16).min(close.x.saturating_sub(inner.x));
     let stage = Rect::new(stage_x, inner.y, stage_w, 1);
     let shown = usize::from(inner.height).saturating_sub(1);
-    let more = rows.len() > shown;
+    let more = cut || rows.len() > shown;
     rows.truncate(shown);
     Some(PeekView {
         rect,
@@ -241,6 +259,40 @@ fn runs(parts: impl IntoIterator<Item = (String, Option<&'static str>)>) -> Vec<
     out
 }
 
+/// One hover line's runs from `range`, control-free and stopped at `max` cells (the view's
+/// wrap width); `None` for the whole line (the GUI wraps to pixels).
+fn hover_parts(
+    line: &hover::Line,
+    range: std::ops::Range<usize>,
+    max: Option<usize>,
+) -> Vec<(String, Option<&'static str>)> {
+    let mut used = 0;
+    let mut spans = line.code.iter().peekable();
+    let mut parts = Vec::new();
+    for (off, g) in line.text[range.clone()].grapheme_indices(true) {
+        let at = range.start + off;
+        let w = g.width();
+        if max.is_some_and(|max| used + w > max) {
+            break;
+        }
+        while spans.peek().is_some_and(|s| s.end <= at) {
+            spans.next();
+        }
+        let key = match line.kind {
+            Kind::Code => Some("textPreformat.foreground"),
+            Kind::Diagnostic(severity) if at == 0 => Some(severity.icon_key()),
+            Kind::Source => Some("editorHoverWidget.source"),
+            Kind::Link => Some("textLink.foreground"),
+            _ if spans.peek().is_some_and(|s| s.start <= at) => Some("textPreformat.foreground"),
+            Kind::Heading => Some("editorHoverWidget.heading"),
+            _ => None,
+        };
+        used += w;
+        parts.push((g.to_string(), key));
+    }
+    parts
+}
+
 /// The hover for the anchor cell in the editor `area`; fits `popup` to it (`top`, `link_row`
 /// in screen rows). `None` without room.
 pub fn hover_view(popup: &mut hover::Popup, anchor: (u16, u16), area: Rect) -> Option<HoverView> {
@@ -270,31 +322,7 @@ pub fn hover_view(popup: &mut hover::Popup, anchor: (u16, u16), area: Rect) -> O
             popup.link_row = Some(inner.y + r as u16);
             link = Some(r);
         }
-        let mut used = 0;
-        let mut spans = line.code.iter().peekable();
-        let mut parts = Vec::new();
-        for (off, g) in line.text[row.range.clone()].grapheme_indices(true) {
-            let at = row.range.start + off;
-            let w = g.width();
-            if used + w > width {
-                break;
-            }
-            while spans.peek().is_some_and(|s| s.end <= at) {
-                spans.next();
-            }
-            let key = match line.kind {
-                Kind::Code => Some("textPreformat.foreground"),
-                Kind::Diagnostic(severity) if at == 0 => Some(severity.icon_key()),
-                Kind::Source => Some("editorHoverWidget.source"),
-                Kind::Link => Some("textLink.foreground"),
-                _ if spans.peek().is_some_and(|s| s.start <= at) => Some("textPreformat.foreground"),
-                Kind::Heading => Some("editorHoverWidget.heading"),
-                _ => None,
-            };
-            used += w;
-            parts.push((g.to_string(), key));
-        }
-        rows.push(HoverRow::Text(runs(parts)));
+        rows.push(HoverRow::Text(runs(hover_parts(line, row.range.clone(), Some(width)))));
     }
     Some(HoverView {
         rect,
@@ -375,65 +403,22 @@ pub fn completion_view(
     let inner = Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2);
     let shown = inner.height as usize;
     popup.fit(shown);
-    let mut hits = Vec::new();
     let mut rows = Vec::new();
     for r in 0..shown {
         let Some(&index) = popup.shown.get(popup.top + r) else {
             break;
         };
-        let item = &popup.items[index];
-        let selected = popup.top + r == popup.selected;
-        let (icon, key) = completion::icon(item.kind);
-        let query = popup.item_query(rope, head, item).unwrap_or_default();
-        filter.score(&query, &item.label, Some(&mut hits));
-        let end = inner.width as usize;
-        let mut x = 2;
-        let mut chars = 0u32;
-        let mut matched = hits.iter().peekable();
-        let label = clean(&item.label);
-        let label_fits = label.width() <= end.saturating_sub(x);
-        let mut parts = Vec::new();
-        for g in label.graphemes(true) {
-            let w = g.width();
-            let room = if label_fits { end } else { end.saturating_sub(1) };
-            if x + w > room {
-                parts.push(("…".to_string(), None));
-                x += 1;
-                break;
-            }
-            while matched.peek().is_some_and(|&&h| h < chars) {
-                matched.next();
-            }
-            let key = matched
-                .peek()
-                .is_some_and(|&&h| h == chars)
-                .then_some("editorSuggestWidget.highlightForeground");
-            if w > 0 {
-                parts.push((g.to_string(), key));
-            }
-            x += w;
-            chars += g.chars().count() as u32;
-        }
-        let mut detail = None;
-        if selected && let Some(d) = item.detail.as_deref() {
-            let d = clean(d);
-            let room = end.saturating_sub(x + 2);
-            if room >= 4 {
-                detail = Some(PopupRun {
-                    text: cut(&d, room),
-                    key: Some("editorSuggestWidget.detail"),
-                });
-            }
-        }
-        rows.push(ListRow {
-            selected,
-            mark: Some(PopupRun {
-                text: icon.to_string(),
-                key: Some(key),
-            }),
-            runs: runs(parts),
-            detail,
-        });
+        let room = (inner.width as usize).saturating_sub(2);
+        let (row, _) = completion_row(
+            popup,
+            filter,
+            rope,
+            head,
+            index,
+            popup.top + r == popup.selected,
+            Some(room),
+        );
+        rows.push(row);
     }
     Some(ListView {
         rect,
@@ -446,11 +431,121 @@ pub fn completion_view(
     })
 }
 
+/// A completion label's runs with the scored characters marked, clipped to `room` cells when
+/// given (the view's), whole for the GUI (it wraps to pixels). Returns the runs and the cells
+/// used (without the mark column).
+fn completion_parts(label: &str, hits: &[u32], room: Option<usize>) -> (Vec<(String, Option<&'static str>)>, usize) {
+    let label = clean(label);
+    let mut x = 0;
+    let mut chars = 0u32;
+    let mut matched = hits.iter().peekable();
+    let mut parts = Vec::new();
+    for g in label.graphemes(true) {
+        let w = g.width();
+        if let Some(room) = room {
+            // One cell is kept for the "…" when the label has to be cut.
+            let reserve = usize::from(label.width() > room);
+            if x + w + reserve > room {
+                parts.push(("…".to_string(), None));
+                x += 1;
+                break;
+            }
+        }
+        while matched.peek().is_some_and(|&&h| h < chars) {
+            matched.next();
+        }
+        let key = matched
+            .peek()
+            .is_some_and(|&&h| h == chars)
+            .then_some("editorSuggestWidget.highlightForeground");
+        if w > 0 {
+            parts.push((g.to_string(), key));
+        }
+        x += w;
+        chars += g.chars().count() as u32;
+    }
+    (parts, x)
+}
+
+/// One completion item as a row; `room` is the view's label budget (the GUI's is `None`, its
+/// box wrapping the text itself). Also returns the cells the label used.
+fn completion_row(
+    popup: &completion::Popup,
+    filter: &mut Filter,
+    rope: &Rope,
+    head: ByteIdx,
+    index: usize,
+    selected: bool,
+    room: Option<usize>,
+) -> (ListRow, usize) {
+    let item = &popup.items[index];
+    let (icon, key) = completion::icon(item.kind);
+    let query = popup.item_query(rope, head, item).unwrap_or_default();
+    let mut hits = Vec::new();
+    filter.score(&query, &item.label, Some(&mut hits));
+    let (parts, used) = completion_parts(&item.label, &hits, room);
+    eprintln!(
+        "DEBUG completion label={:?} detail={:?} selected={} room={:?} used={}",
+        item.label, item.detail, selected, room, used
+    );
+    let detail = item.detail.as_deref().filter(|_| selected).and_then(|d| {
+        let d = clean(d);
+        match room {
+            Some(room) => {
+                let room = room.saturating_sub(used + 2);
+                (room >= 4).then(|| PopupRun {
+                    text: cut(&d, room),
+                    key: Some("editorSuggestWidget.detail"),
+                })
+            }
+            None => Some(PopupRun {
+                text: d,
+                key: Some("editorSuggestWidget.detail"),
+            }),
+        }
+    });
+    let row = ListRow {
+        selected,
+        mark: Some(PopupRun {
+            text: icon.to_string(),
+            key: Some(key),
+        }),
+        runs: runs(parts),
+        detail,
+    };
+    (row, used)
+}
+
 /// A row's text after the mark: the title, and a disabled action's reason.
 fn action_label(a: &Action) -> String {
     match &a.disabled {
         Some(reason) => format!("{}  ({})", clean(&a.title), clean(reason)),
         None => clean(&a.title),
+    }
+}
+
+/// One code action as a row; `room` is the view's text budget (the GUI's is `None`, its box
+/// wrapping the text itself).
+fn action_row(action: &Action, selected: bool, room: Option<usize>) -> ListRow {
+    let key = action
+        .disabled
+        .is_some()
+        .then_some("editorActionList.disabledForeground");
+    let text = action_label(action);
+    ListRow {
+        selected,
+        mark: action.preferred.then(|| PopupRun {
+            text: "★".to_string(),
+            key: Some("editorActionList.preferred"),
+        }),
+        runs: vec![PopupRun {
+            text: match room {
+                Some(room) => cut(&text, room),
+                None => text,
+            },
+            key,
+        }],
+        detail: None,
     }
 }
 
@@ -482,34 +577,8 @@ pub fn code_actions_view(popup: &mut code_action::Popup, (ax, ay): (u16, u16), a
         let Some(action) = popup.actions.get(index) else {
             break;
         };
-        let key = action
-            .disabled
-            .is_some()
-            .then_some("editorActionList.disabledForeground");
-        let end = inner.width as usize;
-        let text = &labels[index];
-        let fits = text.width() <= end.saturating_sub(2);
-        let mut x = 2;
-        let mut shown_text = String::new();
-        for g in text.graphemes(true) {
-            let w = g.width();
-            let room = if fits { end } else { end.saturating_sub(1) };
-            if x + w > room {
-                shown_text.push('…');
-                break;
-            }
-            shown_text.push_str(g);
-            x += w;
-        }
-        rows.push(ListRow {
-            selected: index == popup.selected,
-            mark: action.preferred.then(|| PopupRun {
-                text: "★".to_string(),
-                key: Some("editorActionList.preferred"),
-            }),
-            runs: vec![PopupRun { text: shown_text, key }],
-            detail: None,
-        });
+        let room = (inner.width as usize).saturating_sub(2);
+        rows.push(action_row(action, index == popup.selected, Some(room)));
     }
     Some(ListView {
         rect,
@@ -562,27 +631,10 @@ pub fn hover_content(popup: &mut hover::Popup) -> HoverContent {
         if is_link {
             link = Some(i);
         }
-        let mut spans = line.code.iter().peekable();
-        let mut parts = Vec::new();
-        for (at, g) in line.text.grapheme_indices(true) {
-            while spans.peek().is_some_and(|s| s.end <= at) {
-                spans.next();
-            }
-            let key = match line.kind {
-                Kind::Code => Some("textPreformat.foreground"),
-                Kind::Diagnostic(severity) if at == 0 => Some(severity.icon_key()),
-                Kind::Source => Some("editorHoverWidget.source"),
-                Kind::Link => Some("textLink.foreground"),
-                _ if spans.peek().is_some_and(|s| s.start <= at) => Some("textPreformat.foreground"),
-                Kind::Heading => Some("editorHoverWidget.heading"),
-                _ => None,
-            };
-            parts.push((g.to_string(), key));
-        }
         lines.push(HoverLine {
             rule: false,
             link: is_link,
-            runs: runs(parts),
+            runs: runs(hover_parts(line, 0..line.text.len(), None)),
         });
     }
     let shown = lines.len().min(hover::MAX_HEIGHT);
@@ -620,46 +672,13 @@ pub fn completion_content(
     }
     let count = popup.shown.len().min(completion::MAX_ROWS);
     popup.fit(count);
-    let mut hits = Vec::new();
     let mut rows = Vec::new();
     for r in 0..count {
         let Some(&index) = popup.shown.get(popup.top + r) else {
             break;
         };
-        let item = &popup.items[index];
-        let selected = popup.top + r == popup.selected;
-        let (icon, key) = completion::icon(item.kind);
-        let query = popup.item_query(rope, head, item).unwrap_or_default();
-        filter.score(&query, &item.label, Some(&mut hits));
-        let mut chars = 0u32;
-        let mut matched = hits.iter().peekable();
-        let mut parts = Vec::new();
-        for g in clean(&item.label).graphemes(true) {
-            while matched.peek().is_some_and(|&&h| h < chars) {
-                matched.next();
-            }
-            let key = matched
-                .peek()
-                .is_some_and(|&&h| h == chars)
-                .then_some("editorSuggestWidget.highlightForeground");
-            if g.width() > 0 {
-                parts.push((g.to_string(), key));
-            }
-            chars += g.chars().count() as u32;
-        }
-        let detail = item.detail.as_deref().filter(|_| selected).map(|d| PopupRun {
-            text: clean(d),
-            key: Some("editorSuggestWidget.detail"),
-        });
-        rows.push(ListRow {
-            selected,
-            mark: Some(PopupRun {
-                text: icon.to_string(),
-                key: Some(key),
-            }),
-            runs: runs(parts),
-            detail,
-        });
+        let (row, _) = completion_row(popup, filter, rope, head, index, popup.top + r == popup.selected, None);
+        rows.push(row);
     }
     Some(ListContent {
         chrome: SUGGEST,
@@ -684,22 +703,7 @@ pub fn code_actions_content(popup: &mut code_action::Popup) -> Option<ListConten
         let Some(action) = popup.actions.get(index) else {
             break;
         };
-        let key = action
-            .disabled
-            .is_some()
-            .then_some("editorActionList.disabledForeground");
-        rows.push(ListRow {
-            selected: index == popup.selected,
-            mark: action.preferred.then(|| PopupRun {
-                text: "★".to_string(),
-                key: Some("editorActionList.preferred"),
-            }),
-            runs: vec![PopupRun {
-                text: action_label(action),
-                key,
-            }],
-            detail: None,
-        });
+        rows.push(action_row(action, index == popup.selected, None));
     }
     Some(ListContent {
         chrome: ACTIONS,
@@ -722,42 +726,13 @@ pub struct PeekContent {
 
 /// The peek's content for its buffer's text, with no placement.
 pub fn peek_content(peek: &crate::app::Peek, rope: &Rope) -> PeekContent {
-    use crate::buffer::pos;
-    let mark = &peek.mark;
-    let mut rows: Vec<PeekRow> = mark
-        .removed
-        .iter()
-        .map(|l| PeekRow {
-            added: false,
-            text: printable(l),
-        })
-        .collect();
-    if mark.removed_count > mark.removed.len() {
-        rows.push(PeekRow {
-            added: false,
-            text: format!("… {} more", mark.removed_count - mark.removed.len()),
-        });
-    }
-    let deleted = mark.kind == crate::git::HunkKind::Deleted;
-    if !deleted {
-        for line in peek.lines.clone() {
-            if line >= pos::line_count(rope) {
-                break;
-            }
-            rows.push(PeekRow {
-                added: true,
-                text: printable(&pos::line_text(rope, line).to_string()),
-            });
-        }
-    }
-    let added = if deleted { 0 } else { peek.lines.len() };
-    let title = match (mark.removed_count, added) {
-        (0, n) => format!(" {n} line{} added", plural(n)),
-        (n, 0) => format!(" {n} line{} deleted", plural(n)),
-        (r, a) => format!(" {r} line{} changed to {a}", plural(r)),
+    let added = if peek.mark.kind == crate::git::HunkKind::Deleted {
+        0
+    } else {
+        peek.lines.len()
     };
-    let more = rows.len() > PEEK_MAX_ROWS;
-    rows.truncate(PEEK_MAX_ROWS);
+    let title = peek_title(peek, added);
+    let (rows, more) = peek_rows(peek, rope);
     PeekContent {
         chrome: HOVER,
         title,

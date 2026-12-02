@@ -383,10 +383,15 @@ async fn gui_k_the_horizontal_bar_scrolls_sideways() {
     // `group_content` lays the rows out again once when the measured line wants the bar's row;
     // the frame's bars and hits are the second pass's.
     let cf = frame.groups[0].frame.as_ref().expect("the group's content");
-    let bars = cf.bars.clone().expect("bars");
-    assert!(bars.horizontal.is_some(), "the wide line's row");
-    let content = Rect::from(cf.content_area);
     let layout = frame.layouts.get(id).expect("the rows' hit data");
+    let bars = layout.bars.clone().expect("bars");
+    assert!(bars.horizontal.is_some(), "the wide line's row");
+    assert_eq!(
+        cf.content_area.height + 1,
+        cf.editor.height,
+        "the rows were laid out again in the area without the bar's row"
+    );
+    let content = Rect::from(cf.content_area);
     let (bar_target, track, thumb) = {
         let hbar = bars.horizontal.as_ref().expect("the sideways bar");
         assert_eq!(hbar.target, ScrollTarget::Columns(id));
@@ -426,13 +431,6 @@ async fn gui_k_the_horizontal_bar_scrolls_sideways() {
         along: i32::from(thumb.start) + 5,
         len: track.width,
     };
-    assert_eq!(
-        point,
-        DragPoint::ScrollBar {
-            along: i32::from(thumb.start) + 5,
-            len: track.width
-        }
-    );
     app.drag_move(
         &MouseTarget::Nothing,
         point,
@@ -486,13 +484,6 @@ async fn gui_k_dragging_the_bar_scrolls_the_view() {
         along: 4,
         len: track.height,
     };
-    assert_eq!(
-        point,
-        DragPoint::ScrollBar {
-            along: 4,
-            len: track.height
-        }
-    );
     app.drag_move(
         &MouseTarget::Nothing,
         point,
@@ -564,9 +555,8 @@ async fn gui_k_marks_show_unstaged_and_staged_lines() {
     );
 }
 
-/// The cell frame the new seams give a window (`test_frame`). Its editor groups' `bars` are
-/// as there: the frontend fills them in prepaint, and these tests set them by hand (the mouse
-/// resolves them from the frame).
+/// The cell frame the new seams give a window (`test_frame`, which lays each group out through
+/// `group_content`, so its hits and bars are already filled).
 fn app_frame(app: &mut App) -> crate::gui_native_chrome_tests::TestFrame {
     crate::gui_native_chrome_tests::test_frame(app, 60, 30)
 }

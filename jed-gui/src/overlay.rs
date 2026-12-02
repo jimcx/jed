@@ -8,7 +8,7 @@
 
 use gpui::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Styled,
-    deferred, div, px, size,
+    deferred, div, point, px, size,
 };
 use jed::gui::{
     Button, CellRect, CheatLine, CheatView, KeysPane, LabelRun, MouseTarget, OverlayPart, PalettePart, PaletteView,
@@ -112,7 +112,8 @@ fn backdrop(
 
 /// The wheel handler on `el`.
 fn wheel<E: InteractiveElement>(el: E, kind: Kind, ui: &Ui, cx: &mut Context<Root>) -> E {
-    let (advance, line) = (ui.size, ui.line_height);
+    // Overlay rows are `UI_ROW_H`, not the font's line height.
+    let (advance, line) = (ui.size, ui.row());
     el.on_scroll(cx.listener(move |root, ev: &gpui::ScrollEvent, _w, cx| {
         let (dx, dy) = scroll_lines(ev.delta, advance, line);
         root.overlay_wheel(kind, dx, dy, cx);
@@ -346,6 +347,7 @@ fn bar(
 ) -> (AnyElement, BarGeom) {
     let geom = BarGeom {
         target: scroll,
+        x,
         top,
         len: f32::from(len.max(px(0.))) as u16,
     };
@@ -416,17 +418,19 @@ pub fn cheat_sheet(
     backdrop_bounds: Bounds<Pixels>,
     live: bool,
     cx: &mut Context<Root>,
-) -> (AnyElement, BarGeom) {
+) -> (AnyElement, BarGeom, Bounds<Pixels>) {
     let base = colors(theme, &["dialog"]);
     let border = colors(theme, &["dialog", "dialog.border"]).0;
     let visible = v.columns.iter().map(|c| c.lines.len()).max().unwrap_or(0);
     let title_h = ui.row();
-    let track_x = area.origin.x + area.size.width - px(10.);
     let width = px(720.).min(area.size.width);
     let height = (title_h + ui.row() * visible as f32 + px(2. * style::BOX_PAD)).min(area.size.height);
     let x = area.origin.x + (area.size.width - width) / 2.;
     let y = area.origin.y + (area.size.height - height) / 2.;
-    let track_top = y + title_h + px(style::BOX_PAD);
+    let bounds = Bounds::new(point(x, y), size(width, height));
+    // The track runs down the box's own right edge, over its list (inside the box's padding).
+    let track_x = x + width - px(10.);
+    let track_top = y + px(style::BOX_PAD) + title_h;
     let track_len = (height - title_h - px(2. * style::BOX_PAD)).max(px(0.));
     let mut b = boxed(ui, base, border)
         .absolute()
@@ -477,7 +481,7 @@ pub fn cheat_sheet(
     )
     .with_priority(5)
     .into_any_element();
-    (el, geom)
+    (el, geom, bounds)
 }
 
 /// The Keyboard Shortcuts view filling the editor `area`; the bar's geometry for drags.
@@ -491,14 +495,17 @@ pub fn keys_view(
     backdrop_bounds: Bounds<Pixels>,
     live: bool,
     cx: &mut Context<Root>,
-) -> (AnyElement, BarGeom) {
+) -> (AnyElement, BarGeom, Bounds<Pixels>) {
     let base = colors(theme, &["dialog"]);
     let border = colors(theme, &["dialog", "dialog.border"]).0;
     let input = colors(theme, &["dialog", "dialog.input"]);
     let dim = colors(theme, &["dialog", "dialog.input", "palette.detail"]).0;
     let title_h = ui.row();
-    let track_top = area.origin.y + title_h * 3.;
-    let track_len = (area.size.height - title_h * 3.).max(px(0.));
+    // The list sits under the box's padding, the title, the search row and a blank row.
+    let list_h = (area.size.height - title_h * 3. - px(2. * style::BOX_PAD)).max(px(0.));
+    let track_x = area.origin.x + area.size.width - px(10.);
+    let track_top = area.origin.y + px(style::BOX_PAD) + title_h * 3.;
+    let track_len = list_h;
     let mut b = boxed(ui, base, border)
         .absolute()
         .left(area.origin.x)
@@ -543,7 +550,6 @@ pub fn keys_view(
             ),
     );
     b = b.child(div().h(title_h));
-    let list_h = (area.size.height - title_h * 3. - px(2. * style::BOX_PAD)).max(px(0.));
     let mut list = div().flex().flex_col().h(list_h).overflow_hidden().pr(px(12.));
     if v.rows.is_empty() {
         list = list.child(
@@ -580,17 +586,9 @@ pub fn keys_view(
         };
         line = line
             .child(painted(div().flex_none().w(px(140.)).truncate(), with("dialog.key")).child(row.key.clone()))
-            .child(div().flex_1().min_w_0().truncate().child(row.title.clone()));
-        if !row.context.is_empty() {
-            line = line.child(
-                painted(div().flex_none().w(px(140.)).truncate(), with("palette.detail")).child(row.context.clone()),
-            );
-        }
-        if !row.source.is_empty() {
-            line = line.child(
-                painted(div().flex_none().w(px(120.)).truncate(), with("palette.detail")).child(row.source.clone()),
-            );
-        }
+            .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+            .child(painted(div().flex_none().w(px(140.)).truncate(), with("palette.detail")).child(row.context.clone()))
+            .child(painted(div().flex_none().w(px(120.)).truncate(), with("palette.detail")).child(row.source.clone()));
         if live {
             let index = row.index;
             line = line.cursor_pointer().on_mouse_down(
@@ -617,7 +615,7 @@ pub fn keys_view(
     let (bar_el, geom) = bar(
         theme,
         ui,
-        area.origin.x + area.size.width - px(10.),
+        track_x,
         track_top,
         track_len,
         ScrollTarget::Keys,
@@ -633,7 +631,7 @@ pub fn keys_view(
     )
     .with_priority(5)
     .into_any_element();
-    (el, geom)
+    (el, geom, area)
 }
 
 /// The editor area's cells as pixels, for the overlays laid over it.
