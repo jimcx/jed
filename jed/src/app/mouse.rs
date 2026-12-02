@@ -373,11 +373,12 @@ impl App {
             return;
         }
         match self.drag.clone() {
-            Some(Drag::SideBorder) => {
-                if let DragPoint::SideWidth(w) = point {
-                    self.ui.side_width = w.max(MIN_SIDE_WIDTH);
-                }
-            }
+            Some(Drag::SideBorder) => match point {
+                DragPoint::SideWidth(w) => self.ui.side_width = w.max(MIN_SIDE_WIDTH),
+                // The GUI measures its border in pixels; its layout clamps them to the window.
+                DragPoint::SideWidthPx(px) => self.ui.side_gui_width = Some(px.max(1)),
+                _ => {}
+            },
             // A border's top row follows the pointer; `layout::compute` keeps both minimums.
             Some(Drag::PanelBorder) => {
                 if let DragPoint::PanelBorder { row, terminal_top } = point {

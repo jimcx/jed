@@ -9,7 +9,7 @@ use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, Window, relative,
 };
-use jed::gui::{Button, CursorStyle, PanelView, PointerKind, Rect};
+use jed::gui::{Button, CellRect, CursorStyle, PanelView, PointerKind};
 
 use crate::editor::{Metrics, cell_bounds, hsla, paint_cells_with, scroll_lines};
 use crate::root::Root;
@@ -154,7 +154,7 @@ impl Element for PanelElement {
                 .fg
                 .or(editor.fg)
                 .map_or_else(Hsla::default, hsla);
-            let area = Rect::new(
+            let area = CellRect::new(
                 0,
                 0,
                 cols.min(usize::from(u16::MAX)) as u16,

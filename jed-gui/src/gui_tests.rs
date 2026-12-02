@@ -545,18 +545,18 @@ struct TabCell {
 struct LayoutGroup {
     id: jed::gui::GroupId,
     active: bool,
-    bar: jed::gui::Rect,
+    bar: jed::gui::CellRect,
     /// The whole content area (before the banner / find pad).
-    rect: jed::gui::Rect,
-    editor: jed::gui::Rect,
+    rect: jed::gui::CellRect,
+    editor: jed::gui::CellRect,
     content: jed::gui::GroupContent,
     tabs: Vec<TabCell>,
-    shade: Option<jed::gui::Rect>,
+    shade: Option<jed::gui::CellRect>,
     banner: Option<jed::gui::BannerView>,
 }
 
 struct TestDivider {
-    rect: jed::gui::Rect,
+    rect: jed::gui::CellRect,
 }
 
 /// The pixel layout the last frame drew, in window cells (what these tests' cell math uses). The
@@ -595,7 +595,7 @@ fn layout(root: &Entity<Root>, cx: &VisualTestContext) -> TestLayout {
         let cx_of = |x: Pixels| ((x - origin.x) / m.advance).floor().max(0.) as u16;
         let cy_of = |y: Pixels| ((y - origin.y) / m.line_height).floor().max(0.) as u16;
         let cell = |b: gpui::Bounds<Pixels>| {
-            jed::gui::Rect::new(
+            jed::gui::CellRect::new(
                 cx_of(b.origin.x),
                 cy_of(b.origin.y),
                 (b.size.width / m.advance).floor().max(0.) as u16,
@@ -603,7 +603,7 @@ fn layout(root: &Entity<Root>, cx: &VisualTestContext) -> TestLayout {
             )
         };
         let rounded = |b: gpui::Bounds<Pixels>| {
-            jed::gui::Rect::new(
+            jed::gui::CellRect::new(
                 ((b.origin.x - origin.x) / m.advance).round().max(0.) as u16,
                 ((b.origin.y - origin.y) / m.line_height).round().max(0.) as u16,
                 (b.size.width / m.advance).floor().max(0.) as u16,
@@ -632,7 +632,7 @@ fn layout(root: &Entity<Root>, cx: &VisualTestContext) -> TestLayout {
                     active: g.model.active_group,
                     bar: cell(g.bar),
                     rect: rounded(g.rect),
-                    editor: jed::gui::Rect::new(g.editor.x, g.editor.y, g.editor.width, g.editor.height),
+                    editor: g.editor,
                     content: g.content,
                     tabs,
                     shade: g.shade.map(cell),
@@ -885,7 +885,8 @@ fn gui_g_explorer_rows_take_clicks(cx: &mut TestAppContext) {
     assert_eq!(root.read_with(&cx, |r, _| r.app.ui.focus), jed::gui::Focus::Editor);
 }
 
-/// Dragging the sash changes the panel's width in cells, and the editor follows.
+/// Dragging the sash sets the GUI's panel width in pixels (the session's `gui_width`), not the
+/// editor-font cells the TUI uses; the editor follows the pixels.
 #[gpui::test]
 fn gui_g_sash_drag_resizes_the_panel(cx: &mut TestAppContext) {
     let rt = runtime();
@@ -895,12 +896,14 @@ fn gui_g_sash_drag_resizes_the_panel(cx: &mut TestAppContext) {
     let edge = point(s.layout.left + s.layout.width - gpui::px(2.), gpui::px(300.));
     press(&mut cx, edge, 1);
     assert!(root.read_with(&cx, |r, _| r.app.side_dragging()));
-    let to = point(s.layout.left + s.layout.advance * 40. - gpui::px(1.), gpui::px(300.));
+    let to = point(s.layout.left + gpui::px(335.), gpui::px(300.));
     cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
     release(&mut cx, to);
     cx.run_until_parked();
-    assert_eq!(root.read_with(&cx, |r, _| r.app.ui.side_width), 40);
-    assert_eq!(side_state(&root, &cx).layout.cols, 40);
+    assert_eq!(root.read_with(&cx, |r, _| r.app.ui.side_gui_width), Some(335));
+    assert_eq!(root.read_with(&cx, |r, _| r.app.ui.side_width), 30, "cells untouched");
+    let after = side_state(&root, &cx);
+    assert_eq!(after.layout.width, gpui::px(335.));
 }
 
 /// A row dragged onto a folder moves its file there: the drag leaves the row's element, so Root
@@ -1268,7 +1271,7 @@ fn gui_g_review_empty_state_gives_the_reason(cx: &mut TestAppContext) {
     let (root, mut cx, _dir) = open(cx, "hello");
     run(&root, &mut cx, Command::ShowReview);
     review_looked_up(&root, &mut cx);
-    let model = root.update(&mut cx, |r, _| r.app.side_review(20, 40));
+    let model = root.update(&mut cx, |r, _| r.app.side_review(20, None));
     assert!(model.files.is_none(), "no merge request, no sections");
     assert!(!model.top.is_empty(), "the reason is shown: {model:?}");
     assert_eq!(
@@ -1285,7 +1288,7 @@ fn gui_g_review_loaded_sections_collapse_select_and_resize(cx: &mut TestAppConte
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = reviewed(cx, 3, 2, 1);
-    let m = root.update(&mut cx, |r, _| r.app.side_review(30, 40));
+    let m = root.update(&mut cx, |r, _| r.app.side_review(30, None));
     let top = m.top.len();
     assert!(top >= 3, "title, branches and counts: {:?}", m.top);
     assert_eq!(m.files.as_ref().unwrap().rows.len(), 3);
@@ -1322,7 +1325,7 @@ fn gui_g_review_loaded_sections_collapse_select_and_resize(cx: &mut TestAppConte
     let conv = region_of(&root, &cx, is_conv);
     let conv_header = |root: &Entity<Root>, cx: &mut VisualTestContext| {
         let rows = side_state(root, cx).layout.rows;
-        let first = root.update(cx, |r, _| r.app.side_review(rows, 40).conv_first());
+        let first = root.update(cx, |r, _| r.app.side_review(rows, None).conv_first());
         row_point(root, cx, first + 1)
     };
     let p = conv_header(&root, &mut cx);
@@ -1472,7 +1475,7 @@ fn gui_g_review_rows_open_a_menu(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = reviewed(cx, 3, 1, 1);
-    let top = root.update(&mut cx, |r, _| r.app.side_review(30, 40)).top.len();
+    let top = root.update(&mut cx, |r, _| r.app.side_review(30, None)).top.len();
     let p = row_point(&root, &cx, top + 1);
     right_click_at(&mut cx, p);
     assert!(
@@ -2190,7 +2193,7 @@ fn gui_h_dragging_in_the_name_prompt_field_selects(cx: &mut TestAppContext) {
 // ---- gui-h4: the palette, the cheat sheet and the Keyboard Shortcuts view ----
 
 /// The window's cells and the editor area's, as `Root::render` lays the overlays out.
-fn overlay_areas(root: &Entity<Root>, cx: &mut VisualTestContext) -> (jed::gui::Rect, jed::gui::Rect) {
+fn overlay_areas(root: &Entity<Root>, cx: &mut VisualTestContext) -> (jed::gui::CellRect, jed::gui::CellRect) {
     let size = cx.update(|window, _| window.viewport_size());
     root.read_with(cx, |r, _| r.overlay_areas(&r.frame.as_ref().unwrap().metrics, size))
 }
@@ -2604,7 +2607,7 @@ fn open_diff(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempf
     (root, cx, dir)
 }
 
-fn diff_hit(root: &Entity<Root>, cx: &VisualTestContext) -> (jed::gui::Rect, jed::gui::DiffHit) {
+fn diff_hit(root: &Entity<Root>, cx: &VisualTestContext) -> (jed::gui::CellRect, jed::gui::DiffHit) {
     let f = layout(root, cx);
     let g = &f.groups[0];
     assert_eq!(g.content, jed::gui::GroupContent::Diff);
@@ -2825,7 +2828,10 @@ fn open_hex(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfi
     (root, cx, dir)
 }
 
-fn hex_hit(root: &Entity<Root>, cx: &VisualTestContext) -> (jed::gui::Rect, jed::gui::Rect, Option<jed::gui::HexHit>) {
+fn hex_hit(
+    root: &Entity<Root>,
+    cx: &VisualTestContext,
+) -> (jed::gui::CellRect, jed::gui::CellRect, Option<jed::gui::HexHit>) {
     let f = layout(root, cx);
     let g = &f.groups[0];
     assert_eq!(g.content, jed::gui::GroupContent::Hex);
@@ -2833,7 +2839,7 @@ fn hex_hit(root: &Entity<Root>, cx: &VisualTestContext) -> (jed::gui::Rect, jed:
         .get(g.id)
         .and_then(|h| h.hex.clone())
         .expect("the frame holds the hex tab's rects");
-    (g.editor, text.into(), hit)
+    (g.editor, text, hit)
 }
 
 /// A hex tab is laid out (its rect comes from the rows); a click on a byte moves the cursor, a
@@ -2948,7 +2954,7 @@ fn md_group(
     cx: &VisualTestContext,
 ) -> (
     jed::gui::GroupId,
-    jed::gui::Rect,
+    jed::gui::CellRect,
     std::rc::Rc<crate::markdown::MdLayout>,
 ) {
     let f = layout(root, cx);
@@ -2965,7 +2971,7 @@ fn md_group(
 fn md_point(
     root: &Entity<Root>,
     cx: &VisualTestContext,
-    editor: jed::gui::Rect,
+    editor: jed::gui::CellRect,
     x: Pixels,
     y: Pixels,
 ) -> Point<Pixels> {
@@ -3839,22 +3845,21 @@ fn group_bars(root: &Entity<Root>, cx: &VisualTestContext) -> jed::gui::GroupBar
         .expect("the group's bars were laid out");
     // The bars' cells are local to the group: move them to window cells for `workspace_cell`.
     let (dx, dy) = (f.groups[0].rect.x, f.groups[0].rect.y);
-    let offset = |r: &mut jed::gui::Rect| {
-        r.x += dx;
-        r.y += dy;
-    };
     if let Some(v) = &mut bars.vertical {
-        offset(&mut v.area);
-        offset(&mut v.track);
-        offset(&mut v.hit.track);
+        for r in [&mut v.area, &mut v.track, &mut v.hit.track] {
+            r.x += dx;
+            r.y += dy;
+        }
     }
     if let Some(v) = &mut bars.horizontal {
-        offset(&mut v.area);
-        offset(&mut v.track);
-        offset(&mut v.hit.track);
+        for r in [&mut v.area, &mut v.track, &mut v.hit.track] {
+            r.x += dx;
+            r.y += dy;
+        }
     }
     if let Some(m) = &mut bars.marks {
-        offset(&mut m.area);
+        m.area.x += dx;
+        m.area.y += dy;
     }
     bars
 }
@@ -4399,7 +4404,7 @@ fn gui_k3_each_area_paints_its_tui_theme_key(cx: &mut TestAppContext) {
         let rows = rows.text_rows().expect("a text tab's rows");
         let panel = r
             .app
-            .panel_view(jed::gui::Rect::new(0, 0, 80, 6))
+            .panel_view(jed::gui::CellRect::new(0, 0, 80, 6))
             .expect("the Problems panel is shown");
         let status = r.app.status_view(80);
         let theme = &r.app.theme;
@@ -5087,5 +5092,82 @@ fn gui_native_chrome_d_completion_box_is_placed_from_its_byte_anchor(cx: &mut Te
     assert!(
         root.read_with(&cx, |r, _| r.app.completion.popup.is_none()),
         "the row accepted"
+    );
+}
+
+/// The side panel's width is the GUI's saved pixels (`side_gui_width`, the session's
+/// `gui_width`); with none it falls back to the TUI's cell count of the editor font.
+#[gpui::test]
+fn gui_native_chrome_e_side_panel_width_is_the_saved_pixels(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    root.update(&mut cx, |r, _| r.app.ui.side_gui_width = Some(300));
+    root.update(&mut cx, |r, cx| {
+        r.app.request_redraw();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let s = side_state(&root, &cx);
+    assert_eq!(s.layout.width, gpui::px(300.));
+    assert_eq!(
+        s.layout.cols,
+        (300. / f32::from(s.layout.advance)).floor() as u16,
+        "the cell equivalent only feeds the row models"
+    );
+    root.update(&mut cx, |r, _| r.app.ui.side_gui_width = None);
+    root.update(&mut cx, |r, cx| {
+        r.app.request_redraw();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let s = side_state(&root, &cx);
+    assert_eq!(s.layout.width, s.layout.advance * 30.);
+
+    // A stored width too wide for the window is clamped when the layout is built, not saved
+    // back short: the editor keeps its own minimum room.
+    let size = cx.update(|window, _| window.viewport_size());
+    root.update(&mut cx, |r, _| r.app.ui.side_gui_width = Some(u16::MAX));
+    root.update(&mut cx, |r, cx| {
+        r.app.request_redraw();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let s = side_state(&root, &cx);
+    let room = (size.width - gpui::px(crate::side::ACTIVITY_W) - gpui::px(crate::style::SIDE_MIN_EDITOR_W))
+        .max(gpui::px(crate::style::SIDE_MIN_W));
+    assert_eq!(s.layout.width, room, "clamped to what is left of the window");
+    assert_eq!(root.read_with(&cx, |r, _| r.app.ui.side_gui_width), Some(u16::MAX));
+}
+
+/// The terminal area's split dividers are the editor's: a 1 px line with a 4 px grab band, and a
+/// drag from inside the band resizes the groups below the border.
+#[gpui::test]
+fn gui_native_chrome_e_terminal_area_dividers_drag_from_their_grab_band(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_terminal(cx);
+    run(&root, &mut cx, Command::SplitRight);
+    let (line, grip, before) = root.read_with(&cx, |r, _| {
+        let t = r.terminal.as_ref().expect("the terminal area painted");
+        let d = t.view.dividers.first().expect("the split's divider");
+        (d.line, d.grip, t.view.groups[0].rect.size.width)
+    });
+    assert_eq!(line.size.width, px(crate::style::SASH_WIDTH), "a 1 px line");
+    assert_eq!(grip.size.width, px(crate::style::SASH_GRAB), "a 4 px grab band");
+    // A press 2 px right of the line is inside the band; dragging left moves the split.
+    let at = point(line.origin.x + px(2.), grip.origin.y + px(30.));
+    press(&mut cx, at, 1);
+    let to = point(at.x - px(80.), at.y);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    let after = root.read_with(&cx, |r, _| {
+        let t = r.terminal.as_ref().expect("the terminal area still paints");
+        t.view.groups[0].rect.size.width
+    });
+    assert!(
+        after < before - px(30.),
+        "the terminal divider followed the pointer: {after:?} from {before:?}"
     );
 }

@@ -27,7 +27,7 @@ use crate::find_rows::{FindView, find_view};
 use crate::hex_rows::{HexRows, Overlay as HexOverlay, hex_rows};
 use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
-use crate::layout::{CellRect, DiffHit, GroupId, HexHit, PanelTab, ScrollTarget, SidePanel, task_area};
+use crate::layout::{CellPos, CellRect, DiffHit, GroupId, HexHit, PanelTab, ScrollTarget, SidePanel, task_area};
 use crate::mouse_target::{
     BarPoint, Button, DragPoint, EditorHit, FindPart, HexPart, MouseAction, MouseTarget, OverlayPart, PalettePart,
     PanelHit, PeekPart, PointerKind, ReviewPart, ScmPart, SearchPart, SideHit, Special, TextPoint, ViewPoint,
@@ -585,7 +585,7 @@ impl App {
     /// the same `panel_rows` model the TUI paints: the tab strip, the shown list or a task tab's
     /// terminal, and the hit data. Fits the list and the task run as `ui::panel` / `ui::task` do.
     /// `None` while the panel is hidden.
-    pub fn panel_view(&mut self, area: Rect) -> Option<PanelView> {
+    pub fn panel_view(&mut self, area: CellRect) -> Option<PanelView> {
         if !self.ui.panel_visible {
             return None;
         }
@@ -610,7 +610,7 @@ impl App {
             dragged,
             hover,
         };
-        Some(panel_view(input, area))
+        Some(panel_view(input, area.into()))
     }
 
     /// What the pointer at panel-local cell (`x`, `y`) of `view` is over: a tab, a task tab's
@@ -1125,7 +1125,7 @@ impl App {
         let cell = |n: i32| n.clamp(0, i32::from(u16::MAX)) as u16;
         // An inline blame's hash opens its commit.
         let special = match &hit.blame_hash {
-            Some((r, id)) if col >= 0 && row >= 0 && r.contains((cell(col), cell(row))) => {
+            Some((r, id)) if col >= 0 && row >= 0 && r.contains(CellPos::new(cell(col), cell(row))) => {
                 Special::BlameHash(id.clone())
             }
             _ => Special::None,
@@ -1611,19 +1611,19 @@ impl App {
     /// `terminal_height` and its width the whole column. `None` while the area is shown or when
     /// there is no room for it. The GUI's column has no activity bar or side panel, so the strip
     /// spans the full width.
-    pub fn terminal_strip(&self, cols: u16, rows: u16) -> Option<Rect> {
+    pub fn terminal_strip(&self, cols: u16, rows: u16) -> Option<CellRect> {
         if self.ui.terminal_visible {
             return None;
         }
         let h = self.terminal_area_height(rows);
-        (h > 0).then_some(Rect::new(0, 0, cols, h))
+        (h > 0).then_some(CellRect::new(0, 0, cols, h))
     }
 
     /// The hidden terminal area's strip to shade while a shell tab's drag targets it: the same
     /// rect `terminal_strip` computes, `None` unless a shell dragged over the strip would dock
     /// there. The frontend paints it (the TUI's `drawn_terminal_strip_shade` reads its hit map
     /// instead, since its strip sits in the screen's coordinates).
-    pub fn terminal_strip_shade(&self, cols: u16, rows: u16) -> Option<Rect> {
+    pub fn terminal_strip_shade(&self, cols: u16, rows: u16) -> Option<CellRect> {
         match &self.drag {
             Some(Drag::Tab(d)) if d.target == Some(TabDrop::TerminalStrip) => self.terminal_strip(cols, rows),
             _ => None,
@@ -1852,8 +1852,10 @@ pub struct SideBar {
 /// would set, and the numbers a history divider drag needs (rows of the body, as `split` counts).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SidePoint {
-    /// The pointer's column from the panel's left edge, plus one.
+    /// The pointer's column from the panel's left edge, plus one (the TUI's cells).
     pub width: u16,
+    /// The same width in pixels, for the GUI (whose panel is measured in pixels).
+    pub width_px: Option<u16>,
     /// Body rows from the pointer's row to the panel's bottom.
     pub to_bottom: u16,
     /// The body's rows.
@@ -1867,10 +1869,18 @@ pub struct SidePoint {
 }
 
 impl SidePoint {
-    /// Only the width (what a border drag reads).
+    /// Only the width (what a border drag reads), in the TUI's cells.
     pub fn width(width: u16) -> SidePoint {
         SidePoint {
             width,
+            ..SidePoint::default()
+        }
+    }
+
+    /// Only the width, in the GUI's pixels (the frontend measures its border in pixels).
+    pub fn width_px(px: u16) -> SidePoint {
+        SidePoint {
+            width_px: Some(px),
             ..SidePoint::default()
         }
     }
@@ -2073,8 +2083,9 @@ impl App {
 
     /// Fits the Search view to a body of `rows` rows (the header: inputs, messages, summary; the
     /// results under it) and gives what it shows: the GUI's `ui::search`. `cols` is the panel's
-    /// width in cells (a result line is cut to it).
-    pub fn side_search(&mut self, rows: usize, cols: u16) -> SideSearch {
+    /// width in cells (a result line is cut to it); `None` leaves the lines whole for a frontend
+    /// that clips or wraps them itself (the GUI, in its UI font).
+    pub fn side_search(&mut self, rows: usize, cols: Option<u16>) -> SideSearch {
         let panel_focus = self.side_panel_focused();
         let view = &self.search_view;
         let results = self.search.as_ref().filter(|_| view.error.is_none());
@@ -2122,7 +2133,9 @@ impl App {
         let top = view.scroll(results);
         let with = view.replacement(results);
         let preview = with.as_ref().zip(results.matcher.as_ref()).map(|(w, m)| (m, w));
-        let text_cols = usize::from(cols).saturating_sub(usize::from(search_rows::LINE_INDENT) + 5);
+        let text_cols = cols.map_or(usize::MAX, |cols| {
+            usize::from(cols).saturating_sub(usize::from(search_rows::LINE_INDENT) + 5)
+        });
         out.count = crate::grouped::row_count(&results.files);
         out.scroll = top;
         out.rows = result_rows(
@@ -2231,7 +2244,8 @@ impl App {
     }
 
     /// The Code Review panel in a body of `rows` rows and `cols` cells: the GUI's `ui::review`.
-    pub fn side_review(&mut self, rows: usize, cols: u16) -> SideReview {
+    /// `None` leaves the text lines whole for the GUI, which truncates them in its UI font.
+    pub fn side_review(&mut self, rows: usize, cols: Option<u16>) -> SideReview {
         let focused = self.side_panel_focused();
         let forge_name = self.review.review().map(|r| r.kind.display_name());
         let pending_on = self.pending_review_id().and(forge_name);
@@ -2243,7 +2257,7 @@ impl App {
             forge_name,
             drafts_on_forge: self.settings.review_drafts_on_forge,
         };
-        side_review(&mut self.review, env, rows, usize::from(cols))
+        side_review(&mut self.review, env, rows, cols.map(usize::from))
     }
 
     /// Whether a drag that started in the side panel (its border, an Explorer row) is in
@@ -2279,7 +2293,10 @@ impl App {
         self.note_input();
         self.input_turn(|app| {
             let point = match app.drag {
-                Some(Drag::SideBorder) => DragPoint::SideWidth(at.width),
+                Some(Drag::SideBorder) => match at.width_px {
+                    Some(px) => DragPoint::SideWidthPx(px),
+                    None => DragPoint::SideWidth(at.width),
+                },
                 Some(Drag::HistoryDivider | Drag::FileHistoryDivider) => DragPoint::SideSection {
                     to_bottom: at.to_bottom,
                     body: at.body,

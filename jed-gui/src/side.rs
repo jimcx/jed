@@ -1,11 +1,12 @@
 //! The activity bar and the side panel, native gpui: flex divs in the system UI font, a gpui
-//! mouse handler on each icon, row and the resize sash. The panel's width is `side_width` cells of
-//! the editor font (so the terminal's border drag keeps its unit); everything else is in pixels.
-//! `SideLayout` is the one description of those pixels: `render` builds elements from it and
-//! `Root` turns a drag's pointer into targets with it (a drag leaves the element it began on).
-//! One function per view (`explorer_view`, `scm_view`) draws the body; a view's rows come from its
-//! neutral model in jed. The body is a stack of regions (the tree, the history sections, the
-//! Source Control list) counted in `ROW_H` rows, as `side_sections::split` divides them.
+//! mouse handler on each icon, row and the resize sash. The panel's width is the GUI's own in
+//! pixels (`side_gui_width`, session key `gui_width`; the editor-font cell count is only the
+//! fallback before the first drag). `SideLayout` is the one description of those pixels:
+//! `render` builds elements from it and `Root` turns a drag's pointer into targets with it (a
+//! drag leaves the element it began on). One function per view (`explorer_view`, `scm_view`)
+//! draws the body; a view's rows come from its neutral model in jed. The body is a stack of
+//! regions (the tree, the history sections, the Source Control list) counted in `ROW_H` rows, as
+//! `side_sections::split` divides them.
 
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Size,
@@ -13,9 +14,8 @@ use gpui::{
 };
 use jed::gui::jtui::style::Style;
 use jed::gui::{
-    App, ExplorerRow, HistoryCells, HistoryRow, MIN_EDITOR_WIDTH, MIN_SIDE_WIDTH, MouseTarget, ScmPart, ScmPoint,
-    ScmRow, ScmRowKey, ScmRowKind, SearchPart, SearchPoint, SideExplorer, SideHistory, SideHit, SidePanel, SidePoint,
-    SideScm, SideSearch, Theme,
+    App, ExplorerRow, HistoryCells, HistoryRow, MouseTarget, ScmPart, ScmPoint, ScmRow, ScmRowKey, ScmRowKind,
+    SearchPart, SearchPoint, SideExplorer, SideHistory, SideHit, SidePanel, SidePoint, SideScm, SideSearch, Theme,
 };
 use jed::gui::{ReviewPart, ScrollTarget, SideBar};
 
@@ -44,25 +44,36 @@ const SASH_W: f32 = 5.;
 pub struct SideLayout {
     pub left: Pixels,
     pub width: Pixels,
-    /// The panel's width in cells (`side_width` after the window's clamp).
+    /// The panel's width as a count of editor-font cells: only what the Explorer, Source Control
+    /// and history row models still cut their text by (their rows are otherwise drawn in the UI
+    /// font, and they truncate themselves too).
     pub cols: u16,
     /// The top of the Explorer's rows.
     pub body_top: Pixels,
     /// How many rows fit.
     pub rows: usize,
     pub advance: Pixels,
+    /// The widest the panel may be, leaving the editor `style::SIDE_MIN_EDITOR_W` px.
+    max_width: Pixels,
 }
 
 impl SideLayout {
     /// The panel's place in a `viewport` for a font cell `advance` wide; `None` while hidden.
+    /// The width is the GUI's own `side_gui_width` in pixels (the session's `gui_width`),
+    /// falling back to `side_width` cells of the editor font until the border has been dragged.
     pub fn new(app: &App, advance: Pixels, viewport: Size<Pixels>) -> Option<SideLayout> {
         if !app.ui.side_visible {
             return None;
         }
         let left = px(ACTIVITY_W);
-        let room = ((viewport.width - left) / advance).floor().max(0.) as i32;
-        let max = (room - i32::from(MIN_EDITOR_WIDTH)).max(i32::from(MIN_SIDE_WIDTH));
-        let cols = i32::from(app.ui.side_width).clamp(i32::from(MIN_SIDE_WIDTH), max) as u16;
+        let min = px(crate::style::SIDE_MIN_W);
+        let max = (viewport.width - left - px(crate::style::SIDE_MIN_EDITOR_W)).max(min);
+        let width = app
+            .ui
+            .side_gui_width
+            .map_or(advance * f32::from(app.ui.side_width), |w| px(f32::from(w)))
+            .clamp(min, max);
+        let cols = (f32::from(width) / f32::from(advance)).floor().max(0.) as u16;
         // Search, Tools and Code Review have no section header row: their body starts under the title.
         let header = match app.ui.side_panel {
             SidePanel::Search | SidePanel::Tools | SidePanel::Review => 0.,
@@ -72,18 +83,21 @@ impl SideLayout {
         let rows = ((viewport.height - body_top) / px(ROW_H)).floor().max(1.) as usize;
         Some(SideLayout {
             left,
-            width: advance * f32::from(cols),
+            width,
             cols,
             body_top,
             rows,
             advance,
+            max_width: max,
         })
     }
 
-    /// The width in cells a drag of the border to `x` sets: the pointer's column from the
-    /// panel's left edge, plus one (the border is the last column).
-    pub fn width_at(&self, x: Pixels) -> u16 {
-        (((x - self.left) / self.advance).floor() as i32 + 1).clamp(0, i32::from(u16::MAX)) as u16
+    /// The width in pixels a drag of the border to `x` sets: the pointer's offset from the
+    /// panel's left edge, clamped to the panel's room.
+    pub fn width_px_at(&self, x: Pixels) -> u16 {
+        let w = px((f32::from(x) - f32::from(self.left)).max(0.));
+        let w = w.clamp(px(crate::style::SIDE_MIN_W), self.max_width);
+        f32::from(w).round().clamp(0., f32::from(u16::MAX)) as u16
     }
 
     /// The body row (0 at `body_top`) under `y`, if any.
@@ -92,7 +106,7 @@ impl SideLayout {
     }
 
     /// Where a pointer at `p` is, for `App::side_mouse`: the panel's width a border drag there
-    /// sets, and the body rows a history divider drag there needs.
+    /// sets (in the GUI's pixels), and the body rows a history divider drag there needs.
     pub fn point_at(&self, p: Point<Pixels>, state: &SideState) -> SidePoint {
         let (first, rows) = state
             .regions
@@ -103,7 +117,7 @@ impl SideLayout {
         let body = rows.min(usize::from(u16::MAX));
         let row = self.body_row(p.y).unwrap_or(0).saturating_sub(first).min(body) as u16;
         SidePoint {
-            width: self.width_at(p.x),
+            width_px: Some(self.width_px_at(p.x)),
             to_bottom: body as u16 - row,
             body: body as u16,
             ..SidePoint::default()
@@ -289,9 +303,10 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
     let panel = root.app.ui.side_panel;
     let explorer = (panel == SidePanel::Explorer).then(|| root.app.side_explorer(layout.rows));
     let scm = (panel == SidePanel::SourceControl).then(|| root.app.side_scm(layout.rows));
-    let search = (panel == SidePanel::Search).then(|| root.app.side_search(layout.rows, layout.cols));
+    // Search and Code Review lines arrive whole: the GUI clips or truncates them in its UI font.
+    let search = (panel == SidePanel::Search).then(|| root.app.side_search(layout.rows, None));
     let tools = (panel == SidePanel::Tools).then(|| root.app.side_tools(layout.rows));
-    let review = (panel == SidePanel::Review).then(|| root.app.side_review(layout.rows, layout.cols));
+    let review = (panel == SidePanel::Review).then(|| root.app.side_review(layout.rows, None));
     root.fields.borrow_mut().clear();
     let fields = root.fields.clone();
     let theme = &root.app.theme;
@@ -1237,7 +1252,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn width_at_counts_the_pointer_column_plus_one() {
+    fn width_px_at_takes_the_pointer_offset_and_clamps_it() {
         let layout = SideLayout {
             left: px(48.),
             width: px(240.),
@@ -1245,10 +1260,15 @@ mod tests {
             body_top: px(59.),
             rows: 10,
             advance: px(8.),
+            max_width: px(1000.),
         };
-        assert_eq!(layout.width_at(px(48.)), 1);
-        assert_eq!(layout.width_at(px(48. + 8. * 29.5)), 30);
-        assert_eq!(layout.width_at(px(0.)), 0);
+        assert_eq!(layout.width_px_at(px(48. + 300.)), 300);
+        assert_eq!(
+            layout.width_px_at(px(0.)),
+            crate::style::SIDE_MIN_W as u16,
+            "clamped to the panel's minimum"
+        );
+        assert_eq!(layout.width_px_at(px(5000.)), 1000, "clamped to the window's room");
     }
 
     fn layout() -> SideLayout {
@@ -1259,6 +1279,7 @@ mod tests {
             body_top: px(59.),
             rows: 20,
             advance: px(8.),
+            max_width: px(1000.),
         }
     }
 
@@ -1344,7 +1365,10 @@ mod tests {
         };
         let at = |y: f32| layout.point_at(gpui::point(px(48. + 8. * 4.5), px(y)), &state);
         let p = at(59. + ROW_H * 14. + 3.);
-        assert_eq!((p.width, p.to_bottom, p.body), (5, 6, 20));
+        assert_eq!(
+            (p.width_px, p.to_bottom, p.body),
+            (Some(crate::style::SIDE_MIN_W as u16), 6, 20)
+        );
         assert_eq!(at(10.).to_bottom, 20, "above the body: its whole height");
         assert_eq!(at(59. + ROW_H * 40.).to_bottom, 0, "below it: none");
     }
@@ -1358,6 +1382,7 @@ mod tests {
             body_top: px(59.),
             rows: 10,
             advance: px(8.),
+            max_width: px(1000.),
         };
         let state = SideState {
             layout,

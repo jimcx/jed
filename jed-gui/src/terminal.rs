@@ -69,18 +69,10 @@ pub(crate) fn target(app: &mut jed::gui::App, state: &TerminalState, p: Point<Pi
         if let Some((x, y)) = (col >= 0 && row >= 0).then_some((col as u16, row as u16))
             && let Some(bars) = hit.and_then(|h| h.bars.as_ref())
         {
-            if let Some(v) = bars
-                .vertical
-                .as_ref()
-                .filter(|v| v.hit.track.contains(jed::gui::Position { x, y }))
-            {
+            if let Some(v) = bars.vertical.as_ref().filter(|v| v.on_track(x, y)) {
                 return bar_target(v.target, v.hit, x, y);
             }
-            if bars
-                .marks
-                .as_ref()
-                .is_some_and(|m| m.area.contains(jed::gui::Position { x, y }))
-            {
+            if bars.marks.as_ref().is_some_and(|m| m.at(x, y)) {
                 return MouseTarget::Nothing;
             }
         }

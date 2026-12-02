@@ -324,6 +324,7 @@ impl App {
 
         self.ui.side_visible = side.visible;
         self.ui.side_width = side.width.max(MIN_SIDE_WIDTH);
+        self.ui.side_gui_width = side.gui_width;
         self.ui.side_panel = side.view;
         self.git_history.set_collapsed(side.history_collapsed);
         self.git_history.section_height = side.history_height;
@@ -501,6 +502,7 @@ impl App {
             side: SideState {
                 visible: self.ui.side_visible,
                 width: self.ui.side_width,
+                gui_width: self.ui.side_gui_width,
                 view: self.ui.side_panel,
                 history_collapsed: self.git_history.collapsed(),
                 history_height: self.git_history.section_height,
@@ -625,6 +627,7 @@ mod tests {
             side: SideState {
                 visible: true,
                 width: 30,
+                gui_width: Some(420),
                 view: SidePanel::Explorer,
                 history_collapsed: false,
                 history_height: crate::git_history::DEFAULT_SECTION_HEIGHT,
@@ -678,6 +681,12 @@ mod tests {
         let view = &app.group().active_tab().unwrap().view;
         assert_eq!(view.selections.primary().head, ByteIdx(7), "the session's cursor");
         assert_eq!(app.ui.focus, Focus::Editor);
+        assert_eq!(
+            app.ui.side_gui_width,
+            Some(420),
+            "the GUI's pixel width is restored beside the TUI's cells"
+        );
+        assert_eq!(app.ui.side_width, 30);
     }
 
     /// A shell tab is never saved, and it doesn't shift the saved tabs' active index.

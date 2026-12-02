@@ -177,7 +177,7 @@ async fn gui_j_panel_view_models_a_task_tab() {
     let (_dir, mut app, id) = task_panel().await;
     assert_eq!(app.ui.panel_tab, PanelTab::Task(id));
     let area = Rect::new(0, 0, 40, 8);
-    let view = app.panel_view(area).expect("the panel is shown");
+    let view = app.panel_view(area.into()).expect("the panel is shown");
     let strip: String = view.rows[1].iter().map(|r| r.text.as_str()).collect();
     assert!(strip.contains("PROBLEMS"), "{strip:?}");
     assert!(strip.contains("build"), "{strip:?}");
@@ -205,7 +205,7 @@ async fn gui_j_panel_view_models_the_empty_problems_list() {
     let mut app = milestone12_tests::open_app(&root, &state, None);
     app.ui.panel_visible = true;
     app.ui.panel_tab = PanelTab::Problems;
-    let view = app.panel_view(Rect::new(0, 0, 40, 8)).unwrap();
+    let view = app.panel_view(Rect::new(0, 0, 40, 8).into()).unwrap();
     assert_eq!(view.tabs.len(), 1);
     assert_eq!(view.tabs[0].1, PanelTab::Problems);
     let list: String = view
@@ -223,7 +223,7 @@ async fn gui_j_panel_view_models_the_empty_problems_list() {
 async fn gui_j_panel_target_resolves_the_panels_hits() {
     let (_dir, mut app, id) = task_panel().await;
     let area = Rect::new(0, 0, 40, 8);
-    let view = app.panel_view(area).unwrap();
+    let view = app.panel_view(area.into()).unwrap();
     let (tab_rect, _) = view.tabs.iter().find(|(_, t)| *t == PanelTab::Task(id)).unwrap();
     assert_eq!(
         app.panel_target(&view, i32::from(tab_rect.x), i32::from(tab_rect.y)),
@@ -261,7 +261,9 @@ async fn gui_j_the_panel_paints_identically_from_the_model() {
     let (_dir, mut app, _id) = task_panel().await;
     let tui = draw(&mut app, 60, 16);
     let panel = app.hits.regions.panel.expect("the panel is shown");
-    let view = app.panel_view(Rect::new(0, 0, panel.width, panel.height)).unwrap();
+    let view = app
+        .panel_view(Rect::new(0, 0, panel.width, panel.height).into())
+        .unwrap();
     let truecolor = app.theme.truecolor();
     let mut painted = Terminal::new(TestBackend::new(panel.width, panel.height)).unwrap();
     painted
@@ -332,7 +334,7 @@ async fn gui_j_the_problems_list_formats_its_rows() {
     let (mut app, _fake, _root) = fixes_tests::fixes_app(dir.path(), false).await;
     app.ui.panel_visible = true;
     app.ui.panel_tab = PanelTab::Problems;
-    let view = app.panel_view(Rect::new(0, 0, 60, 12)).unwrap();
+    let view = app.panel_view(Rect::new(0, 0, 60, 12).into()).unwrap();
 
     // The tab strip: PROBLEMS with the 5 problems' badge.
     let strip = row_text(&view, 1);
@@ -738,7 +740,9 @@ fn assert_panel_below_editor(app: &mut App, rows: u16) {
     let (terminal, panel) = app.column_heights(rows);
     assert_eq!(terminal, 0, "no terminal area");
     assert!(panel > 0, "the panel has rows");
-    let view = app.panel_view(Rect::new(0, 0, 40, panel)).expect("the panel models");
+    let view = app
+        .panel_view(Rect::new(0, 0, 40, panel).into())
+        .expect("the panel models");
     assert!(view.rows.len() >= 2, "the border row and the tab strip");
     let strip: String = view.rows[1].iter().map(|r| r.text.as_str()).collect();
     assert!(strip.contains("PROBLEMS"), "{strip:?}");

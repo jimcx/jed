@@ -52,6 +52,11 @@ pub const PEEK_MAX_W: f32 = 720.0;
 /// The dialog box's width.
 pub const DIALOG_MIN_W: f32 = 360.0;
 pub const DIALOG_MAX_W: f32 = 640.0;
+/// The side panel's smallest width, and the editor room kept right of it (the GUI keeps its
+/// panel width in pixels, see `side.rs`; the TUI's `MIN_SIDE_WIDTH` / `MIN_EDITOR_WIDTH` stay
+/// cells).
+pub const SIDE_MIN_W: f32 = 170.0;
+pub const SIDE_MIN_EDITOR_W: f32 = 220.0;
 
 /// The glyph shown before a tab's label for what it shows.
 pub fn kind_glyph(kind: jed::gui::TabKind) -> &'static str {

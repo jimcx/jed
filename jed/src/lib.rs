@@ -824,8 +824,8 @@ pub mod gui {
     pub use crate::hex_rows::HexRows;
     pub use crate::history_rows::{CommitParts, CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
     pub use crate::layout::{
-        ACTIVITY_WIDTH, CellRect, DiffHit, HexHit, ListHit, MIN_EDITOR_HEIGHT, MIN_EDITOR_WIDTH, MIN_PANEL_HEIGHT,
-        MIN_SIDE_WIDTH, PanelTab, ScrollBarHit, ScrollTarget, SidePanel,
+        ACTIVITY_WIDTH, CellPos, CellRect, DiffHit, HexHit, ListHit, MIN_EDITOR_HEIGHT, MIN_EDITOR_WIDTH,
+        MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, PanelTab, ScrollBarHit, ScrollTarget, SidePanel,
     };
     pub use crate::layout::{Divider, DividerId, DropSide, GroupId, NodeView, SplitDir};
     pub use crate::mouse_target::*;
@@ -863,7 +863,6 @@ pub mod gui {
     pub use jterm::testing::{FAKE_PROMPT, fake_shell};
     /// The neutral `Style` the row model uses.
     pub use jtui;
-    pub use ratatui::layout::{Position, Rect};
 }
 
 pub fn run_tui() -> ExitCode {

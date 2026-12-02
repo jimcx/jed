@@ -246,32 +246,26 @@ impl Frame {
         };
         let (col, row) = self.content_cell(g, p);
         if let Some(b) = &g.banner_view
-            && b.hit.row.contains(jed::gui::Position { x: px, y: py })
+            && b.hit.at(px, py)
         {
-            let action = b
-                .hit
-                .actions
-                .iter()
-                .find(|(r, _)| r.contains(jed::gui::Position { x: px, y: py }))
-                .map(|(_, a)| *a);
-            return MouseTarget::Banner(g.id, action);
+            return MouseTarget::Banner(g.id, b.hit.action_at(px, py));
         }
         let hit = self.layouts.get(g.id);
-        let local = jed::gui::Position {
-            x: col.clamp(0, i32::from(u16::MAX)) as u16,
-            y: row.clamp(0, i32::from(u16::MAX)) as u16,
-        };
+        let (x, y) = (
+            col.clamp(0, i32::from(u16::MAX)) as u16,
+            row.clamp(0, i32::from(u16::MAX)) as u16,
+        );
         if let Some(bars) = hit.and_then(|h| h.bars.as_ref()) {
-            if let Some(v) = bars.vertical.as_ref().filter(|v| v.hit.track.contains(local)) {
-                return jed::gui::bar_target(v.target, v.hit, local.x, local.y);
+            if let Some(v) = bars.vertical.as_ref().filter(|v| v.on_track(x, y)) {
+                return jed::gui::bar_target(v.target, v.hit, x, y);
             }
-            if let Some(v) = bars.horizontal.as_ref().filter(|v| v.hit.track.contains(local)) {
-                return jed::gui::bar_target(v.target, v.hit, local.x, local.y);
+            if let Some(v) = bars.horizontal.as_ref().filter(|v| v.on_track(x, y)) {
+                return jed::gui::bar_target(v.target, v.hit, x, y);
             }
             // The rest of a bar (a diff's header cell) and the marks column are no one's cells.
-            if bars.vertical.as_ref().is_some_and(|v| v.area.contains(local))
-                || bars.horizontal.as_ref().is_some_and(|v| v.area.contains(local))
-                || bars.marks.as_ref().is_some_and(|m| m.area.contains(local))
+            if bars.vertical.as_ref().is_some_and(|v| v.in_area(x, y))
+                || bars.horizontal.as_ref().is_some_and(|v| v.in_area(x, y))
+                || bars.marks.as_ref().is_some_and(|m| m.at(x, y))
             {
                 return MouseTarget::Nothing;
             }
@@ -286,7 +280,7 @@ impl Frame {
     }
 }
 
-/// The pixel bounds of cells `r` counted from `origin` (a `CellRect` or a ratatui `Rect`).
+/// The pixel bounds of cells `r` counted from `origin` (anything convertible into a `CellRect`).
 pub(crate) fn cell_bounds(origin: Point<Pixels>, m: &Metrics, r: impl Into<CellRect>) -> Bounds<Pixels> {
     let r = r.into();
     Bounds::new(
@@ -704,7 +698,7 @@ impl EditorElement {
 /// A changed-on-disk banner's row: its local cells, resolved colours and parts.
 #[derive(Clone)]
 pub struct LaidBanner {
-    pub row: jed::gui::Rect,
+    pub row: CellRect,
     pub base: Style,
     pub icon: Style,
     pub button: Style,
@@ -919,7 +913,7 @@ impl Element for EditorElement {
                         }
                         banner_view = Some(view);
                         banner = Some(LaidBanner {
-                            row: b.hit.row,
+                            row: CellRect::from(b.hit.row),
                             base,
                             icon: base.patch(root.app.theme.neutral("banner.icon")),
                             button: base.patch(root.app.theme.neutral("banner.action")),

@@ -221,7 +221,10 @@ pub enum Focus {
 
 pub struct UiState {
     pub side_visible: bool,
+    /// The TUI's side panel width in cells (the GUI's is `side_gui_width`, pixels).
     pub side_width: u16,
+    /// The GUI's side panel width in pixels; `None` until it is dragged (see `SideState`).
+    pub side_gui_width: Option<u16>,
     pub side_panel: SidePanel,
     pub focus: Focus,
     /// The bottom panel: shown, its height (border and tab strip included; clamped by
@@ -653,6 +656,7 @@ impl App {
             ui: UiState {
                 side_visible: !mode.is_single(),
                 side_width: 30,
+                side_gui_width: None,
                 side_panel: SidePanel::Explorer,
                 focus: Focus::Editor,
                 panel_visible: false,

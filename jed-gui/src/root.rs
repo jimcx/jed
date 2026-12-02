@@ -16,9 +16,9 @@ use gpui::{
 use jed::gui::crossterm::event::Event;
 use jed::gui::pos::ByteIdx;
 use jed::gui::{
-    App, Button, Drag, DragPoint, DropSide, EventSource, FindPart, GroupId, MouseAction, MouseTarget,
-    Pointer as MousePointer, PointerKind, Rect, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint,
-    TabDrop, can_dock,
+    App, Button, CellPos, CellRect, Drag, DragPoint, DropSide, EventSource, FindPart, GroupId, MouseAction,
+    MouseTarget, Pointer as MousePointer, PointerKind, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit,
+    SidePoint, TabDrop, can_dock,
 };
 use tokio::sync::Notify;
 
@@ -88,7 +88,7 @@ pub struct Root {
     /// The terminal area's top row in the editor column's cells (its bottom band's start).
     terminal_y: u16,
     /// The strip the hidden terminal area would take (its own cells), for a shell drag.
-    terminal_strip: Option<Rect>,
+    terminal_strip: Option<CellRect>,
     /// A drag that started in the bottom panel is in progress (its moves and release belong to it).
     pub(crate) panel_drag: bool,
     /// Where the side panel's input fields painted their text (cleared as each frame starts).
@@ -1203,10 +1203,10 @@ impl Root {
             let local = py - i32::from(self.terminal_y);
             if local >= 0
                 && self.terminal_strip.is_some_and(|r| {
-                    r.contains(jed::gui::Position {
-                        x: px.clamp(0, i32::from(u16::MAX)) as u16,
-                        y: local as u16,
-                    })
+                    r.contains(CellPos::new(
+                        px.clamp(0, i32::from(u16::MAX)) as u16,
+                        local.min(i32::from(u16::MAX)) as u16,
+                    ))
                 })
             {
                 return DragPoint::Tab(Some(TabDrop::TerminalStrip));
@@ -1452,7 +1452,7 @@ impl Root {
     /// The window's cells, and the editor area's (right of the side panel, above the bottom
     /// panel and the terminal area: the cheat sheet and the Keyboard Shortcuts view sit over it).
     /// The status bar's row is the window's last, so both stop above it.
-    pub(crate) fn overlay_areas(&self, m: &Metrics, size: gpui::Size<Pixels>) -> (Rect, Rect) {
+    pub(crate) fn overlay_areas(&self, m: &Metrics, size: gpui::Size<Pixels>) -> (CellRect, CellRect) {
         let cols = (f32::from(size.width) / f32::from(m.advance)) as u16;
         let rows = (f32::from(size.height) / f32::from(m.line_height)) as u16;
         let content = rows.saturating_sub(1);
@@ -1462,8 +1462,8 @@ impl Root {
             .map_or(0.0, |f| f32::from(f.origin.x) / f32::from(m.advance));
         let x = (x.round() as u16).min(cols);
         (
-            Rect::new(0, 0, cols, content),
-            Rect::new(
+            CellRect::new(0, 0, cols, content),
+            CellRect::new(
                 x,
                 0,
                 cols - x,

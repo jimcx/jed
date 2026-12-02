@@ -530,6 +530,8 @@ pub enum DragPoint {
     None,
     /// The side panel's width: the pointer's column relative to the panel's left edge, plus one.
     SideWidth(u16),
+    /// The side panel's width in pixels: the GUI's own unit (its panel is not measured in cells).
+    SideWidthPx(u16),
     /// The pointer's row, and the terminal area's top row while it is shown (the panel ends there).
     PanelBorder {
         row: u16,

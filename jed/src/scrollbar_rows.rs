@@ -89,6 +89,26 @@ pub struct MarksView {
     pub rows: Vec<Vec<Run>>,
 }
 
+impl MarksView {
+    /// Whether cell (`x`, `y`) is in the marks column (frontend-neutral: the GUI does not name
+    /// ratatui's `Rect`).
+    pub fn at(&self, x: u16, y: u16) -> bool {
+        self.area.contains(ratatui::layout::Position { x, y })
+    }
+}
+
+impl BarView {
+    /// Whether cell (`x`, `y`) is on the bar's track (the part the thumb moves on).
+    pub fn on_track(&self, x: u16, y: u16) -> bool {
+        self.hit.track.contains(ratatui::layout::Position { x, y })
+    }
+
+    /// Whether cell (`x`, `y`) is anywhere on the bar (a diff tab's header row included).
+    pub fn in_area(&self, x: u16, y: u16) -> bool {
+        self.area.contains(ratatui::layout::Position { x, y })
+    }
+}
+
 /// Every bar and the marks column a group draws.
 #[derive(Debug, Clone, Default)]
 pub struct GroupBarViews {

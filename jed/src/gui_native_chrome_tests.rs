@@ -785,4 +785,144 @@ mod tests {
             "hover row 0"
         );
     }
+
+    /// gui_native_chrome_e: a side-border drag from the GUI sets its pixel width (`SidePoint`'s
+    /// `width_px`), leaving the TUI's cell width alone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_native_chrome_e_side_border_drag_sets_the_gui_width_in_pixels() {
+        use crate::app::SidePoint;
+        use crate::mouse_target::{Button, PointerKind};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
+        app.begin();
+        app.mouse_on(
+            MouseTarget::SideBorder,
+            MouseAction::new(PointerKind::Down(Button::Left), 1),
+        );
+        assert!(app.side_dragging());
+        app.side_mouse(
+            MouseTarget::Nothing,
+            SidePoint::width_px(360),
+            MouseAction::new(
+                PointerKind::Move {
+                    button: Some(Button::Left),
+                },
+                0,
+            ),
+        );
+        assert_eq!(app.ui.side_gui_width, Some(360));
+        assert_eq!(app.ui.side_width, 30, "the TUI's cells are untouched");
+        app.side_mouse(
+            MouseTarget::Nothing,
+            SidePoint::width_px(360),
+            MouseAction::new(PointerKind::Up(Button::Left), 0),
+        );
+        assert!(!app.side_dragging());
+        // The cell path still resizes the TUI's `side_width`.
+        app.drag_start(crate::app::Drag::SideBorder);
+        app.drag_move(
+            &MouseTarget::Nothing,
+            DragPoint::SideWidth(44),
+            MouseAction::new(
+                PointerKind::Move {
+                    button: Some(Button::Left),
+                },
+                0,
+            ),
+        );
+        assert_eq!((app.ui.side_width, app.ui.side_gui_width), (44, Some(360)));
+        assert_eq!(
+            app.session_snapshot().side.gui_width,
+            Some(360),
+            "the GUI's pixels are what a save writes"
+        );
+    }
+
+    /// gui_native_chrome_e: the Search view's matching line reaches the GUI whole (`None`): the
+    /// GUI clips it in its UI font, where the TUI's cell cut trims the context before a far
+    /// match.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gui_native_chrome_e_search_lines_are_whole_for_the_gui() {
+        use crate::search_rows::{SearchRowKind, SideSearch};
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::workspace::normalize(dir.path());
+        std::fs::write(root.join("a.txt"), format!("{}foo tail\n", "x".repeat(120))).unwrap();
+        let mut app = crate::Loaded::scratch(&root, None).unwrap().into_app_gui();
+        app.begin();
+        app.test_execute(crate::command::Command::FindInFiles);
+        app.type_text("foo");
+        assert!(
+            app.settle(|a| {
+                a.search.as_ref().is_some_and(|r| r.done && r.total == 1) && a.search_view.deadline().is_none()
+            })
+            .await
+        );
+        let line = |m: &SideSearch| {
+            m.rows
+                .iter()
+                .find_map(|r| match &r.kind {
+                    SearchRowKind::Line { cut, pieces } => {
+                        Some((*cut, pieces.iter().map(|(t, _)| t.as_str()).collect::<String>()))
+                    }
+                    _ => None,
+                })
+                .expect("a matching line")
+        };
+        let (cut, cut_text) = line(&app.side_search(20, Some(40)));
+        let (whole, whole_text) = line(&app.side_search(20, None));
+        assert!(cut, "the cell cut moves the window before the match");
+        assert!(!whole, "nothing is cut for the GUI");
+        assert!(whole_text.ends_with("foo tail"));
+        assert!(
+            whole_text.len() > cut_text.len(),
+            "{whole_text:?} is longer than {cut_text:?}"
+        );
+    }
+
+    /// gui_native_chrome_e: the Code Review's lines reach the GUI whole too (`None`); the GUI
+    /// truncates them in its UI font instead of the cell wrap.
+    #[test]
+    fn gui_native_chrome_e_review_lines_are_whole_for_the_gui() {
+        use crate::review::ReviewState;
+        use crate::review_rows::{ReviewEnv, side_review};
+        let env = ReviewEnv {
+            focused: false,
+            local_head: None,
+            pending_on: None,
+            forge_name: None,
+            drafts_on_forge: false,
+        };
+        let wrapped = side_review(&mut ReviewState::default(), env, 10, Some(20));
+        assert!(wrapped.top.len() > 1, "the message wraps at 20 cells");
+        let whole = side_review(&mut ReviewState::default(), env, 10, None);
+        assert_eq!(whole.top.len(), 1);
+        assert_eq!(whole.top[0].text, "No merge request looked up yet.");
+    }
+
+    /// gui_native_chrome_e: the GUI's side panel width is its own session key, in pixels; an
+    /// older session (only the TUI's cells) reads it as unset.
+    #[test]
+    fn gui_native_chrome_e_gui_side_width_is_a_session_key() {
+        use crate::layout::SidePanel;
+        use crate::session::SideState;
+        let side = SideState {
+            visible: true,
+            width: 30,
+            gui_width: Some(320),
+            view: SidePanel::Explorer,
+            history_collapsed: false,
+            history_height: 12,
+            file_history_collapsed: false,
+            file_history_height: 6,
+        };
+        let json = serde_json::to_string(&side).unwrap();
+        assert!(json.contains("\"gui_width\":320"), "{json}");
+        let back: SideState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.gui_width, Some(320));
+        let old: SideState = serde_json::from_str(
+            r#"{"visible":true,"width":30,"view":"explorer","history_height":12,"file_history_height":6}"#,
+        )
+        .unwrap();
+        assert_eq!(old.gui_width, None);
+    }
 }

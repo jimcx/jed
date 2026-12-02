@@ -84,7 +84,12 @@ impl Default for HexState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SideState {
     pub visible: bool,
+    /// The TUI's width in cells of the editor font (`gui_width` is the GUI's own).
     pub width: u16,
+    /// The GUI's width in pixels; `None` before it has been dragged (the GUI falls back to
+    /// `width` cells of its editor font). The TUI ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gui_width: Option<u16>,
     pub view: SidePanel,
     /// The Explorer's "Git History" section collapsed (older sessions: expanded).
     #[serde(default)]
@@ -592,6 +597,7 @@ mod tests {
             side: SideState {
                 visible: false,
                 width: 41,
+                gui_width: Some(420),
                 view: SidePanel::Search,
                 history_collapsed: false,
                 history_height: 12,
@@ -751,6 +757,7 @@ mod tests {
     fn older_side_states_parse_with_the_history_defaults() {
         let side: SideState = serde_json::from_str(r#"{"visible":true,"width":30,"view":"explorer"}"#).unwrap();
         assert!(!side.history_collapsed);
+        assert_eq!(side.gui_width, None, "no GUI width in an older file");
         assert_eq!(side.history_height, crate::git_history::DEFAULT_SECTION_HEIGHT);
         assert!(!side.file_history_collapsed);
         assert_eq!(

@@ -24,7 +24,7 @@ pub struct PanelHits {
 /// Draws the panel in `area` (its top row is the border); returns its tab labels, the task
 /// tabs' close buttons and the shown list's hits.
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> PanelHits {
-    let Some(view) = app.panel_view(area) else {
+    let Some(view) = app.panel_view(area.into()) else {
         return PanelHits::default();
     };
     let truecolor = app.theme.truecolor();

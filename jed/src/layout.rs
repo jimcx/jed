@@ -13,14 +13,31 @@ pub struct CellRect {
     pub height: u16,
 }
 
+/// A cell's position, frontend-neutral (the counterpart of [`CellRect`]): what
+/// [`CellRect::contains`] takes, so no ratatui `Position` crosses the boundary either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct CellPos {
+    pub x: u16,
+    pub y: u16,
+}
+
+impl CellPos {
+    pub const fn new(x: u16, y: u16) -> Self {
+        Self { x, y }
+    }
+}
+
 impl CellRect {
     pub const fn new(x: u16, y: u16, width: u16, height: u16) -> Self {
         Self { x, y, width, height }
     }
 
-    /// Whether cell (`x`, `y`) is inside (`width` / `height` 0 holds nothing).
-    pub const fn contains(self, (x, y): (u16, u16)) -> bool {
-        x >= self.x && x < self.x.saturating_add(self.width) && y >= self.y && y < self.y.saturating_add(self.height)
+    /// Whether `pos` is inside (`width` / `height` 0 holds nothing).
+    pub const fn contains(self, pos: CellPos) -> bool {
+        pos.x >= self.x
+            && pos.x < self.x.saturating_add(self.width)
+            && pos.y >= self.y
+            && pos.y < self.y.saturating_add(self.height)
     }
 }
 
@@ -624,6 +641,22 @@ pub struct BannerHit {
     pub actions: Vec<(Rect, crate::disk::BannerAction)>,
 }
 
+impl BannerHit {
+    /// Whether cell (`x`, `y`) is on the banner's row (frontend-neutral: the GUI does not name
+    /// ratatui's `Rect`).
+    pub fn at(&self, x: u16, y: u16) -> bool {
+        self.row.contains(Position { x, y })
+    }
+
+    /// The button at cell (`x`, `y`), if any.
+    pub fn action_at(&self, x: u16, y: u16) -> Option<crate::disk::BannerAction> {
+        self.actions
+            .iter()
+            .find(|(r, _)| r.contains(Position { x, y }))
+            .map(|(_, action)| *action)
+    }
+}
+
 /// A tab's x range and the x range of its close/dirty target (`close_x0..close_x1`: the marker's
 /// cell, three cells wide in the touch layout).
 #[derive(Debug, Clone, Copy)]
@@ -918,13 +951,19 @@ mod tests {
     fn cell_rect_contains_and_converts() {
         let r = CellRect::new(3, 4, 5, 2);
         for at in [(3, 4), (7, 4), (3, 5), (7, 5)] {
-            assert!(r.contains(at), "{at:?} is inside");
+            assert!(r.contains(CellPos::new(at.0, at.1)), "{at:?} is inside");
         }
         for at in [(2, 4), (8, 4), (3, 3), (3, 6), (0, 0)] {
-            assert!(!r.contains(at), "{at:?} is outside");
+            assert!(!r.contains(CellPos::new(at.0, at.1)), "{at:?} is outside");
         }
-        assert!(!CellRect::new(0, 0, 0, 5).contains((0, 0)), "no width holds nothing");
-        assert!(!CellRect::new(0, 0, 5, 0).contains((0, 0)), "no height holds nothing");
+        assert!(
+            !CellRect::new(0, 0, 0, 5).contains(CellPos::new(0, 0)),
+            "no width holds nothing"
+        );
+        assert!(
+            !CellRect::new(0, 0, 5, 0).contains(CellPos::new(0, 0)),
+            "no height holds nothing"
+        );
         // The right and bottom edges saturate as ratatui's `Rect::contains` does.
         for r in [
             CellRect::new(u16::MAX, 0, 2, 1),
@@ -933,7 +972,7 @@ mod tests {
             let rect = Rect::from(r);
             for at in [(0, 0), (u16::MAX - 1, 0), (u16::MAX, 0), (u16::MAX, 1)] {
                 assert_eq!(
-                    r.contains(at),
+                    r.contains(CellPos::new(at.0, at.1)),
                     rect.contains(Position::new(at.0, at.1)),
                     "{at:?} in {r:?}"
                 );

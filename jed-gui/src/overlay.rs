@@ -11,8 +11,8 @@ use gpui::{
     deferred, div, px, size,
 };
 use jed::gui::{
-    Button, CheatLine, CheatView, KeysPane, LabelRun, MouseTarget, OverlayPart, PalettePart, PaletteView, PointerKind,
-    Rect, ScrollTarget, SideBar, Theme,
+    Button, CellRect, CheatLine, CheatView, KeysPane, LabelRun, MouseTarget, OverlayPart, PalettePart, PaletteView,
+    PointerKind, ScrollTarget, SideBar, Theme,
 };
 
 use crate::editor::{Metrics, scroll_lines};
@@ -637,7 +637,7 @@ pub fn keys_view(
 }
 
 /// The editor area's cells as pixels, for the overlays laid over it.
-pub fn cell_area(r: Rect, m: &Metrics) -> Bounds<Pixels> {
+pub fn cell_area(r: CellRect, m: &Metrics) -> Bounds<Pixels> {
     Bounds::new(
         Point::new(m.advance * f32::from(r.x), m.line_height * f32::from(r.y)),
         size(m.advance * f32::from(r.width), m.line_height * f32::from(r.height)),

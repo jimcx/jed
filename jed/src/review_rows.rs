@@ -179,9 +179,10 @@ pub struct ReviewEnv<'a> {
 }
 
 /// What the panel shows in a body `body` rows tall and `cols` wide. Sets the lists' heights (as
-/// drawing does) and keeps the files selection on its file.
-pub fn side_review(state: &mut ReviewState, env: ReviewEnv, body: usize, cols: usize) -> SideReview {
-    let width = cols.max(8);
+/// drawing does) and keeps the files selection on its file. `None` leaves the text whole (the GUI
+/// truncates it itself in its UI font).
+pub fn side_review(state: &mut ReviewState, env: ReviewEnv, body: usize, cols: Option<usize>) -> SideReview {
+    let width = cols.unwrap_or(usize::MAX).max(8);
     let mut out = SideReview::default();
     let put = |out: &mut SideReview, text: &str, kind: TopKind| {
         for line in wrap(text, width.saturating_sub(2)) {
@@ -823,7 +824,7 @@ mod tests {
             forge_name: None,
             drafts_on_forge: false,
         };
-        let m = side_review(&mut state, env, 10, 20);
+        let m = side_review(&mut state, env, 10, Some(20));
         assert_eq!(m.top.len(), 2, "{:?}", m.top);
         assert!(m.top.iter().all(|l| l.kind == TopKind::Message));
         assert!(m.files.is_none());
