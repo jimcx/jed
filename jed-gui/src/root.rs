@@ -16,19 +16,20 @@ use gpui::{
 use jed::gui::crossterm::event::Event;
 use jed::gui::pos::ByteIdx;
 use jed::gui::{
-    App, Button, EventSource, GroupId, MouseAction, MouseTarget, Pointer as MousePointer, PointerKind, Rect,
-    ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint, TerminalFrame,
+    App, Button, Drag, DragPoint, DropSide, EventSource, GroupId, MouseAction, MouseTarget, Pointer as MousePointer,
+    PointerKind, Rect, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint, TabDrop, can_dock,
 };
 use tokio::sync::Notify;
 
 use crate::dialog;
-use crate::editor::{EditorElement, Frame, Metrics};
+use crate::editor::{EditorElement, Frame, GroupGeom, Metrics, TabGeom};
 use crate::field::{FieldKey, Fields};
 use crate::menu;
 use crate::overlay;
 use crate::panel::{PanelElement, PanelState};
 use crate::side::{self, SideState};
 use crate::status::{StatusElement, StatusState};
+use crate::style;
 use crate::terminal::{TerminalElement, TerminalState};
 use crate::{font, keys};
 
@@ -98,6 +99,17 @@ pub struct Root {
     pub(crate) md: HashMap<GroupId, Rc<crate::markdown::MdLayout>>,
     pub(crate) md_x: HashMap<GroupId, Pixels>,
     md_drag: Option<GroupId>,
+    /// Each group's pixel tab-strip scroll offset (the GUI keeps it; the TUI's `group.scroll` is
+    /// the TUI's).
+    pub(crate) tab_scroll: HashMap<GroupId, f32>,
+    /// The tab the pointer is over, and the bar it is over (`None`: neither).
+    pub(crate) tab_hover: Option<(GroupId, usize)>,
+    pub(crate) tab_bar_hover: Option<GroupId>,
+    /// Groups whose tab strip must reveal their active tab at the next frame.
+    pub(crate) tab_reveal: std::collections::HashSet<GroupId>,
+    /// Each group's active tab and bar width at the last turn, so a change reveals the tab.
+    tab_active: HashMap<GroupId, usize>,
+    tab_widths: HashMap<GroupId, Option<f32>>,
     /// fontconfig's `monospace` family, found at start-up (`font::system_monospace`).
     pub system_mono: Option<String>,
     /// The `font_family` setting last resolved and the editor font it gave.
@@ -159,6 +171,12 @@ impl Root {
             md: HashMap::new(),
             md_x: HashMap::new(),
             md_drag: None,
+            tab_scroll: HashMap::new(),
+            tab_hover: None,
+            tab_bar_hover: None,
+            tab_reveal: std::collections::HashSet::new(),
+            tab_active: HashMap::new(),
+            tab_widths: HashMap::new(),
             system_mono: None,
             font: None,
             pending_title: None,
@@ -200,6 +218,7 @@ impl Root {
             self.turns += 1;
         }
         self.app.before_frame();
+        self.sync_tab_reveal();
         if let Some(title) = self.app.take_title() {
             self.pending_title = Some(title);
             cx.notify();
@@ -212,6 +231,44 @@ impl Root {
         if self.app.should_quit() {
             self.quit(cx);
         }
+    }
+
+    /// Marks a group's tab strip for reveal when its active tab or its width changed (so an
+    /// activated tab scrolls into view), and forgets groups that closed.
+    fn sync_tab_reveal(&mut self) {
+        let ids: Vec<GroupId> = self
+            .app
+            .groups
+            .ids()
+            .into_iter()
+            .chain(self.app.terminals.ids())
+            .collect();
+        let mut active = HashMap::new();
+        let mut widths = HashMap::new();
+        for &id in &ids {
+            let Some(model) = self.app.tab_bar_model(id) else {
+                continue;
+            };
+            active.insert(id, model.active);
+            let width = self
+                .frame
+                .as_ref()
+                .and_then(|f| f.area.group(id))
+                .map(|g| f32::from(g.bar.size.width))
+                .or_else(|| {
+                    self.terminal
+                        .as_ref()
+                        .and_then(|t| t.view.group(id))
+                        .map(|g| f32::from(g.bar.size.width))
+                });
+            widths.insert(id, width);
+            if self.tab_active.get(&id) != Some(&model.active) || self.tab_widths.get(&id) != Some(&width) {
+                self.tab_reveal.insert(id);
+            }
+        }
+        self.tab_active = active;
+        self.tab_widths = widths;
+        self.tab_scroll.retain(|id, _| ids.contains(id));
     }
 
     /// Shuts the app down (language servers, terminals) and ends the program. Blocks the UI
@@ -347,7 +404,6 @@ impl Root {
         if self.markdown_pointer(what, position, &modifiers, &frame, cx) {
             return;
         }
-        let (x, y) = frame.window_cell_at(position);
         let (kind, click_count) = match what {
             Pointer::Down => (PointerKind::Down(Button::Left), clicks),
             Pointer::Drag => (
@@ -362,44 +418,23 @@ impl Root {
             Pointer::Middle => (PointerKind::Down(Button::Middle), clicks),
         };
         // Over (or dragging in) a find input: where in its text the pointer is.
-        let field = self.app.find_dragging().or_else(|| {
-            let find = frame.layout.find.as_ref()?;
-            find.field_at(
-                x.clamp(0, i32::from(u16::MAX)) as u16,
-                y.clamp(0, i32::from(u16::MAX)) as u16,
-            )
-        });
+        let field = self.app.find_dragging().or_else(|| frame.find_field_at(position));
         let field_at = field.map(|f| self.field_offset(f, position));
         let mut action = MouseAction::new(kind, click_count);
         action.modifiers = keys::modifiers(&modifiers);
-        let terminal = self.terminal_drag_frame();
-        // The same target the app resolves for the event, for the pointer's shape.
-        let target = match terminal.as_ref() {
-            Some(t) if y >= i32::from(self.terminal_y) && y < i32::from(self.terminal_y) + i32::from(t.size.1) => {
-                self.app.terminal_target(t, x, y - i32::from(self.terminal_y))
-            }
-            _ => self.app.workspace_target(&frame.layout, &frame.layouts, field_at, x, y),
-        };
+        let target = self.target_at(&frame, position, field_at);
+        let drag_point = self.drag_point_at(&frame, position, field_at, window);
+        self.note_tab_hover(position, cx);
         self.set_pointer(&target, cx);
-        self.app.workspace_mouse_with(
-            &frame.layout,
-            &frame.layouts,
-            field_at,
-            terminal.as_ref(),
-            self.terminal_y,
-            x,
-            y,
-            action,
-        );
+        let fallback = self.group_under(&frame, position);
+        self.app.workspace_mouse(target, drag_point, action, fallback);
         if what == Pointer::Right {
-            // A tab's menu opens a row below the tab (as in the TUI): placed from its cell; the
-            // others at the pointer.
-            let (px, py) = (
-                x.clamp(0, i32::from(u16::MAX)) as u16,
-                y.clamp(0, i32::from(u16::MAX)) as u16,
-            );
-            let on_tab = frame.layout.groups.iter().any(|g| g.bar.contains((px, py)));
-            self.menu_at = (self.app.context_menu.is_some() && !on_tab).then_some(position);
+            // A tab's menu opens just below the tab; the others at the pointer.
+            let tab = self.tab_under(&frame, position);
+            self.menu_at = self.app.context_menu.is_some().then(|| match tab {
+                Some(t) => point(t.bounds.origin.x, t.bounds.origin.y + t.bounds.size.height),
+                None => position,
+            });
         }
         self.turn(cx);
     }
@@ -773,25 +808,13 @@ impl Root {
         if matches!(kind, PointerKind::Down(_)) {
             window.focus(&self.focus, cx);
         }
-        let Some(frame) = self.frame.clone() else {
-            return;
-        };
-        let (x, ly) = state.local_cell(position);
-        let y = ly + i32::from(self.terminal_y);
-        let target = self.app.terminal_target(&state.view, x, ly);
+        let target = crate::terminal::target(&mut self.app, &state, position);
+        self.note_tab_hover(position, cx);
         self.set_pointer(&target, cx);
         let mut action = MouseAction::new(kind, clicks);
         action.modifiers = keys::modifiers(&modifiers);
-        self.app.workspace_mouse_with(
-            &frame.layout,
-            &frame.layouts,
-            None,
-            Some(&state.view),
-            self.terminal_y,
-            x,
-            y,
-            action,
-        );
+        let fallback = state.view.group_at(position).map(|g| g.id);
+        self.app.workspace_mouse(target, DragPoint::None, action, fallback);
         if !matches!(kind, PointerKind::Move { .. }) || self.app.redraw_pending() {
             self.turn(cx);
         }
@@ -804,36 +827,296 @@ impl Root {
         let Some(state) = self.terminal.clone() else {
             return;
         };
-        let Some(frame) = self.frame.clone() else {
+        if let Some(g) = state.view.groups.iter().find(|g| g.bar.contains(&position)) {
+            let step = (dx + dy) * style::TAB_WHEEL_STEP;
+            let scroll = self.tab_scroll.entry(g.id).or_insert(0.);
+            *scroll = (*scroll + step).clamp(0., g.max_scroll);
+            cx.notify();
+            self.turn(cx);
             return;
-        };
-        let (x, ly) = state.local_cell(position);
-        let y = ly + i32::from(self.terminal_y);
+        }
+        let target = crate::terminal::target(&mut self.app, &state, position);
         let action = MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
-        self.app.workspace_mouse_with(
-            &frame.layout,
-            &frame.layouts,
-            None,
-            Some(&state.view),
-            self.terminal_y,
-            x,
-            y,
-            action,
-        );
+        self.app.workspace_mouse(target, DragPoint::None, action, None);
         self.turn(cx);
     }
 
-    /// The terminal area's frame for a drag's resolution: the shown area's, or (while it is
-    /// hidden) a frame carrying only the strip a dragged shell would dock on.
-    fn terminal_drag_frame(&self) -> Option<TerminalFrame> {
-        if let Some(t) = &self.terminal {
-            Some(t.view.clone())
-        } else {
-            self.terminal_strip.map(|strip| TerminalFrame {
-                strip: Some(strip.into()),
-                ..TerminalFrame::default()
-            })
+    /// What the pointer at `position` is over: the terminal area's hit, else the editor's.
+    fn target_at(&mut self, frame: &Frame, position: Point<Pixels>, field_at: Option<usize>) -> MouseTarget {
+        if let Some(t) = &self.terminal
+            && t.bounds.contains(&position)
+        {
+            return crate::terminal::target(&mut self.app, t, position);
         }
+        frame.target(&mut self.app, position, field_at)
+    }
+
+    /// The group whose content holds `position` (either area), for a press on nothing.
+    fn group_under(&self, frame: &Frame, position: Point<Pixels>) -> Option<GroupId> {
+        if let Some(t) = &self.terminal
+            && t.bounds.contains(&position)
+            && let Some(g) = t.view.group_at(position)
+        {
+            return Some(g.id);
+        }
+        frame.area.group_at(position).map(|g| g.id)
+    }
+
+    /// The tab under `position` (either area).
+    fn tab_under(&self, frame: &Frame, position: Point<Pixels>) -> Option<TabGeom> {
+        let find = |groups: &[GroupGeom]| {
+            groups
+                .iter()
+                .find(|g| g.bar.contains(&position))
+                .and_then(|g| g.tabs.iter().find(|t| t.bounds.contains(&position)).cloned())
+        };
+        if let Some(t) = &self.terminal
+            && t.bounds.contains(&position)
+            && let Some(tab) = find(&t.view.groups)
+        {
+            return Some(tab);
+        }
+        find(&frame.area.groups)
+    }
+
+    /// Records the tab (and the bar) the pointer is over, asking for a frame when it changed.
+    fn note_tab_hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let find = |groups: &[GroupGeom]| {
+            groups.iter().find(|g| g.bar.contains(&position)).map(|g| {
+                (
+                    g.id,
+                    g.tabs
+                        .iter()
+                        .find(|t| t.bounds.contains(&position))
+                        .map(|t| (g.id, t.index)),
+                )
+            })
+        };
+        let hit = self.frame.as_ref().and_then(|f| find(&f.area.groups)).or_else(|| {
+            self.terminal
+                .as_ref()
+                .filter(|t| t.bounds.contains(&position))
+                .and_then(|t| find(&t.view.groups))
+        });
+        let (bar, hover) = match hit {
+            Some((bar, tab)) => (Some(bar), tab),
+            None => (None, None),
+        };
+        if bar != self.tab_bar_hover || hover != self.tab_hover {
+            self.tab_bar_hover = bar;
+            self.tab_hover = hover;
+            cx.notify();
+        }
+    }
+
+    /// The group whose tab bar holds `position`, and how far its strip may scroll.
+    fn bar_under(&self, frame: &Frame, position: Point<Pixels>) -> Option<(GroupId, f32)> {
+        let find = |groups: &[GroupGeom]| {
+            groups
+                .iter()
+                .find(|g| g.bar.contains(&position))
+                .map(|g| (g.id, g.max_scroll))
+        };
+        if let Some(t) = &self.terminal
+            && t.bounds.contains(&position)
+            && let Some(hit) = find(&t.view.groups)
+        {
+            return Some(hit);
+        }
+        find(&frame.area.groups)
+    }
+
+    /// What the drag in progress needs from `position`, resolved in pixels: a divider's ratio, a
+    /// scroll bar's thumb, a tab drop target, or a content point through the core.
+    fn drag_point_at(
+        &mut self,
+        frame: &Frame,
+        position: Point<Pixels>,
+        field_at: Option<usize>,
+        window: &Window,
+    ) -> DragPoint {
+        if self.app.mouse_taken() {
+            return DragPoint::None;
+        }
+        let Some(drag) = self.app.dragging() else {
+            return DragPoint::None;
+        };
+        match drag {
+            Drag::Divider(id) => {
+                let divider = frame.area.dividers.iter().find(|d| d.id == *id).or_else(|| {
+                    self.terminal
+                        .as_ref()
+                        .and_then(|t| t.view.dividers.iter().find(|d| d.id == *id))
+                });
+                let Some(d) = divider else {
+                    return DragPoint::None;
+                };
+                let (pos, start, len) = match d.dir {
+                    jed::gui::SplitDir::Right => (position.x, d.parent.origin.x, d.parent.size.width),
+                    jed::gui::SplitDir::Down => (position.y, d.parent.origin.y, d.parent.size.height),
+                };
+                let avail = (len - px(style::SASH_WIDTH)).max(px(1.));
+                DragPoint::Divider(((pos - start) / avail).clamp(0., 1.))
+            }
+            Drag::ScrollBar { target, .. } => self.scrollbar_point(frame, *target, position),
+            Drag::Field(_) => DragPoint::Field(field_at.unwrap_or(0)),
+            Drag::Tab(_) => self.tab_drag_point(frame, position),
+            Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column => {
+                let id = self.app.groups.active;
+                match frame.area.group(id) {
+                    Some(g) => {
+                        let (col, row) = frame.content_cell(g, position);
+                        self.app.content_drag_point(id, frame.layouts.get(id), col, row)
+                    }
+                    None => DragPoint::None,
+                }
+            }
+            Drag::Diff(id) | Drag::Hex(id) => match frame.area.group(*id) {
+                Some(g) => {
+                    let (col, row) = frame.content_cell(g, position);
+                    self.app.content_drag_point(*id, frame.layouts.get(*id), col, row)
+                }
+                None => DragPoint::None,
+            },
+            Drag::Terminal { run, .. } | Drag::Report { run } => {
+                let Some(id) = self.app.shell_group(*run) else {
+                    return DragPoint::None;
+                };
+                if let Some(g) = frame.area.group(id) {
+                    let (col, row) = frame.content_cell(g, position);
+                    self.app.content_drag_point(id, frame.layouts.get(id), col, row)
+                } else if let Some(t) = &self.terminal
+                    && let Some(g) = t.view.group(id)
+                {
+                    let (col, row) = t.content_cell(g, position);
+                    self.app.content_drag_point(id, t.layouts.get(id), col, row)
+                } else {
+                    DragPoint::None
+                }
+            }
+            Drag::TerminalBorder => {
+                let rows =
+                    (f32::from(window.viewport_size().height) / f32::from(frame.metrics.line_height)).floor() as u16;
+                let row = frame.window_cell_at(position).1.clamp(0, i32::from(u16::MAX)) as u16;
+                DragPoint::TerminalBorder {
+                    row,
+                    bottom: rows.saturating_sub(1),
+                }
+            }
+            _ => DragPoint::None,
+        }
+    }
+
+    /// The pointer along a scroll bar's track, from the group's content cell under it.
+    fn scrollbar_point(&self, frame: &Frame, target: ScrollTarget, position: Point<Pixels>) -> DragPoint {
+        let group = match target {
+            ScrollTarget::Group(g) | ScrollTarget::Columns(g) => g,
+            _ => return DragPoint::None,
+        };
+        let (bars, cell) = if let Some(g) = frame.area.group(group) {
+            (
+                frame.layouts.get(group).and_then(|h| h.bars.as_ref()),
+                frame.content_cell(g, position),
+            )
+        } else if let Some(t) = &self.terminal
+            && let Some(g) = t.view.group(group)
+        {
+            (
+                t.layouts.get(group).and_then(|h| h.bars.as_ref()),
+                t.content_cell(g, position),
+            )
+        } else {
+            return DragPoint::None;
+        };
+        let Some(bar) = bars.and_then(|b| b.bar(target)) else {
+            return DragPoint::None;
+        };
+        if matches!(target, ScrollTarget::Columns(_)) {
+            DragPoint::ScrollBar {
+                along: cell.0 - i32::from(bar.hit.track.x),
+                len: bar.hit.track.width,
+            }
+        } else {
+            DragPoint::ScrollBar {
+                along: cell.1 - i32::from(bar.hit.track.y),
+                len: bar.hit.track.height,
+            }
+        }
+    }
+
+    /// Where a dragged tab would land, from the pixel layout: a gap in a bar, or a group's
+    /// content (its edge band a split, its centre a move). `can_dock` filters the terminal area.
+    fn tab_drag_point(&self, frame: &Frame, position: Point<Pixels>) -> DragPoint {
+        let Some((from, shell)) = self.app.tab_drag_info() else {
+            return DragPoint::None;
+        };
+        // The hidden terminal area's strip: a shell dropped there shows the area and lands in it.
+        if shell && !self.app.ui.terminal_visible {
+            let (px, py) = frame.window_cell_at(position);
+            let local = py - i32::from(self.terminal_y);
+            if local >= 0
+                && self.terminal_strip.is_some_and(|r| {
+                    r.contains(jed::gui::Position {
+                        x: px.clamp(0, i32::from(u16::MAX)) as u16,
+                        y: local as u16,
+                    })
+                })
+            {
+                return DragPoint::Tab(Some(TabDrop::TerminalStrip));
+            }
+        }
+        // A bar: the gap between the tabs its midpoints fall either side of.
+        let bar = frame
+            .area
+            .groups
+            .iter()
+            .find(|g| g.bar.contains(&position))
+            .map(|g| (g.id, &g.tabs))
+            .or_else(|| {
+                self.terminal
+                    .as_ref()
+                    .filter(|t| t.bounds.contains(&position))
+                    .and_then(|t| {
+                        t.view
+                            .groups
+                            .iter()
+                            .find(|g| g.bar.contains(&position))
+                            .map(|g| (g.id, &g.tabs))
+                    })
+            });
+        if let Some((group, tabs)) = bar {
+            let index = jed::gui::jtui::split::gap_at(
+                tabs.iter().map(|t| {
+                    (
+                        t.index,
+                        f32::from(t.bounds.origin.x) as u16,
+                        f32::from(t.bounds.origin.x + t.bounds.size.width) as u16,
+                    )
+                }),
+                f32::from(position.x) as u16,
+            );
+            let target = TabDrop::TabBar { group, index };
+            return DragPoint::Tab(can_dock(from, group, shell).then_some(target));
+        }
+        // A group's content: the edge band splits, the centre moves the tab in.
+        let groups = frame
+            .area
+            .groups
+            .iter()
+            .chain(self.terminal.iter().flat_map(|t| t.view.groups.iter()));
+        for g in groups {
+            if !g.rect.contains(&position) {
+                continue;
+            }
+            if !can_dock(from, g.id, shell) {
+                return DragPoint::Tab(None);
+            }
+            return DragPoint::Tab(Some(TabDrop::Editor {
+                group: g.id,
+                side: edge_side(g, position),
+            }));
+        }
+        DragPoint::Tab(None)
     }
 
     /// Drops the typeset previews and sideways scrolls of groups not in `shown` (closed, or
@@ -1001,20 +1284,21 @@ impl Root {
             self.turn(cx);
             return;
         }
-        let (x, y) = frame.window_cell_at(position);
+        // The wheel over a tab bar moves the strip sideways in pixels.
+        if let Some((group, max_scroll)) = self.bar_under(&frame, position) {
+            let step = (dx + dy) * style::TAB_WHEEL_STEP;
+            let scroll = self.tab_scroll.entry(group).or_insert(0.);
+            *scroll = (*scroll + step).clamp(0., max_scroll);
+            cx.notify();
+            self.turn(cx);
+            return;
+        }
+        let field = self.app.find_dragging().or_else(|| frame.find_field_at(position));
+        let field_at = field.map(|f| self.field_offset(f, position));
+        let target = self.target_at(&frame, position, field_at);
         let mut action = MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
         action.modifiers = keys::modifiers(&modifiers);
-        let terminal = self.terminal_drag_frame();
-        self.app.workspace_mouse_with(
-            &frame.layout,
-            &frame.layouts,
-            None,
-            terminal.as_ref(),
-            self.terminal_y,
-            x,
-            y,
-            action,
-        );
+        self.app.workspace_mouse(target, DragPoint::None, action, None);
         self.turn(cx);
     }
 }
@@ -1273,15 +1557,33 @@ async fn run_loop(this: WeakEntity<Root>, cx: &mut AsyncApp, mut events: EventSo
 
 /// The editor area (window pixels) of group `g` when it shows a Markdown preview.
 fn markdown_area(frame: &Frame, g: GroupId) -> Option<Bounds<Pixels>> {
-    let gf = frame.layout.group(g)?;
-    (gf.content == jed::gui::GroupContent::Markdown)
-        .then(|| crate::editor::cell_bounds(frame.origin, &frame.metrics, gf.editor))
+    let geom = frame.area.group(g)?;
+    (geom.content == jed::gui::GroupContent::Markdown).then_some(geom.rect)
 }
 
 /// The group whose Markdown preview is under `position`, and its area.
 fn markdown_group_at(frame: &Frame, position: Point<Pixels>) -> Option<(GroupId, Bounds<Pixels>)> {
-    frame.layout.groups.iter().find_map(|gf| {
-        let area = markdown_area(frame, gf.id)?;
-        area.contains(&position).then_some((gf.id, area))
+    frame.area.groups.iter().find_map(|g| {
+        (g.content == jed::gui::GroupContent::Markdown && g.rect.contains(&position)).then_some((g.id, g.rect))
     })
+}
+
+/// Which edge of `g`'s content the point is in (the nearer quarter), or `None` for the centre.
+/// An edge whose dimension can't hold two minimum groups is no edge at all.
+fn edge_side(g: &GroupGeom, p: Point<Pixels>) -> Option<DropSide> {
+    let (w, m) = (g.rect.size.width, g.rect.size.height);
+    let (x, y) = (p.x - g.rect.origin.x, p.y - g.rect.origin.y);
+    let horizontal = w > px(2. * style::MIN_GROUP_W);
+    let vertical = m > px(2. * style::MIN_GROUP_H);
+    let (bw, bh) = (w / 4., m / 4.);
+    [
+        (DropSide::Left, x, horizontal, bw),
+        (DropSide::Right, w - x, horizontal, bw),
+        (DropSide::Up, y, vertical, bh),
+        (DropSide::Down, m - y, vertical, bh),
+    ]
+    .into_iter()
+    .filter(|&(_, distance, fits, band)| fits && distance <= band)
+    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+    .map(|(side, ..)| side)
 }

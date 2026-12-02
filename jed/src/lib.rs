@@ -102,6 +102,8 @@ mod gui_j_tests;
 #[cfg(test)]
 mod gui_k_tests;
 #[cfg(test)]
+mod gui_native_chrome_tests;
+#[cfg(test)]
 mod gui_pointer_input_a_tests;
 #[cfg(test)]
 mod gui_pointer_input_b_tests;
@@ -789,7 +791,7 @@ pub fn load() -> Result<Loaded, ExitCode> {
 /// targets and the types they mention. Everything else in this crate stays private; a new frontend
 /// need goes here. The frontend drives `App` like `run` does: `begin`, then per turn its input
 /// through `handle_event` / `workspace_mouse` (the pointer at a window cell), `Wake`s through
-/// `handle_wake`, `before_frame`, drawing from `workspace_frame` and `group_layout`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
+/// `handle_wake`, `before_frame`, drawing from `tree_view` / `tab_bar_model` / `group_content`, `after_frame`, `end_turn`; `shutdown` after `should_quit`.
 pub mod gui {
     /// The Markdown preview's block model (`markdown_blocks.rs`) and its span styles.
     pub mod markdown {
@@ -798,10 +800,11 @@ pub mod gui {
     }
     pub use crate::app::MarkdownView;
     pub use crate::app::{
-        ActivityItem, App, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent, GroupFrame,
-        GroupHits, GroupLayout, GroupLayouts, GroupRows, Mode, PanelPoint, SideBar, SideExplorer, SidePoint, SideScm,
-        SideTools, TerminalFrame, Wake, WorkspaceFrame,
+        ActivityItem, App, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent,
+        GroupContentFrame, GroupHits, GroupLayout, GroupLayouts, GroupRows, Mode, PanelPoint, PopupArea, SideBar,
+        SideExplorer, SidePoint, SideScm, SideTools, Wake,
     };
+    pub use crate::app::{TabDrop, bar_target, can_dock};
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
     pub use crate::code_action::BULB;
@@ -824,7 +827,7 @@ pub mod gui {
         ACTIVITY_WIDTH, CellRect, DiffHit, HexHit, ListHit, MIN_EDITOR_HEIGHT, MIN_EDITOR_WIDTH, MIN_PANEL_HEIGHT,
         MIN_SIDE_WIDTH, PanelTab, ScrollBarHit, ScrollTarget, SidePanel,
     };
-    pub use crate::layout::{Divider, GroupId};
+    pub use crate::layout::{Divider, DividerId, DropSide, GroupId, NodeView, SplitDir};
     pub use crate::mouse_target::*;
     pub use crate::overlay_rows::{
         CheatColumn, CheatLine, CheatView, KeysColumns, KeysPane, KeysRowView, LabelRun, PaletteRowView, PaletteView,
@@ -844,7 +847,7 @@ pub mod gui {
     pub use crate::search_view::Input as SearchInput;
     pub use crate::splash::{Item as SplashItem, items as splash_items};
     pub use crate::status_rows::StatusView;
-    pub use crate::tab_bar::{Keys, Op as TabOp, TERMINAL_KEYS, TabBar};
+    pub use crate::tab_bar::{Keys, Op as TabOp, TERMINAL_KEYS, TabBar, TabBarModel, TabItem, TabKind};
     pub use crate::term_rows::TermRows;
     /// The neutral mouse pointer shape (`OSC 22`'s vocabulary): a GUI maps it to its own cursor.
     pub use crate::terminal::Pointer;

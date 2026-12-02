@@ -16,7 +16,7 @@ use super::tab_drag::{DropArea, TabDrop, drop_in_areas};
 use crate::buffer::pos::{self, ByteIdx, DisplayCol};
 use crate::find::Field;
 use crate::group::Tab;
-use crate::layout::{Divider, GroupId, Hit, HitMap, PanelTab, ScrollTarget, SidePanel, SplitDir, task_area};
+use crate::layout::{GroupId, Hit, HitMap, PanelTab, ScrollTarget, SidePanel, SplitDir, task_area};
 use crate::mouse_target::*;
 use crate::search_view::Input;
 use crate::tasks::Run;
@@ -152,8 +152,7 @@ impl App {
                 .hits
                 .dividers
                 .get(i)
-                .cloned()
-                .map_or(MouseTarget::Nothing, MouseTarget::Divider),
+                .map_or(MouseTarget::Nothing, |d| MouseTarget::Divider(d.id())),
             Hit::Tab(g, i) => MouseTarget::Tab(g, i),
             Hit::TabClose(g, i) => MouseTarget::TabClose(g, i),
             Hit::TabBar(g) => MouseTarget::TabBar(g),
@@ -394,7 +393,7 @@ impl App {
     /// selecting text), else the terminal's own.
     pub(super) fn pointer_at(&self, x: u16, y: u16) -> Pointer {
         let p = Position { x, y };
-        let divider = |d: &Divider| match d.dir {
+        let divider = |dir: SplitDir| match dir {
             SplitDir::Right => Pointer::ColResize,
             SplitDir::Down => Pointer::RowResize,
         };
@@ -407,7 +406,7 @@ impl App {
                 | Drag::FileHistoryDivider
                 | Drag::ReviewDivider(_),
             ) => Pointer::RowResize,
-            Some(Drag::Divider(d)) => divider(d),
+            Some(Drag::Divider(id)) => divider(id.dir),
             // Selecting text keeps the I-beam wherever the pointer goes: in an editor, a diff
             // view's panes or a one-line input (where the I-beam showed before the press).
             Some(Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column | Drag::Diff(_) | Drag::Field(_)) => {
@@ -435,7 +434,7 @@ impl App {
                 Hit::PanelBorder | Hit::TerminalBorder | Hit::HistoryDivider | Hit::FileHistoryDivider => {
                     Pointer::RowResize
                 }
-                Hit::Divider(i) => self.hits.dividers.get(i).map_or(Pointer::Default, divider),
+                Hit::Divider(i) => self.hits.dividers.get(i).map_or(Pointer::Default, |d| divider(d.dir)),
                 Hit::Editor(g) => self.text_pointer_if(self.editor_text_at(g, p)),
                 Hit::SidePanel if self.review_divider_at(p) => Pointer::RowResize,
                 Hit::SidePanel => {
@@ -631,7 +630,12 @@ impl App {
                 row: y,
                 bottom: self.status_row(),
             },
-            Drag::Divider(d) => DragPoint::Divider(d.ratio_at(x, y)),
+            Drag::Divider(id) => self
+                .hits
+                .dividers
+                .iter()
+                .find(|d| d.id() == id)
+                .map_or(DragPoint::None, |d| DragPoint::Divider(d.ratio_at(x, y))),
             Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column => {
                 DragPoint::Text(self.text_point(self.groups.active, x, y, true))
             }

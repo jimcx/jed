@@ -1,8 +1,10 @@
-//! The tab bar as a neutral model: `tab_bar` lays a group's tabs out in a bar of cells and
-//! returns the paint operations (fills and clipped texts, each naming theme keys) and the hit
-//! data; `ui/tabs.rs` paints them into ratatui and jed-gui into gpui. See `ui/tabs.rs` for what
-//! the bar shows (dirty marks, deleted names, overflow arrows, the group number, the drop
-//! marker, the touch layout).
+//! The tab bar as a neutral model: `model` gives a group's `TabBarModel` (the tabs' ids, kinds,
+//! labels, descriptions, dirty / deleted marks and the bar's state) for a frontend that lays it
+//! out itself; `tab_bar` lays a group's tabs out in a bar of cells and returns the paint
+//! operations (fills and clipped texts, each naming theme keys) and the hit data, building its
+//! labels from the same items. `ui/tabs.rs` paints the TUI's cells. See it for what the bar shows
+//! (dirty marks, deleted names, overflow arrows, the group number, the drop marker, the touch
+//! layout).
 
 use jtui::tabs::TabMetrics;
 use ratatui::layout::Rect;
@@ -107,6 +109,171 @@ pub fn tab_width(name: &str, metrics: &TabMetrics) -> u16 {
     metrics.tab_width(name.width() as u16)
 }
 
+/// What a tab shows, for a frontend drawing its own icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabKind {
+    Text,
+    Diff,
+    Hex,
+    Markdown,
+    Shell,
+}
+
+/// One tab in a bar model: what a native frontend draws for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabItem {
+    pub index: usize,
+    pub kind: TabKind,
+    /// The tab's label: its file's name, a diff's title, `Preview name`, a shell's command.
+    pub title: String,
+    /// The parent folder, set only when another tab of the group has the same title (VS Code);
+    /// the terminal frontend ignores it.
+    pub description: Option<String>,
+    /// The file was deleted on disk (the terminal frontend appends ` (deleted)`).
+    pub deleted: bool,
+    pub dirty: bool,
+    /// A shell tab's state glyph's theme key.
+    pub mark: Option<&'static str>,
+    pub active: bool,
+}
+
+/// A group's tab bar as a model: the tabs in order and the bar's state. A frontend lays this
+/// out itself (the TUI in cells, jed-gui in pixels); it carries no cells.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TabBarModel {
+    pub tabs: Vec<TabItem>,
+    pub active: usize,
+    /// The focused group's active tab is bright; other groups' active tabs are dimmer.
+    pub active_group: bool,
+    /// The group's 1-based place in reading order (a terminal area's group: `TERMINAL_KEYS`), or
+    /// `None` with a single group.
+    pub number: Option<String>,
+    /// The gap a dragged tab would land in.
+    pub drop: Option<usize>,
+    /// The tab a finger has picked up (touch layout).
+    pub lifted: Option<usize>,
+}
+
+/// One tab's data before it becomes a [`TabItem`] or the TUI's `Label`.
+struct Item<'a> {
+    kind: TabKind,
+    title: String,
+    path: Option<&'a std::path::Path>,
+    deleted: bool,
+    dirty: bool,
+    mark: Option<&'static str>,
+}
+
+/// Every tab of `group`, in order.
+fn items<'a>(group: &'a Group, buffers: &'a Buffers) -> Vec<Item<'a>> {
+    group
+        .tabs
+        .iter()
+        .map(|t| match t {
+            Tab::Diff(d) => Item {
+                kind: TabKind::Diff,
+                title: d.title(),
+                path: Some(d.path.as_path()),
+                deleted: false,
+                dirty: false,
+                mark: None,
+            },
+            Tab::Hex(h) => Item {
+                kind: TabKind::Hex,
+                title: h.name(),
+                path: Some(h.path.as_path()),
+                deleted: h.deleted,
+                dirty: false,
+                mark: None,
+            },
+            Tab::Markdown(m) => Item {
+                kind: TabKind::Markdown,
+                title: m.title(),
+                path: m.path.as_deref(),
+                deleted: false,
+                dirty: false,
+                mark: None,
+            },
+            Tab::Shell(s) => Item {
+                kind: TabKind::Shell,
+                title: s.title.clone(),
+                path: None,
+                deleted: false,
+                dirty: false,
+                mark: Some(if !s.idle {
+                    "tab.shellRunning"
+                } else if s.error {
+                    "tab.shellError"
+                } else {
+                    "tab.shellIdle"
+                }),
+            },
+            Tab::Text(t) => {
+                let buf = buffers.get(t.buffer);
+                Item {
+                    kind: TabKind::Text,
+                    title: buf.map(|b| b.name()).unwrap_or_default(),
+                    path: buf.map(|b| b.path.as_path()),
+                    deleted: buf.is_some_and(|b| b.deleted),
+                    dirty: buf.is_some_and(|b| b.is_dirty()),
+                    mark: None,
+                }
+            }
+        })
+        .collect()
+}
+
+/// The parent folder shown for a tab whose title another tab shares (VS Code's description).
+fn description(path: &std::path::Path) -> Option<String> {
+    path.parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+}
+
+/// A group's tab bar model. `active_group`: this is the focused group; `drop`: the gap a
+/// dragged tab would land in; `number`: the group's label (see [`TabBarModel::number`]);
+/// `lifted`: the tab a finger has picked up.
+pub fn model(
+    group: &Group,
+    buffers: &Buffers,
+    active_group: bool,
+    drop: Option<usize>,
+    number: Option<String>,
+    lifted: Option<usize>,
+) -> TabBarModel {
+    let items = items(group, buffers);
+    // Titles that more than one tab shares: their tabs show the parent folder (VS Code).
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for item in &items {
+        *counts.entry(item.title.clone()).or_default() += 1;
+    }
+    let active = group.active;
+    TabBarModel {
+        tabs: items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| TabItem {
+                description: item
+                    .path
+                    .filter(|_| counts.get(&item.title).copied().unwrap_or(0) > 1)
+                    .and_then(description),
+                index,
+                kind: item.kind,
+                title: item.title,
+                deleted: item.deleted,
+                dirty: item.dirty,
+                mark: item.mark,
+                active: index == active,
+            })
+            .collect(),
+        active,
+        active_group,
+        number,
+        drop,
+        lifted,
+    }
+}
+
 /// One tab's label: its text, and how it is marked.
 struct Label {
     name: String,
@@ -118,63 +285,18 @@ struct Label {
 
 /// Label of every tab of `group`.
 fn labels(group: &Group, buffers: &Buffers) -> Vec<Label> {
-    group
-        .tabs
-        .iter()
-        .map(|t| match t {
-            // A diff tab: `name (Working Tree)`.
-            Tab::Diff(d) => Label {
-                name: d.title(),
-                dirty: false,
-                deleted: false,
-                mark: None,
-            },
-            // A hex tab: its file's name, never dirty.
-            Tab::Hex(h) => {
-                let mut name = h.name();
-                if h.deleted {
-                    name.push_str(" (deleted)");
-                }
-                Label {
-                    name,
-                    dirty: false,
-                    deleted: h.deleted,
-                    mark: None,
-                }
+    items(group, buffers)
+        .into_iter()
+        .map(|item| {
+            let mut name = item.title;
+            if item.deleted {
+                name.push_str(" (deleted)");
             }
-            // A Markdown preview: `Preview name`, never dirty.
-            Tab::Markdown(m) => Label {
-                name: m.title(),
-                dirty: false,
-                deleted: false,
-                mark: None,
-            },
-            // A shell tab: the command that runs (or the shell) and its state glyph, never dirty.
-            Tab::Shell(s) => Label {
-                name: s.title.clone(),
-                dirty: false,
-                deleted: false,
-                mark: Some(if !s.idle {
-                    "tab.shellRunning"
-                } else if s.error {
-                    "tab.shellError"
-                } else {
-                    "tab.shellIdle"
-                }),
-            },
-            Tab::Text(t) => {
-                let buf = buffers.get(t.buffer);
-                let deleted = buf.is_some_and(|b| b.deleted);
-                let mut name = buf.map(|b| b.name()).unwrap_or_default();
-                if deleted {
-                    name.push_str(" (deleted)");
-                }
-                Label {
-                    name,
-                    dirty: buf.is_some_and(|b| b.is_dirty()),
-                    deleted,
-                    mark: None,
-                }
+            Label {
+                name,
+                dirty: item.dirty,
+                deleted: item.deleted,
+                mark: item.mark,
             }
         })
         .collect()

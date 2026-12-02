@@ -1,4 +1,4 @@
-//! The split tree: a binary tree of splits with groups at the leaves, laid out into areas and dividers.
+//! The split tree: a binary tree of splits with groups at the leaves, laid out into areas and dividers. `DividerId` names a split (its tree path, tree and direction) for a frontend that lays the tree out in its own units; `SplitTree::view` is the read-only tree (`NodeView`) it recurses over, and `set_ratio` moves a split by its id. `layout` stays the terminal UI's cell layout.
 
 use ratatui::layout::{Position, Rect};
 
@@ -10,7 +10,7 @@ pub const MIN_GROUP_WIDTH: u16 = 12;
 pub const MIN_GROUP_HEIGHT: u16 = 4;
 
 /// Which way a split lays out its two halves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SplitDir {
     /// Side by side, with a vertical divider.
@@ -52,6 +52,17 @@ impl Node {
     }
 }
 
+/// A split's identity: its place in the tree and which way it divides. A frontend that lays
+/// the tree out in its own units carries this instead of the divider's cells.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DividerId {
+    /// Path from the root to the split: false = first half, true = second.
+    pub path: Vec<bool>,
+    /// Set for the app's secondary tree (the terminal area) rather than the main one.
+    pub terminal: bool,
+    pub dir: SplitDir,
+}
+
 /// A divider between the two halves of a split, as drawn in the last layout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Divider {
@@ -66,6 +77,15 @@ pub struct Divider {
 }
 
 impl Divider {
+    /// This divider's identity: its tree path, the tree it belongs to and its direction.
+    pub fn id(&self) -> DividerId {
+        DividerId {
+            path: self.path.clone(),
+            terminal: self.terminal,
+            dir: self.dir,
+        }
+    }
+
     /// The ratio that puts this divider at the mouse position.
     pub fn ratio_at(&self, x: u16, y: u16) -> f32 {
         let (pos, start, len) = match self.dir {
@@ -75,6 +95,21 @@ impl Divider {
         let avail = len.saturating_sub(1).max(1) as f32;
         (pos.saturating_sub(start) as f32 / avail).clamp(0.0, 1.0)
     }
+}
+
+/// A read-only view of a split tree, for a frontend that lays it out in its own units: a leaf's
+/// group or a split with its direction, ratio and tree path (for the divider's [`DividerId`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum NodeView {
+    Leaf(GroupId),
+    Split {
+        dir: SplitDir,
+        ratio: f32,
+        /// Path from the root to this split: false = first half, true = second.
+        path: Vec<bool>,
+        a: Box<NodeView>,
+        b: Box<NodeView>,
+    },
 }
 
 /// The layout of editor groups: a binary tree of splits with groups at the leaves. Serialized
@@ -224,10 +259,35 @@ impl SplitTree {
         walk(&mut self.root);
     }
 
-    /// Moves a divider (from `layout`). The layout keeps groups at their minimum size.
-    pub fn set_ratio(&mut self, divider: &Divider, ratio: f32) {
+    /// The tree read-only, for a frontend laying it out in its own units (`jed-gui` in pixels).
+    pub fn view(&self) -> NodeView {
+        fn walk(n: &Node, path: &mut Vec<bool>) -> NodeView {
+            match n {
+                Node::Leaf(g) => NodeView::Leaf(*g),
+                Node::Split { dir, ratio, a, b } => {
+                    path.push(false);
+                    let a = Box::new(walk(a, path));
+                    path.pop();
+                    path.push(true);
+                    let b = Box::new(walk(b, path));
+                    path.pop();
+                    NodeView::Split {
+                        dir: *dir,
+                        ratio: *ratio,
+                        path: path.clone(),
+                        a,
+                        b,
+                    }
+                }
+            }
+        }
+        walk(&self.root, &mut Vec::new())
+    }
+
+    /// Moves the divider `id` (from any layout): its split's ratio. Unknown paths change nothing.
+    pub fn set_ratio(&mut self, id: &DividerId, ratio: f32) {
         let mut n = &mut self.root;
-        for &second in &divider.path {
+        for &second in &id.path {
             let Node::Split { a, b, .. } = n else { return };
             n = if second { b } else { a };
         }
@@ -405,11 +465,11 @@ mod tests {
         t.split(0, SplitDir::Right, 1);
         let area = Rect::new(0, 0, 101, 20);
         let div = t.layout(area).1[0].clone();
-        t.set_ratio(&div, div.ratio_at(30, 5));
+        t.set_ratio(&div.id(), div.ratio_at(30, 5));
         assert_eq!(t.layout(area).0[0].1.width, 30);
-        t.set_ratio(&div, div.ratio_at(1, 5));
+        t.set_ratio(&div.id(), div.ratio_at(1, 5));
         assert_eq!(t.layout(area).0[0].1.width, MIN_GROUP_WIDTH);
-        t.set_ratio(&div, div.ratio_at(100, 5));
+        t.set_ratio(&div.id(), div.ratio_at(100, 5));
         assert_eq!(t.layout(area).0[1].1.width, MIN_GROUP_WIDTH);
     }
 

@@ -49,7 +49,7 @@ pub enum TabDrop {
 /// Whether a tab dragged out of group `from` (`shell`: it is a terminal) may land in group `to`.
 /// Only terminals dock in the terminal area, from the area or an editor group; a terminal may
 /// drop on any editor group.
-pub(super) fn can_dock(from: GroupId, to: GroupId, shell: bool) -> bool {
+pub fn can_dock(from: GroupId, to: GroupId, shell: bool) -> bool {
     !is_terminal_group(to) || is_terminal_group(from) || shell
 }
 

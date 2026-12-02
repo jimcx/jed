@@ -216,6 +216,8 @@ fn own_entries() -> Vec<(&'static str, Neutral)> {
     vec![
         // A tab a finger has held down and picked up (touch layout).
         ("tab.lifted", fg_bg(0xFFFFFF, 0x0E639C)),
+        // The 1 px separator between adjacent tabs (VS Code's `tab.border`).
+        ("tab.border", Neutral::new().bg(c(0x252526))),
         ("editor", fg_bg(0xD4D4D4, 0x1E1E1E)),
         ("editor.lineHighlight", Neutral::new().bg(c(0x2A2D2E))),
         // The GUI's primary cursor (a terminal draws its own).

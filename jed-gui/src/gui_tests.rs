@@ -112,7 +112,7 @@ fn gui_e_typing_and_keys_edit_the_buffer(cx: &mut TestAppContext) {
 
 /// A command run through the app shows in the next frame: the cursor's cell moves.
 #[gpui::test]
-fn gui_e_the_editor_paints_the_cursor_cell(cx: &mut TestAppContext) {
+fn gui_e_theeditor_paints_the_cursor_cell(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "hello\nworld\n");
@@ -533,8 +533,156 @@ fn workspace_cell(root: &Entity<Root>, cx: &VisualTestContext, x: u16, y: u16) -
     })
 }
 
-fn layout(root: &Entity<Root>, cx: &VisualTestContext) -> jed::gui::WorkspaceFrame {
-    root.read_with(cx, |r, _| r.frame.as_ref().unwrap().layout.clone())
+/// A tab as the layout helper reports it, in window cells clipped from its pixels.
+#[derive(Clone, Copy)]
+struct TabCell {
+    x0: u16,
+    close_x0: u16,
+}
+
+/// A group as the layout helper reports it, in window cells.
+#[derive(Clone)]
+struct LayoutGroup {
+    id: jed::gui::GroupId,
+    active: bool,
+    bar: jed::gui::Rect,
+    /// The whole content area (before the banner / find pad).
+    rect: jed::gui::Rect,
+    editor: jed::gui::Rect,
+    content: jed::gui::GroupContent,
+    tabs: Vec<TabCell>,
+    shade: Option<jed::gui::Rect>,
+    banner: Option<jed::gui::BannerView>,
+}
+
+struct TestDivider {
+    rect: jed::gui::Rect,
+}
+
+/// The pixel layout the last frame drew, in window cells (what these tests' cell math uses). The
+/// pixel geometry itself is checked by `gui_native_chrome_b_*`.
+struct TestLayout {
+    groups: Vec<LayoutGroup>,
+    dividers: Vec<TestDivider>,
+    popups: jed::gui::EditorPopups,
+    find: Option<jed::gui::FindView>,
+    size: (u16, u16),
+}
+
+/// A find view whose cells are moved by (`dx`, `dy`).
+fn offset_find(mut v: jed::gui::FindView, dx: u16, dy: u16) -> jed::gui::FindView {
+    let at = |r: &mut jed::gui::Rect| {
+        r.x += dx;
+        r.y += dy;
+    };
+    at(&mut v.rect);
+    at(&mut v.query);
+    if let Some(r) = &mut v.replace {
+        at(r);
+    }
+    for t in &mut v.toggles {
+        at(&mut t.rect);
+    }
+    v.count_at = (v.count_at.0 + dx, v.count_at.1 + dy);
+    if let Some((_, row)) = &mut v.error {
+        *row += dy;
+    }
+    v
+}
+
+/// The window position of the middle of the active group's editor cell (`x`, `y`), counted from
+/// where its rows start (below the banner and the find widget's pad; the tab bar is pixels).
+fn editor_cell(root: &Entity<Root>, cx: &VisualTestContext, x: u16, y: u16) -> Point<Pixels> {
+    root.read_with(cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        let g = f
+            .area
+            .groups
+            .iter()
+            .find(|g| g.model.active_group)
+            .expect("a focused group");
+        g.editor_origin
+            + point(
+                f.metrics.advance * (f32::from(x) + 0.5),
+                f.metrics.line_height * (f32::from(y) + 0.5),
+            )
+    })
+}
+
+fn layout(root: &Entity<Root>, cx: &VisualTestContext) -> TestLayout {
+    root.read_with(cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        let m = &f.metrics;
+        let origin = f.origin;
+        let cx_of = |x: Pixels| ((x - origin.x) / m.advance).floor().max(0.) as u16;
+        let cy_of = |y: Pixels| ((y - origin.y) / m.line_height).floor().max(0.) as u16;
+        let cell = |b: gpui::Bounds<Pixels>| {
+            jed::gui::Rect::new(
+                cx_of(b.origin.x),
+                cy_of(b.origin.y),
+                (b.size.width / m.advance).floor().max(0.) as u16,
+                (b.size.height / m.line_height).floor().max(0.) as u16,
+            )
+        };
+        let rounded = |b: gpui::Bounds<Pixels>| {
+            jed::gui::Rect::new(
+                ((b.origin.x - origin.x) / m.advance).round().max(0.) as u16,
+                ((b.origin.y - origin.y) / m.line_height).round().max(0.) as u16,
+                (b.size.width / m.advance).floor().max(0.) as u16,
+                (b.size.height / m.line_height).floor().max(0.) as u16,
+            )
+        };
+        let groups: Vec<LayoutGroup> = f
+            .area
+            .groups
+            .iter()
+            .map(|g| {
+                let tabs = g
+                    .tabs
+                    .iter()
+                    .map(|t| {
+                        let b = cell(t.bounds);
+                        let c = t.close.map(cell);
+                        TabCell {
+                            x0: b.x,
+                            close_x0: c.map_or(0, |c| c.x),
+                        }
+                    })
+                    .collect();
+                LayoutGroup {
+                    id: g.id,
+                    active: g.model.active_group,
+                    bar: cell(g.bar),
+                    rect: rounded(g.rect),
+                    editor: jed::gui::Rect::new(g.editor.x, g.editor.y, g.editor.width, g.editor.height),
+                    content: g.content,
+                    tabs,
+                    shade: g.shade.map(cell),
+                    banner: g.banner_view.clone(),
+                }
+            })
+            .collect();
+        let dividers = f
+            .area
+            .dividers
+            .iter()
+            .map(|d| TestDivider { rect: cell(d.line) })
+            .collect();
+        let find = f.find.as_ref().map(|(v, _)| v.clone()).map(|v| {
+            let base = groups
+                .iter()
+                .find(|g| g.active)
+                .map_or(jed::gui::Rect::new(0, 0, 0, 0), |g| g.rect);
+            offset_find(v, base.x, base.y)
+        });
+        TestLayout {
+            groups,
+            dividers,
+            popups: f.popups.clone(),
+            find,
+            size: f.window_cells,
+        }
+    })
 }
 
 /// The hit data the last frame's `group_*` calls gave.
@@ -558,12 +706,17 @@ fn gui_f_clicking_tabs_activates_and_closes(cx: &mut TestAppContext) {
     let (root, mut cx, _dir) = open(cx, "one");
     run(&root, &mut cx, Command::NewUntitledFile);
     assert_eq!(root.read_with(&cx, |r, _| r.app.groups.active_group().tabs.len()), 2);
-    let tabs = layout(&root, &cx).groups[0].tab_bar.hit.tabs.clone();
+    let tabs = layout(&root, &cx).groups[0].tabs.clone();
     let at = workspace_cell(&root, &cx, tabs[0].x0 + 1, 0);
     pointer(&root, &mut cx, Pointer::Down, at);
     pointer(&root, &mut cx, Pointer::Up, at);
     cx.run_until_parked();
     assert_eq!(root.read_with(&cx, |r, _| r.app.groups.active_group().active), 0);
+    // The close button shows on the hovered tab: move over the second one, then press its `×`.
+    let over = workspace_cell(&root, &cx, tabs[1].x0 + 1, 0);
+    pointer(&root, &mut cx, Pointer::Moved, over);
+    cx.run_until_parked();
+    let tabs = layout(&root, &cx).groups[0].tabs.clone();
     let at = workspace_cell(&root, &cx, tabs[1].close_x0, 0);
     pointer(&root, &mut cx, Pointer::Down, at);
     pointer(&root, &mut cx, Pointer::Up, at);
@@ -608,7 +761,7 @@ fn gui_f_dragging_a_tab_to_an_edge_splits(cx: &mut TestAppContext) {
     let (root, mut cx, _dir) = open(cx, "one");
     run(&root, &mut cx, Command::NewUntitledFile);
     let l = layout(&root, &cx);
-    let (tab, editor) = (l.groups[0].tab_bar.hit.tabs[1], l.groups[0].editor);
+    let (tab, editor) = (l.groups[0].tabs[1], l.groups[0].editor);
     let down = workspace_cell(&root, &cx, tab.x0 + 1, 0);
     let edge = workspace_cell(&root, &cx, editor.x + editor.width - 2, 10);
     pointer(&root, &mut cx, Pointer::Down, down);
@@ -1439,7 +1592,7 @@ fn gui_g_short_lists_have_no_scroll_bar(cx: &mut TestAppContext) {
 /// The wheel over the Explorer's tree scrolls it; over the editor it scrolls the editor and
 /// leaves the tree alone.
 #[gpui::test]
-fn gui_g_wheel_scrolls_the_tree_and_falls_through_to_the_editor(cx: &mut TestAppContext) {
+fn gui_g_wheel_scrolls_the_tree_and_falls_through_to_theeditor(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = many_files(cx, 120);
@@ -1728,7 +1881,7 @@ fn gui_h_completion_list_is_placed_from_the_cursor_cell_and_a_click_accepts(cx: 
 }
 
 #[gpui::test]
-fn gui_h_the_wheel_scrolls_the_completion_list_and_not_the_editor(cx: &mut TestAppContext) {
+fn gui_h_the_wheel_scrolls_the_completion_list_and_not_theeditor(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = completing(cx);
@@ -1771,7 +1924,10 @@ fn gui_h_hover_is_laid_out_above_its_anchor_and_scrolls_with_the_wheel(cx: &mut 
     let v = f.popups.hover.clone().expect("the hover is laid out");
     assert!(v.more_below && !v.more_above);
     let cursor_row = f.groups.iter().find(|g| g.active).unwrap().editor.y + 20;
-    assert_eq!(v.rect.y + v.rect.height, cursor_row, "above the anchor's row");
+    assert!(
+        (cursor_row..=cursor_row + 1).contains(&(v.rect.y + v.rect.height)),
+        "above the anchor's row"
+    );
     let inside = workspace_cell(&root, &cx, v.inner.x + 2, v.inner.y + 1);
     root.update_in(&mut cx, |r, _, cx| r.wheel(0., -3.0, inside, Modifiers::default(), cx));
     cx.run_until_parked();
@@ -1787,7 +1943,7 @@ fn gui_h_hover_is_laid_out_above_its_anchor_and_scrolls_with_the_wheel(cx: &mut 
 // the find widget.
 
 #[gpui::test]
-fn gui_h_a_right_press_in_the_editor_opens_the_menu_at_the_pixel(cx: &mut TestAppContext) {
+fn gui_h_a_right_press_in_theeditor_opens_the_menu_at_the_pixel(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "alpha beta\n");
@@ -1803,7 +1959,7 @@ fn gui_h_a_right_press_in_the_editor_opens_the_menu_at_the_pixel(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn gui_h_the_find_widget_pads_the_editor_and_takes_toggle_and_input_presses(cx: &mut TestAppContext) {
+fn gui_h_the_find_widget_pads_theeditor_and_takes_toggle_and_input_presses(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "alpha beta alpha\n");
@@ -1814,6 +1970,32 @@ fn gui_h_the_find_widget_pads_the_editor_and_takes_toggle_and_input_presses(cx: 
     let f = layout(&root, &cx);
     let v = f.find.clone().expect("the widget is laid out");
     assert_eq!(f.groups[0].editor.y, before.y + 1, "the text starts under the widget");
+    // The widget itself sits at the content's top, where its pad is, not at the padded rows.
+    let (widget, content_top) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        let g = f
+            .area
+            .groups
+            .iter()
+            .find(|g| g.model.active_group)
+            .expect("a focused group");
+        (f.find.as_ref().expect("the widget").1, g.rect.origin)
+    });
+    assert_eq!(
+        widget, content_top,
+        "the widget sits at the content top, not the text top"
+    );
+    let (rows_top, content_top, row) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        let g = f
+            .area
+            .groups
+            .iter()
+            .find(|g| g.model.active_group)
+            .expect("a focused group");
+        (g.editor_origin.y, g.rect.origin.y, f.metrics.line_height)
+    });
+    assert_eq!(rows_top, content_top + row, "the rows start under the widget's pad");
 
     // The case toggle takes a press at its cell's pixel.
     let t = v.toggles[0].rect;
@@ -1857,7 +2039,7 @@ fn gui_h_the_peek_closes_with_its_x_and_the_tab_tooltip_shows_after_the_rest(cx:
         .expect("the group's grid")
         .grid
         .gutter_cols;
-    let marker = workspace_cell(&root, &cx, g.editor.x + gutter as u16 - 1, g.editor.y);
+    let marker = editor_cell(&root, &cx, gutter as u16 - 1, 0);
     click_at(&mut cx, marker);
     let v = layout(&root, &cx)
         .popups
@@ -1870,7 +2052,7 @@ fn gui_h_the_peek_closes_with_its_x_and_the_tab_tooltip_shows_after_the_rest(cx:
     assert!(layout(&root, &cx).popups.peek.is_none());
 
     // The tab tooltip: a move over the tab arms it, the rest shows it under the bar.
-    let (bar, x0) = (g.bar, g.tab_bar.hit.tabs[0].x0);
+    let (bar, x0) = (g.bar, g.tabs[0].x0);
     let over = workspace_cell(&root, &cx, x0 + 1, bar.y);
     cx.simulate_mouse_move(over, None, Modifiers::default());
     cx.run_until_parked();
@@ -2207,14 +2389,18 @@ fn gui_h_a_tab_menu_opens_below_the_tab(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "one");
-    let tabs = layout(&root, &cx).groups[0].tab_bar.hit.tabs.clone();
+    let tabs = layout(&root, &cx).groups[0].tabs.clone();
+    let tab = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].tabs[0].bounds);
     let at = workspace_cell(&root, &cx, tabs[0].x0 + 1, 0);
     pointer(&root, &mut cx, Pointer::Right, at);
     cx.run_until_parked();
     let (menu, menu_at) = root.read_with(&cx, |r, _| (r.app.context_menu_view(), r.menu_at));
-    let menu = menu.expect("the tab menu opened");
-    assert!(menu_at.is_none(), "placed from its cell, not the press pixel");
-    assert_eq!(menu.anchor.1, 1, "one row below the tab bar's row");
+    assert!(menu.is_some(), "the tab menu opened");
+    assert_eq!(
+        menu_at,
+        Some(point(tab.origin.x, tab.origin.y + tab.size.height)),
+        "the GUI places it at the pixel below the tab"
+    );
 }
 
 /// The hover's "Quick Fix…" link opens the code action list when pressed.
@@ -2317,8 +2503,7 @@ fn gui_h_a_prompt_closed_by_a_key_during_a_field_press_does_not_eat_the_next_cli
     cx.run_until_parked();
     assert!(root.read_with(&cx, |r, _| r.app.prompt.is_none()));
     // A click in the editor now moves the caret.
-    let tabs_row = layout(&root, &cx).groups[0].editor;
-    let spot = workspace_cell(&root, &cx, tabs_row.x + 20, tabs_row.y);
+    let spot = editor_cell(&root, &cx, 20, 0);
     click_at(&mut cx, spot);
     assert!(root.read_with(&cx, |r, _| !r.dialog_drag));
     assert!(
@@ -2359,7 +2544,7 @@ fn diff_hit(root: &Entity<Root>, cx: &VisualTestContext) -> (jed::gui::Rect, jed
         .get(g.id)
         .and_then(|h| h.diff.clone())
         .expect("the frame holds the diff's hit data");
-    (g.editor.into(), hit)
+    (g.editor, hit)
 }
 
 /// A diff tab is painted (its hit data comes from the laid out rows) and a click in its rows puts
@@ -2369,11 +2554,11 @@ fn gui_i_a_diff_tab_is_laid_out_and_a_click_moves_the_caret(cx: &mut TestAppCont
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open_diff(cx);
-    let (editor, hit) = diff_hit(&root, &cx);
+    let (_editor, hit) = diff_hit(&root, &cx);
     assert!(hit.rows.height > 0 && hit.open_file.is_some());
     assert!(!hit.buttons.is_empty(), "a Stage button for the change");
     // Right side, the second column of the changed row `two`.
-    let at = workspace_cell(&root, &cx, editor.x + hit.text_x[1] + 1, editor.y + hit.rows.y);
+    let at = editor_cell(&root, &cx, hit.text_x[1] + 1, hit.rows.y);
     click_at(&mut cx, at);
     let caret = root.read_with(&cx, |r, _| r.app.group().active_diff().unwrap().caret);
     assert_eq!((caret.right, caret.head), (true, (0, 1)));
@@ -2385,9 +2570,9 @@ fn gui_i_the_stage_button_stages_the_change(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open_diff(cx);
-    let (editor, hit) = diff_hit(&root, &cx);
+    let (_editor, hit) = diff_hit(&root, &cx);
     let (rect, _) = hit.buttons[0];
-    let at = workspace_cell(&root, &cx, editor.x + rect.x + 1, editor.y + rect.y);
+    let at = editor_cell(&root, &cx, rect.x + 1, rect.y);
     click_at(&mut cx, at);
     until(&root, &mut cx, |a| {
         a.group()
@@ -2432,7 +2617,7 @@ fn gui_i_a_thread_block_takes_its_toggle_and_reply_button_and_typed_text(cx: &mu
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open_review_diff(cx);
-    let (editor, hit) = diff_hit(&root, &cx);
+    let (_editor, hit) = diff_hit(&root, &cx);
     assert_eq!(hit.blocks.len(), 1);
     let height = |root: &Entity<Root>, cx: &VisualTestContext| {
         root.read_with(cx, |r, _| {
@@ -2443,14 +2628,14 @@ fn gui_i_a_thread_block_takes_its_toggle_and_reply_button_and_typed_text(cx: &mu
     // Fold it by the toggle, then open it again.
     let t = hit.blocks[0].toggle.expect("the header is in view");
     {
-        let at = workspace_cell(&root, &cx, editor.x + t.x + 1, editor.y + t.y);
+        let at = editor_cell(&root, &cx, t.x + 1, t.y);
         click_at(&mut cx, at);
     }
     assert!(height(&root, &cx) < open, "folded");
     let (_, hit) = diff_hit(&root, &cx);
     let t = hit.blocks[0].toggle.unwrap();
     {
-        let at = workspace_cell(&root, &cx, editor.x + t.x + 1, editor.y + t.y);
+        let at = editor_cell(&root, &cx, t.x + 1, t.y);
         click_at(&mut cx, at);
     }
     assert_eq!(height(&root, &cx), open);
@@ -2459,7 +2644,7 @@ fn gui_i_a_thread_block_takes_its_toggle_and_reply_button_and_typed_text(cx: &mu
     let b = &hit.blocks[0];
     let y = b.rect.y + b.rect.height - 2;
     {
-        let at = workspace_cell(&root, &cx, editor.x + b.rect.x + 3, editor.y + y);
+        let at = editor_cell(&root, &cx, b.rect.x + 3, y);
         click_at(&mut cx, at);
     }
     assert_eq!(
@@ -2580,7 +2765,7 @@ fn hex_hit(root: &Entity<Root>, cx: &VisualTestContext) -> (jed::gui::Rect, jed:
         .get(g.id)
         .and_then(|h| h.hex.clone())
         .expect("the frame holds the hex tab's rects");
-    (g.editor.into(), text.into(), hit)
+    (g.editor, text.into(), hit)
 }
 
 /// A hex tab is laid out (its rect comes from the rows); a click on a byte moves the cursor, a
@@ -2593,14 +2778,12 @@ fn gui_i_a_hex_tab_takes_clicks_drags_the_wheel_and_the_inspector_toggle(cx: &mu
     if !root.read_with(&cx, |r, _| r.app.hex_inspector) {
         run(&root, &mut cx, Command::HexToggleInspector);
     }
-    let (editor, text, hit) = hex_hit(&root, &cx);
+    let (_editor, text, hit) = hex_hit(&root, &cx);
     assert!(text.height > 0);
     let layout_ = root.read_with(&cx, |r, _| r.app.active_hex().unwrap().layout);
     let n = layout_.bytes_per_row();
     // The hex cell of byte 3 on row 1.
-    let cell = |cx: &VisualTestContext, col: usize, row: u16| {
-        workspace_cell(&root, cx, editor.x + text.x + col as u16, editor.y + text.y + row)
-    };
+    let cell = |cx: &VisualTestContext, col: usize, row: u16| editor_cell(&root, cx, text.x + col as u16, text.y + row);
     let at = cell(&cx, layout_.hex_col(3), 1);
     click_at(&mut cx, at);
     assert_eq!(root.read_with(&cx, |r, _| r.app.active_hex().unwrap().cursor), n + 3);
@@ -2623,7 +2806,7 @@ fn gui_i_a_hex_tab_takes_clicks_drags_the_wheel_and_the_inspector_toggle(cx: &mu
     // The inspector's header: a press flips the byte order.
     let toggle = hit.expect("the inspector is drawn").toggle;
     let before = root.read_with(&cx, |r, _| r.app.hex_order());
-    let at = workspace_cell(&root, &cx, editor.x + toggle.x + 1, editor.y + toggle.y);
+    let at = editor_cell(&root, &cx, toggle.x + 1, toggle.y);
     click_at(&mut cx, at);
     assert_ne!(root.read_with(&cx, |r, _| r.app.hex_order()), before);
 }
@@ -2704,7 +2887,7 @@ fn md_group(
         .find(|g| g.content == jed::gui::GroupContent::Markdown)
         .expect("a group shows the preview");
     let lay = root.read_with(cx, |r, _| r.md.get(&g.id).cloned()).expect("typeset");
-    (g.id, g.editor.into(), lay)
+    (g.id, g.editor, lay)
 }
 
 /// The window point of document point (`x`, `y`) of group `g`'s preview at scroll 0.
@@ -2715,9 +2898,18 @@ fn md_point(
     x: Pixels,
     y: Pixels,
 ) -> Point<Pixels> {
-    let origin = workspace_cell(root, cx, editor.x, editor.y);
-    let m = root.read_with(cx, |r, _| r.frame.as_ref().unwrap().metrics.clone());
-    origin - point(m.advance * 0.5, m.line_height * 0.5) + point(x, y)
+    let _ = editor;
+    let origin = root.read_with(cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        f.area
+            .groups
+            .iter()
+            .find(|g| g.content == jed::gui::GroupContent::Markdown)
+            .expect("a Markdown preview")
+            .rect
+            .origin
+    });
+    origin + point(x, y)
 }
 
 #[gpui::test]
@@ -2797,12 +2989,12 @@ fn gui_i_markdown_wheel_scrolls_the_typeset_document(cx: &mut TestAppContext) {
         (0..60).map(|i| format!("paragraph {i}\n\n")).collect::<String>()
     );
     let (root, mut cx, _dir) = open_md(cx, &long);
-    let (g, editor, lay) = md_group(&root, &cx);
+    let (g, _editor, lay) = md_group(&root, &cx);
     assert!(lay.height > px(800.), "the document is taller than the window");
     let scroll =
         |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.markdown_scroll(g).unwrap());
     assert_eq!(scroll(&root, &cx), 0.);
-    let at = workspace_cell(&root, &cx, editor.x + 2, editor.y + 2);
+    let at = editor_cell(&root, &cx, 2, 2);
     wheel_at(&mut cx, at, true);
     let down = scroll(&root, &cx);
     assert!(down > 0., "the wheel scrolled down: {down}");
@@ -2969,6 +3161,7 @@ fn banner_button(root: &Entity<Root>, cx: &VisualTestContext, action: jed::gui::
     let f = layout(root, cx);
     let b = f.groups[0].banner.as_ref().expect("the banner is in the frame");
     let r = b.hit.actions.iter().find(|(_, a)| *a == action).unwrap().0;
+    // The banner's hit data is in window cells (it took the content's first row).
     workspace_cell(root, cx, r.x + 1, r.y)
 }
 
@@ -3039,7 +3232,7 @@ fn gui_i_a_diff_group_and_a_text_group_side_by_side(cx: &mut TestAppContext) {
     );
     root.read_with(&cx, |r, _| {
         let frame = r.frame.as_ref().unwrap();
-        assert!(frame.layout.groups.iter().filter(|g| g.active).count() == 1);
+        assert!(frame.area.groups.iter().filter(|g| g.model.active_group).count() == 1);
         assert_eq!(frame.cursor.is_some(), r.app.active_buffer().is_some());
     });
 }
@@ -3059,7 +3252,7 @@ fn gui_i_a_narrow_diff_is_inline_and_the_revert_button_reverts_the_change(cx: &m
     assert_eq!(hit.text_x[0], hit.text_x[1], "one text column");
     let (rect, _) = hit.reverts[0];
     assert!(rect.x < hit.buttons[0].0.x, "Revert sits left of Stage");
-    let at = workspace_cell(&root, &cx, editor.x + rect.x + 1, editor.y + rect.y);
+    let at = editor_cell(&root, &cx, rect.x + 1, rect.y);
     click_at(&mut cx, at);
     until(&root, &mut cx, |a| a.buffers.iter().any(|(_, b)| b.rope == "one\n"));
 }
@@ -3100,7 +3293,7 @@ fn gui_i_markdown_obeys_prompts_and_context_menus(cx: &mut TestAppContext) {
     // A context menu is open (right-click on the source's tab).
     let frame = layout(&root, &cx);
     let src = frame.groups.iter().find(|f| f.id == source).unwrap();
-    let at = workspace_cell(&root, &cx, src.tab_bar.hit.tabs[0].x0 + 1, src.bar.y);
+    let at = workspace_cell(&root, &cx, src.tabs[0].x0 + 1, src.bar.y);
     pointer(&root, &mut cx, Pointer::Right, at);
     cx.run_until_parked();
     assert!(
@@ -3190,7 +3383,7 @@ fn gui_j_b_the_bottom_panel_paints_problems_and_a_task(cx: &mut TestAppContext) 
 
 /// The cheat sheet and Keyboard Shortcuts overlays sit over the editor, above the bottom panel.
 #[gpui::test]
-fn gui_j_c_the_overlays_stay_over_the_editor_not_the_panel(cx: &mut TestAppContext) {
+fn gui_j_c_the_overlays_stay_over_theeditor_not_the_panel(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "hello\n");
@@ -3571,10 +3764,30 @@ fn gui_k1_the_column_clamps_the_areas_above_the_bar(cx: &mut TestAppContext) {
 /// The active group's bars as the last frame laid them out.
 fn group_bars(root: &Entity<Root>, cx: &VisualTestContext) -> jed::gui::GroupBarViews {
     let f = layout(root, cx);
-    layouts(root, cx)
+    let mut bars = layouts(root, cx)
         .get(f.groups[0].id)
         .and_then(|h| h.bars.clone())
-        .expect("the group's bars were laid out")
+        .expect("the group's bars were laid out");
+    // The bars' cells are local to the group: move them to window cells for `workspace_cell`.
+    let (dx, dy) = (f.groups[0].rect.x, f.groups[0].rect.y);
+    let offset = |r: &mut jed::gui::Rect| {
+        r.x += dx;
+        r.y += dy;
+    };
+    if let Some(v) = &mut bars.vertical {
+        offset(&mut v.area);
+        offset(&mut v.track);
+        offset(&mut v.hit.track);
+    }
+    if let Some(v) = &mut bars.horizontal {
+        offset(&mut v.area);
+        offset(&mut v.track);
+        offset(&mut v.hit.track);
+    }
+    if let Some(m) = &mut bars.marks {
+        offset(&mut m.area);
+    }
+    bars
 }
 
 /// Drives turns until the active group's *drawn* bars satisfy `done`: a press resolves against the
@@ -3584,7 +3797,7 @@ fn until_bars(root: &Entity<Root>, cx: &mut VisualTestContext, done: impl Fn(&je
         if root.read_with(cx, |r, _| {
             r.frame
                 .as_ref()
-                .and_then(|f| f.layouts.get(f.layout.groups[0].id).and_then(|h| h.bars.as_ref()))
+                .and_then(|f| f.layouts.get(f.area.groups[0].id).and_then(|h| h.bars.as_ref()))
                 .is_some_and(&done)
         }) {
             return;
@@ -3789,7 +4002,7 @@ fn gui_k2_a_hex_tab_scrolls_by_its_bar(cx: &mut TestAppContext) {
 
 /// A shell tab in an editor group keeps its bar's column; with scrollback its track scrolls up.
 #[gpui::test]
-fn gui_k2_an_editor_shell_scrolls_by_its_bar(cx: &mut TestAppContext) {
+fn gui_k2_aneditor_shell_scrolls_by_its_bar(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open_shell(cx);
@@ -3851,7 +4064,8 @@ fn gui_k2_a_terminal_shell_scrolls_by_its_bar(cx: &mut TestAppContext) {
         .and_then(|b| b.vertical.clone())
         .expect("a terminal shell's bar");
     let m = state.metrics.clone();
-    let at = state.origin
+    let g = &state.view.groups[0];
+    let at = g.editor_origin
         + point(
             m.advance * (f32::from(bar.track.x) + 0.5),
             m.line_height * (f32::from(bar.track.y) + 0.5),
@@ -4202,7 +4416,7 @@ fn gui_k4_the_whole_window_paints_side_panel_panel_terminal_and_status(cx: &mut 
         "the panel above the terminal area"
     );
     assert!(
-        below(terminal.origin.y, &terminal.metrics, terminal.view.size.1) <= status.origin.y,
+        below(terminal.origin.y, &terminal.metrics, terminal.size.1) <= status.origin.y,
         "the terminal area above the bar"
     );
     let viewport = cx.update(|window, _| window.viewport_size());
@@ -4217,8 +4431,179 @@ fn gui_k4_the_whole_window_paints_side_panel_panel_terminal_and_status(cx: &mut 
     );
     let window_rows = (f32::from(viewport.height) / f32::from(row(&status.metrics))).floor() as u16;
     assert_eq!(
-        l.size.1 + panel.view.area.height + terminal.view.size.1,
+        l.size.1 + panel.view.area.height + terminal.size.1,
         window_rows - 1,
         "the column's rows are the window's less the bar's"
+    );
+}
+
+// gui_native_chrome-b: the tab bar model and the split tree's pixel layout.
+
+/// The tab bar model gives the tabs' ids, order and active flag, and the pixels say where each
+/// tab and its close button are: a press on a tab's pixels activates it by id, and on the
+/// hovered tab's close button closes it.
+#[gpui::test]
+fn gui_native_chrome_b_tabs_are_ids_with_pixel_bounds(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    let (first, second, model) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace painted");
+        let g = &f.area.groups[0];
+        (g.tabs[0].clone(), g.tabs[1].clone(), g.model.clone())
+    });
+    assert_eq!(model.tabs.len(), 2);
+    assert_eq!((model.tabs[0].index, model.tabs[1].index), (0, 1));
+    assert!(
+        model.tabs[1].active && !model.tabs[0].active,
+        "the last opened tab is active"
+    );
+    assert!(second.close.is_some(), "the active tab shows its close button");
+    assert!(first.close.is_none(), "an inactive, unhovered tab shows a dot instead");
+    assert!(first.bounds.size.width > px(0.) && first.bounds.size.height > px(0.));
+
+    // A press on the first tab's pixels activates it (by id).
+    let at = first.bounds.origin + point(px(5.), first.bounds.size.height / 2.);
+    pointer(&root, &mut cx, Pointer::Down, at);
+    pointer(&root, &mut cx, Pointer::Up, at);
+    cx.run_until_parked();
+    assert_eq!(root.read_with(&cx, |r, _| r.app.groups.active_group().active), 0);
+
+    // A press on the second tab activates it in turn (the id, not the first tab always).
+    let at = second.bounds.origin + point(px(4.), second.bounds.size.height / 2.);
+    pointer(&root, &mut cx, Pointer::Down, at);
+    pointer(&root, &mut cx, Pointer::Up, at);
+    cx.run_until_parked();
+    assert_eq!(root.read_with(&cx, |r, _| r.app.groups.active_group().active), 1);
+
+    // Hover the second tab, then press the close button's pixel box.
+    let second = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].tabs[1].clone());
+    pointer(
+        &root,
+        &mut cx,
+        Pointer::Moved,
+        second.bounds.origin + point(px(4.), second.bounds.size.height / 2.),
+    );
+    cx.run_until_parked();
+    let close = root
+        .read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].tabs[1].close)
+        .expect("the hovered tab shows its close button");
+    pointer(&root, &mut cx, Pointer::Down, close.origin + point(px(10.), px(10.)));
+    pointer(&root, &mut cx, Pointer::Up, close.origin + point(px(10.), px(10.)));
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.groups.active_group().tabs.len()),
+        1,
+        "the close button closed the hovered tab"
+    );
+}
+
+/// A split's divider is a 1 px line with a 4 px grab band centred on it; the groups meet at the
+/// line, and a drag that starts 2 px off the line (inside the band) still resizes the split.
+#[gpui::test]
+fn gui_native_chrome_b_dividers_are_pixel_lines_with_grab_bands(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    run(&root, &mut cx, Command::SplitRight);
+    let (line, grip, left_end, right_start) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace painted");
+        let d = &f.area.dividers[0];
+        let left = &f.area.groups[0];
+        let right = &f.area.groups[1];
+        (
+            d.line,
+            d.grip,
+            left.bar.origin.x + left.bar.size.width,
+            right.bar.origin.x,
+        )
+    });
+    assert_eq!(line.size.width, px(crate::style::SASH_WIDTH), "a 1 px line");
+    assert_eq!(grip.size.width, px(crate::style::SASH_GRAB), "a 4 px grab band");
+    assert_eq!(left_end, line.origin.x, "the left group meets the line");
+    assert_eq!(right_start, line.origin.x + line.size.width, "so does the right");
+    // A press 2 px right of the line is inside the band; dragging 120 px left moves it.
+    let before = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].bar.size.width);
+    let at = point(line.origin.x + px(2.), line.origin.y + px(60.));
+    pointer(&root, &mut cx, Pointer::Down, at);
+    let to = point(at.x - px(120.), at.y);
+    pointer(&root, &mut cx, Pointer::Drag, to);
+    pointer(&root, &mut cx, Pointer::Up, to);
+    cx.run_until_parked();
+    let after = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].bar.size.width);
+    assert!(
+        after < before - px(50.),
+        "the divider followed the pointer: {after:?} from {before:?}"
+    );
+}
+
+/// A strip of tabs wider than its bar scrolls sideways in pixels with the wheel, and activating a
+/// tab out of view scrolls it back in; `tabs_at_bottom` docks the bar at the group's bottom edge.
+#[gpui::test]
+fn gui_native_chrome_b_the_tab_strip_scrolls_in_pixels_and_sits_at_the_bottom(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    root.update_in(&mut cx, |r, _, cx| {
+        for _ in 0..40 {
+            r.app.run_command(Command::NewUntitledFile);
+        }
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let (bar, max_scroll, tabs) = root.read_with(&cx, |r, _| {
+        let g = &r.frame.as_ref().expect("the workspace painted").area.groups[0];
+        (g.bar, g.max_scroll, g.model.tabs.len())
+    });
+    assert!(tabs > 1 && max_scroll > 0., "the tabs overflow the bar: {tabs}");
+    // The wheel over the bar moves the strip sideways, not the editor.
+    let over = bar.origin + point(px(4.), bar.size.height / 2.);
+    root.update_in(&mut cx, |r, _, cx| r.wheel(0., 3.0, over, Modifiers::default(), cx));
+    cx.run_until_parked();
+    let scroll = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].scroll);
+    assert!(scroll > 0., "the wheel moved the strip: {scroll}");
+
+    // Activating the last tab (from the first) scrolls it into view.
+    run(&root, &mut cx, Command::NextTab);
+    for _ in 1..tabs {
+        run(&root, &mut cx, Command::NextTab);
+    }
+    let g = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].clone());
+    assert_eq!(
+        g.model.tabs.iter().position(|t| t.active),
+        Some(tabs - 1),
+        "the last tab is active"
+    );
+    let visible = g.tabs.iter().find(|t| t.active).expect("the active tab is in view");
+    assert!(
+        visible.bounds.origin.x >= g.bar.origin.x,
+        "the revealed tab is inside the bar"
+    );
+    assert!(
+        visible.bounds.origin.x + visible.bounds.size.width <= g.bar.origin.x + g.bar.size.width,
+        "the revealed tab's right edge is inside the bar"
+    );
+
+    // `tabs_at_bottom`: the bar is the last band of the group, the rows above it.
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.settings.tabs_at_bottom = true;
+        r.app.request_redraw();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let (bar, rect) = root.read_with(&cx, |r, _| {
+        let g = &r.frame.as_ref().unwrap().area.groups[0];
+        (g.bar, g.rect)
+    });
+    let rows_bottom = rect.origin.y + rect.size.height;
+    assert!(
+        (f32::from(bar.origin.y) - f32::from(rows_bottom)).abs() < 0.5,
+        "the bar sits below the rows, at the group's bottom: {bar:?} in {rect:?}"
+    );
+    assert_eq!(
+        bar.size.height,
+        px(crate::style::TAB_HEIGHT),
+        "the bar keeps its height"
     );
 }

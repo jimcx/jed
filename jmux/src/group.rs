@@ -226,7 +226,7 @@ impl Groups {
 
     /// Moves the divider `divider` (from `layout`) to `ratio`.
     pub fn set_ratio(&mut self, divider: &Divider, ratio: f32) {
-        self.tree.set_ratio(divider, ratio);
+        self.tree.set_ratio(&divider.id(), ratio);
     }
 
     /// The groups in tree order.

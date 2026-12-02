@@ -4,7 +4,8 @@
 //! cursor key per line with `alternate_scroll`). The frontend half (gpui's click counts and
 //! pixel deltas) is in `jed-gui/src/gui_tests.rs`.
 
-use crate::app::{App, GroupLayouts};
+use crate::app::App;
+use crate::gui_native_chrome_tests::test_frame;
 use crate::mouse_target::{DiffPart, DiffPoint, EditorHit, MouseAction, MouseTarget, PointerKind, Special, ViewPoint};
 use crate::shell_tests::{dirs, screen_text, shell_app};
 
@@ -43,21 +44,22 @@ async fn gui_pointer_input_d_a_programs_wheel_accumulates_whole_notches() {
         "the program asked for the mouse:\n{}",
         screen_text(&app)
     );
-    let frame = app.workspace_frame(100, 30);
+    let frame = test_frame(&mut app, 100, 30);
+    let gid = frame.groups[0].id;
     let ed = frame.groups[0].editor;
-    let mut layouts = GroupLayouts::default();
-    if let Some(l) = app.group_shell(frame.groups[0].id, ed.width, ed.height) {
-        layouts.push(l.hit);
-    }
     let (x, y) = (i32::from(ed.x) + 2, i32::from(ed.y) + 2);
+    let send = |app: &mut App, dy: f32| {
+        let target = frame.target(app, None, x, y);
+        app.workspace_mouse(target, crate::mouse_target::DragPoint::None, wheel(dy), Some(gid));
+    };
     // SGR wheel-up is button 64; `cat` echoes each report the program receives.
     let wheels = |app: &App| screen_text(app).matches("<64;").count();
     let mark = |app: &App, text: &[u8]| {
         app.group().active_shell().unwrap().run.write(text);
     };
     // Two lines are no notch. The marker printed after them proves the program saw nothing.
-    app.workspace_mouse(&frame, &layouts, None, x, y, wheel(-1.0));
-    app.workspace_mouse(&frame, &layouts, None, x, y, wheel(-1.0));
+    send(&mut app, -1.0);
+    send(&mut app, -1.0);
     mark(&app, b"MARK1\n");
     assert!(
         app.settle(|a| screen_text(a).contains("MARK1")).await,
@@ -66,7 +68,7 @@ async fn gui_pointer_input_d_a_programs_wheel_accumulates_whole_notches() {
     );
     assert_eq!(wheels(&app), 0, "{}", screen_text(&app));
     // The third line makes a whole notch: exactly one wheel event.
-    app.workspace_mouse(&frame, &layouts, None, x, y, wheel(-1.0));
+    send(&mut app, -1.0);
     mark(&app, b"MARK2\n");
     assert!(
         app.settle(|a| screen_text(a).contains("MARK2")).await,
@@ -75,7 +77,7 @@ async fn gui_pointer_input_d_a_programs_wheel_accumulates_whole_notches() {
     );
     assert_eq!(wheels(&app), 1, "{}", screen_text(&app));
     // The terminal frontend's own notch (`WHEEL_LINES` lines in one event) is still one event.
-    app.workspace_mouse(&frame, &layouts, None, x, y, wheel(-3.0));
+    send(&mut app, -3.0);
     mark(&app, b"MARK3\n");
     assert!(
         app.settle(|a| screen_text(a).contains("MARK3")).await,
@@ -84,7 +86,7 @@ async fn gui_pointer_input_d_a_programs_wheel_accumulates_whole_notches() {
     );
     assert_eq!(wheels(&app), 2, "{}", screen_text(&app));
     // A larger delta is one event per whole notch: nine lines are three.
-    app.workspace_mouse(&frame, &layouts, None, x, y, wheel(-9.0));
+    send(&mut app, -9.0);
     mark(&app, b"MARK4\n");
     assert!(
         app.settle(|a| screen_text(a).contains("MARK4")).await,

@@ -19,7 +19,7 @@ use crate::field::TextField;
 use crate::find::Field;
 use crate::group::{Tab, is_terminal_group};
 use crate::layout::{
-    Divider, GroupId, MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, MIN_TERMINAL_HEIGHT, MergeButton, PanelTab, ScrollTarget,
+    DividerId, GroupId, MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, MIN_TERMINAL_HEIGHT, MergeButton, PanelTab, ScrollTarget,
     SidePanel,
 };
 use crate::mouse_target::{
@@ -127,7 +127,7 @@ pub enum Drag {
     PanelBorder,
     TerminalBorder,
     /// Resizing a split.
-    Divider(Divider),
+    Divider(DividerId),
     /// Extending a selection; the anchor range is kept for word/line drags.
     Text {
         anchor: (ByteIdx, ByteIdx),

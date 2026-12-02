@@ -2,7 +2,7 @@
 //!
 //! A frontend resolves the pointer to a [`MouseTarget`] (the TUI from the last frame's `HitMap`
 //! in `app/mouse_hit.rs`; a pixel frontend from its element geometry) and calls
-//! `App::mouse_on(target, action)`. While a drag is in progress it resolves a [`DragPoint`] for
+//! `App::mouse_on(target, action)`; a divider is named by its `DividerId` (a tree path and direction), not its cells. While a drag is in progress it resolves a [`DragPoint`] for
 //! `App::drag_move` / `drag_end` instead. Positions are model-level (a line and byte, a list
 //! row's key, a cell inside a view's own grid), never a screen rect: nothing here knows how
 //! anything is drawn. No app state, no drawing.
@@ -14,7 +14,7 @@ use crate::buffer::pos::{ByteIdx, DisplayCol};
 use crate::command::{Command, SearchCommand};
 use crate::disk::BannerAction;
 use crate::find::Field;
-use crate::layout::{Divider, GroupId, MergeButton, PanelTab, ScrollTarget, SidePanel};
+use crate::layout::{DividerId, GroupId, MergeButton, PanelTab, ScrollTarget, SidePanel};
 use crate::search_view::Input;
 use crate::tasks::RunId;
 
@@ -459,7 +459,7 @@ pub enum MouseTarget {
     HistoryRow(usize),
     /// Anywhere else in the side panel, by the view shown.
     SidePanel(SideHit),
-    Divider(Divider),
+    Divider(DividerId),
     Tab(GroupId, usize),
     TabClose(GroupId, usize),
     TabBar(GroupId),

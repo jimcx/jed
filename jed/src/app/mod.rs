@@ -80,13 +80,15 @@ mod tools;
 mod touch;
 mod workspace_search;
 
+pub use gui::bar_target;
 pub use gui::{
-    ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupFrame, GroupHits, GroupLayout, GroupLayouts,
-    GroupRows, MarkdownView, PanelPoint, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TerminalFrame, Wake,
-    WorkspaceFrame,
+    ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupContentFrame, GroupHits, GroupLayout,
+    GroupLayouts, GroupRows, MarkdownView, PanelPoint, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools,
+    Wake,
 };
 pub use gui_popups::EditorPopups;
 pub use mode::Mode;
+pub use tab_drag::{TabDrop, can_dock};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

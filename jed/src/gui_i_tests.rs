@@ -1,7 +1,7 @@
 //! gui-i1, jed's half: a diff tab as jed-gui draws it. `App::group_diff` lays the tab out from the
 //! same `diff_rows::diff_rows` as the TUI (runs of styled cells per row, the header and
 //! buttons included) and the pointer on it goes through `workspace_mouse` with the `DiffHit` the
-//! frontend stores in `GroupFrame::diff`. Covers the "done when" of the diff tabs: side by side
+//! frontend keeps in its `GroupHits`. Covers the "done when" of the diff tabs: side by side
 //! and inline layouts (titles, line numbers, added / removed rows, word-level highlights, Stage
 //! button), the caret, a click, a drag selecting, the wheel and the Stage button through the
 //! mouse. jed-gui's `gui_i_*` tests cover the painting.
@@ -11,24 +11,23 @@ use std::path::Path;
 use crossterm::event::{MouseButton, MouseEventKind};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, GroupContent, GroupLayouts, GroupRows, WorkspaceFrame};
+use crate::app::{App, GroupContent, GroupRows};
 use crate::diff_rows::DiffRows;
 use crate::editor_rows::Run;
+use crate::gui_native_chrome_tests::{TestFrame, test_frame};
 use crate::milestone10_tests::{dirs, numbered, open_file_app, repo_with, run_command, settle_diffs, settle_markers};
-use crate::mouse_target::MouseAction;
 
 const ORIGINAL: &str = "alpha one\nbeta two\ngamma three\n";
 const CHANGED: &str = "alpha one\nbeta TWO\ngamma three\ndelta four\n";
 
 /// A drawn workspace: the frame and the hit data its `group_*` calls gave.
 struct Drawn {
-    frame: WorkspaceFrame,
-    layouts: GroupLayouts,
+    frame: TestFrame,
 }
 
 impl std::ops::Deref for Drawn {
-    type Target = WorkspaceFrame;
-    fn deref(&self) -> &WorkspaceFrame {
+    type Target = TestFrame;
+    fn deref(&self) -> &TestFrame {
         &self.frame
     }
 }
@@ -46,22 +45,18 @@ async fn open(root: &Path, state: &Path, original: &str, changed: &str) -> App {
 /// The workspace in `w` x `h` cells as jed-gui lays it out: each diff group's rows, its hit data
 /// kept for the pointer.
 fn frame(app: &mut App, w: u16, h: u16) -> (Drawn, DiffRows) {
-    let f = app.workspace_frame(w, h);
-    let mut layouts = GroupLayouts::default();
-    let mut rows = None;
-    for g in &f.groups {
-        if g.content == GroupContent::Diff {
-            let l = app
-                .group_diff(g.id, g.editor.width, g.editor.height)
-                .expect("a diff tab");
-            layouts.push(l.hit.clone());
-            rows = Some(match l.rows {
-                GroupRows::Diff(d) => d,
-                _ => unreachable!("a diff tab's rows"),
-            });
-        }
-    }
-    (Drawn { frame: f, layouts }, rows.expect("a group showing a diff"))
+    let f = test_frame(app, w, h);
+    let rows = f
+        .groups
+        .iter()
+        .find(|g| g.content == GroupContent::Diff)
+        .and_then(|g| g.frame.as_ref()?.layout.as_ref())
+        .and_then(|l| match &l.rows {
+            GroupRows::Diff(d) => Some(d.clone()),
+            _ => None,
+        })
+        .expect("a group showing a diff");
+    (Drawn { frame: f }, rows)
 }
 
 /// A row's text, the runs at their columns.
@@ -80,19 +75,12 @@ fn rows_text(d: &DiffRows) -> Vec<String> {
     d.rows.iter().map(|r| row_text(r)).collect()
 }
 
-fn mouse(app: &mut App, f: &WorkspaceFrame, layouts: &GroupLayouts, kind: MouseEventKind, (x, y): (u16, u16)) {
-    app.workspace_mouse(
-        f,
-        layouts,
-        None,
-        i32::from(x),
-        i32::from(y),
-        MouseAction::new(kind.into(), 0),
-    );
+fn mouse(app: &mut App, f: &TestFrame, _layouts: &crate::app::GroupLayouts, kind: MouseEventKind, (x, y): (u16, u16)) {
+    f.act(app, kind, i32::from(x), i32::from(y));
 }
 
 /// The window cell of the diff's local cell `at` (the editor area's origin added).
-fn window(f: &WorkspaceFrame, at: (u16, u16)) -> (u16, u16) {
+fn window(f: &TestFrame, at: (u16, u16)) -> (u16, u16) {
     let g = f.groups.iter().find(|g| g.content == GroupContent::Diff).unwrap();
     (g.editor.x + at.0, g.editor.y + at.1)
 }
@@ -553,20 +541,18 @@ mod hex {
     /// The workspace in `w` x `h` cells as jed-gui lays it out: each hex group's rows, its hit
     /// data kept for the pointer.
     fn frame(app: &mut App, w: u16, h: u16) -> (Drawn, HexRows) {
-        let f = app.workspace_frame(w, h);
-        let mut layouts = GroupLayouts::default();
-        let mut rows = None;
-        for g in &f.groups {
-            if g.content == GroupContent::Hex {
-                let l = app.group_hex(g.id, g.editor.width, g.editor.height).expect("a hex tab");
-                layouts.push(l.hit.clone());
-                rows = Some(match l.rows {
-                    GroupRows::Hex(r) => r,
-                    _ => unreachable!("a hex tab's rows"),
-                });
-            }
-        }
-        (Drawn { frame: f, layouts }, rows.expect("a group showing a hex tab"))
+        let f = test_frame(app, w, h);
+        let rows = f
+            .groups
+            .iter()
+            .find(|g| g.content == GroupContent::Hex)
+            .and_then(|g| g.frame.as_ref()?.layout.as_ref())
+            .and_then(|l| match &l.rows {
+                GroupRows::Hex(r) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("a group showing a hex tab");
+        (Drawn { frame: f }, rows)
     }
 
     async fn open() -> (tempfile::TempDir, App) {
@@ -580,7 +566,7 @@ mod hex {
         r.rows.iter().map(|row| row_text(row)).collect()
     }
 
-    fn origin(f: &WorkspaceFrame) -> (u16, u16) {
+    fn origin(f: &TestFrame) -> (u16, u16) {
         let g = f.groups.iter().find(|g| g.content == GroupContent::Hex).unwrap();
         (g.editor.x, g.editor.y)
     }
@@ -866,7 +852,7 @@ mod markdown_blocks {
     }
 }
 
-/// gui-i5: the changed-on-disk banner as `workspace_frame` lays it out for jed-gui.
+/// gui-i5: the changed-on-disk banner as `group_content` lays it out for jed-gui.
 mod banner {
     use super::*;
     use crate::command::Command;
@@ -886,13 +872,13 @@ mod banner {
         (d, app)
     }
 
-    fn press(app: &mut App, f: &WorkspaceFrame, action: BannerAction) {
+    fn press(app: &mut App, f: &TestFrame, action: BannerAction) {
         let b = f.groups[0].banner.as_ref().expect("banner");
         let r = b.hit.actions.iter().find(|(_, a)| *a == action).unwrap().0;
         mouse(
             app,
             f,
-            &GroupLayouts::default(),
+            &crate::app::GroupLayouts::default(),
             MouseEventKind::Down(MouseButton::Left),
             (r.x + 1, r.y),
         );
@@ -901,7 +887,7 @@ mod banner {
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_i_banner_takes_the_editors_first_row_and_its_buttons_resolve_it() {
         let (_d, mut app) = conflict().await;
-        let f = app.workspace_frame(100, 30);
+        let f = test_frame(&mut app, 100, 30);
         let g = &f.groups[0];
         let b = g.banner.as_ref().expect("banner over the editor");
         assert_eq!(b.hit.row.y, g.editor.y - 1, "the editor starts below it");
@@ -910,34 +896,34 @@ mod banner {
         // A press beside the buttons only focuses; on one, it runs.
         let at = (b.hit.row.x + 4, b.hit.row.y);
         assert_eq!(
-            app.workspace_target(&f, &GroupLayouts::default(), None, i32::from(at.0), i32::from(at.1)),
+            f.target(&mut app, None, i32::from(at.0), i32::from(at.1)),
             crate::mouse_target::MouseTarget::Banner(g.id, None)
         );
         press(&mut app, &f, BannerAction::ShowDiff);
         assert!(app.group().active_diff().is_some());
         assert!(app.settle(|a| a.diffs_settled()).await);
-        let f = app.workspace_frame(100, 30);
+        let f = test_frame(&mut app, 100, 30);
         assert!(f.groups[0].banner.is_some(), "a diff tab of the file shows it too");
         app.test_execute(Command::CloseTab);
-        let f = app.workspace_frame(100, 30);
+        let f = test_frame(&mut app, 100, 30);
         press(&mut app, &f, BannerAction::KeepMine);
         let buf = app.active_buffer().unwrap();
         assert!(buf.disk_conflict.is_none() && buf.is_dirty());
-        assert!(app.workspace_frame(100, 30).groups[0].banner.is_none());
+        assert!(test_frame(&mut app, 100, 30).groups[0].banner.is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_i_banner_reload_takes_the_file_and_a_one_row_editor_has_none() {
         let (_d, mut app) = conflict().await;
         assert!(
-            app.workspace_frame(100, 2).groups[0].banner.is_none(),
+            test_frame(&mut app, 100, 2).groups[0].banner.is_none(),
             "it leaves the editor a row"
         );
-        assert!(app.workspace_frame(100, 3).groups[0].banner.is_some());
-        let f = app.workspace_frame(100, 30);
+        assert!(test_frame(&mut app, 100, 3).groups[0].banner.is_some());
+        let f = test_frame(&mut app, 100, 30);
         press(&mut app, &f, BannerAction::Reload);
         assert!(app.settle(|a| a.active_buffer().unwrap().rope == "theirs\n").await);
-        assert!(app.workspace_frame(100, 30).groups[0].banner.is_none());
+        assert!(test_frame(&mut app, 100, 30).groups[0].banner.is_none());
     }
 
     /// A width change lays the blocks out again; it does not parse again.

@@ -1,5 +1,5 @@
 //! gui-f, jed's half ("tabs and groups"): what the `jed::gui` facade gives jed-gui to draw and
-//! drive every group. The split tree's layout in cells (`workspace_frame`: each group's tab bar
+//! drive every group. The split tree's layout in cells (`test_frame`: each group's tab bar
 //! model and editor area, the dividers), the tab bar's content (dirty marks, group numbers,
 //! overflow arrows), the pointer resolved to tabs, `×`, dividers and editors (`workspace_mouse`),
 //! a divider drag changing the ratio, a tab dropped on an editor's edge splitting its group, and
@@ -7,10 +7,12 @@
 
 use crossterm::event::{MouseButton, MouseEventKind};
 
-use crate::app::{App, GroupContent, GroupLayouts, WorkspaceFrame};
+use crate::app::{App, GroupContent, TabDrop};
 use crate::buffer::pos::ByteIdx;
 use crate::command::Command;
-use crate::mouse_target::MouseAction;
+use crate::gui_native_chrome_tests::{TestFrame, test_frame};
+use crate::layout::DropSide;
+use crate::mouse_target::DragPoint;
 use crate::tab_bar::Op;
 use crate::{Loaded, splash};
 
@@ -34,7 +36,7 @@ async fn app_with_tabs(names: &[&str]) -> (tempfile::TempDir, App) {
 }
 
 /// Every text the bar's operations draw, in order.
-fn bar_texts(frame: &WorkspaceFrame, group: usize) -> Vec<String> {
+fn bar_texts(frame: &TestFrame, group: usize) -> Vec<String> {
     frame.groups[group]
         .tab_bar
         .ops
@@ -46,18 +48,11 @@ fn bar_texts(frame: &WorkspaceFrame, group: usize) -> Vec<String> {
         .collect()
 }
 
-fn act(app: &mut App, frame: &WorkspaceFrame, kind: MouseEventKind, x: u16, y: u16) {
-    app.workspace_mouse(
-        frame,
-        &crate::app::GroupLayouts::default(),
-        None,
-        i32::from(x),
-        i32::from(y),
-        MouseAction::new(kind.into(), 0),
-    );
+fn act(app: &mut App, frame: &TestFrame, kind: MouseEventKind, x: u16, y: u16) {
+    frame.act(app, kind, i32::from(x), i32::from(y));
 }
 
-fn click(app: &mut App, frame: &WorkspaceFrame, x: u16, y: u16) {
+fn click(app: &mut App, frame: &TestFrame, x: u16, y: u16) {
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
@@ -70,7 +65,7 @@ fn click(app: &mut App, frame: &WorkspaceFrame, x: u16, y: u16) {
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_f_one_group_is_a_bar_over_its_editor() {
     let (_dir, mut app) = app_with_tabs(&["a.txt"]).await;
-    let frame = app.workspace_frame(60, 20);
+    let frame = test_frame(&mut app, 60, 20);
     assert!(frame.dividers.is_empty());
     let g = &frame.groups[0];
     assert_eq!((g.bar.y, g.bar.height, g.bar.width), (0, 1, 60));
@@ -85,7 +80,7 @@ async fn gui_f_one_group_is_a_bar_over_its_editor() {
 async fn gui_f_split_lays_out_two_groups_and_a_divider() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt"]).await;
     app.test_execute(Command::SplitRight);
-    let frame = app.workspace_frame(81, 20);
+    let frame = test_frame(&mut app, 81, 20);
     assert_eq!(frame.groups.len(), 2);
     assert_eq!(frame.dividers.len(), 1);
     let (left, right) = (&frame.groups[0], &frame.groups[1]);
@@ -107,7 +102,7 @@ async fn gui_f_split_lays_out_two_groups_and_a_divider() {
 async fn gui_f_dirty_tabs_show_a_dot() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt"]).await;
     app.type_text("x");
-    let frame = app.workspace_frame(60, 10);
+    let frame = test_frame(&mut app, 60, 10);
     let texts = bar_texts(&frame, 0);
     assert!(texts.contains(&"●".to_string()), "the edited tab: {texts:?}");
     assert!(texts.contains(&"×".to_string()), "the other tab: {texts:?}");
@@ -119,7 +114,7 @@ async fn gui_f_overflowing_tabs_get_arrows_and_reveal_the_active_one() {
     let names: Vec<String> = (0..6).map(|i| format!("file-number-{i}.txt")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let (_dir, mut app) = app_with_tabs(&refs).await;
-    let frame = app.workspace_frame(50, 10);
+    let frame = test_frame(&mut app, 50, 10);
     let hit = &frame.groups[0].tab_bar.hit;
     assert!(hit.arrows.is_some(), "six long names overflow 50 cells");
     let texts = bar_texts(&frame, 0);
@@ -138,15 +133,15 @@ async fn gui_f_clicking_the_arrows_scrolls_the_tabs() {
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let (_dir, mut app) = app_with_tabs(&refs).await;
     let shown =
-        |frame: &WorkspaceFrame| -> Vec<usize> { frame.groups[0].tab_bar.hit.tabs.iter().map(|t| t.index).collect() };
-    let frame = app.workspace_frame(50, 10);
+        |frame: &TestFrame| -> Vec<usize> { frame.groups[0].tab_bar.hit.tabs.iter().map(|t| t.index).collect() };
+    let frame = test_frame(&mut app, 50, 10);
     let before = shown(&frame);
     let scroll = app.groups.active_group().scroll;
     assert!(scroll > 0, "the last tab is revealed, so the bar starts scrolled");
     let back = frame.groups[0].tab_bar.hit.arrows.clone().unwrap().back;
     click(&mut app, &frame, back.start, 0);
     assert_eq!(app.groups.active_group().scroll, scroll - 1, "‹ scrolled back one tab");
-    let frame = app.workspace_frame(50, 10);
+    let frame = test_frame(&mut app, 50, 10);
     let after_back = shown(&frame);
     assert_ne!(after_back, before, "other tabs are shown");
     assert!(
@@ -156,7 +151,7 @@ async fn gui_f_clicking_the_arrows_scrolls_the_tabs() {
     let forward = frame.groups[0].tab_bar.hit.arrows.clone().unwrap().forward;
     click(&mut app, &frame, forward.start, 0);
     assert_eq!(app.groups.active_group().scroll, scroll, "› scrolled forward again");
-    assert_eq!(shown(&app.workspace_frame(50, 10)), before);
+    assert_eq!(shown(&test_frame(&mut app, 50, 10)), before);
 }
 
 /// Pressing a tab activates it; its `×` closes it; the pointer over the bar elsewhere focuses the
@@ -164,12 +159,12 @@ async fn gui_f_clicking_the_arrows_scrolls_the_tabs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_f_clicking_a_tab_activates_it_and_its_x_closes_it() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt", "c.txt"]).await;
-    let frame = app.workspace_frame(60, 10);
+    let frame = test_frame(&mut app, 60, 10);
     assert_eq!(app.groups.active_group().active, 2);
     let first = frame.groups[0].tab_bar.hit.tabs[0];
     click(&mut app, &frame, first.x0 + 1, 0);
     assert_eq!(app.groups.active_group().active, 0, "the press activated the first tab");
-    let frame = app.workspace_frame(60, 10);
+    let frame = test_frame(&mut app, 60, 10);
     let second = frame.groups[0].tab_bar.hit.tabs[1];
     click(&mut app, &frame, second.close_x0, 0);
     assert_eq!(app.groups.active_group().tabs.len(), 2, "the × closed b.txt");
@@ -181,7 +176,7 @@ async fn gui_f_a_press_in_another_group_focuses_it() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt"]).await;
     app.test_execute(Command::SplitRight);
     let before = app.groups.active;
-    let frame = app.workspace_frame(81, 20);
+    let frame = test_frame(&mut app, 81, 20);
     let other = frame.groups.iter().find(|g| g.id != before).unwrap();
     click(&mut app, &frame, other.editor.x + 2, other.editor.y + 2);
     assert_eq!(app.groups.active, other.id);
@@ -206,18 +201,17 @@ async fn gui_f_a_press_in_another_group_uses_its_own_grid() {
     std::fs::write(&many, (0..2000).map(|i| format!("line {i}\n")).collect::<String>()).unwrap();
     app.test_open_file(many);
     assert!(app.settle(|a| a.groups.active_group().tabs.len() == 2).await);
-    let frame = app.workspace_frame(81, 24);
-    let mut layouts = GroupLayouts::default();
-    for g in &frame.groups {
-        let l = app
-            .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
-            .expect("a text tab");
-        layouts.push(l.hit);
-    }
+    let frame = test_frame(&mut app, 81, 24);
     let (first, second) = (&frame.groups[0], &frame.groups[1]);
     let (g0, g1) = (
-        layouts.get(first.id).expect("the first group's grid").grid.gutter_cols,
-        layouts
+        frame
+            .layouts
+            .get(first.id)
+            .expect("the first group's grid")
+            .grid
+            .gutter_cols,
+        frame
+            .layouts
             .get(second.id)
             .expect("the second group's grid")
             .grid
@@ -226,19 +220,7 @@ async fn gui_f_a_press_in_another_group_uses_its_own_grid() {
     assert_ne!(g0, g1, "the two groups' grids differ");
     // Text column 2 of the second group's first line, through its own gutter.
     let at = (second.editor.x + g1 as u16 + 2, second.editor.y);
-    for kind in [
-        MouseEventKind::Down(MouseButton::Left),
-        MouseEventKind::Up(MouseButton::Left),
-    ] {
-        app.workspace_mouse(
-            &frame,
-            &layouts,
-            None,
-            i32::from(at.0),
-            i32::from(at.1),
-            MouseAction::new(kind.into(), 0),
-        );
-    }
+    frame.click(&mut app, i32::from(at.0), i32::from(at.1));
     assert_eq!(app.groups.active, second.id, "the press focused the second group");
     let tab = app.group().active_tab().expect("a text tab");
     assert_eq!(
@@ -253,12 +235,27 @@ async fn gui_f_a_press_in_another_group_uses_its_own_grid() {
 async fn gui_f_dragging_a_divider_moves_it() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt"]).await;
     app.test_execute(Command::SplitRight);
-    let frame = app.workspace_frame(81, 20);
+    let frame = test_frame(&mut app, 81, 20);
     let d = frame.dividers[0].rect;
-    act(&mut app, &frame, MouseEventKind::Down(MouseButton::Left), d.x, 5);
-    act(&mut app, &frame, MouseEventKind::Drag(MouseButton::Left), 20, 5);
-    act(&mut app, &frame, MouseEventKind::Up(MouseButton::Left), 20, 5);
-    let after = app.workspace_frame(81, 20);
+    let ratio = frame.dividers[0].ratio_at(20, 5);
+    frame.act(&mut app, MouseEventKind::Down(MouseButton::Left), i32::from(d.x), 5);
+    frame.act_point(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        20,
+        5,
+        DragPoint::Divider(ratio),
+        None,
+    );
+    frame.act_point(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        20,
+        5,
+        DragPoint::Divider(ratio),
+        None,
+    );
+    let after = test_frame(&mut app, 81, 20);
     let moved = after.dividers[0].rect;
     assert!(moved.x < d.x - 10, "the divider moved from {} to {}", d.x, moved.x);
     assert!((18..=22).contains(&moved.x), "and sits at the pointer: {}", moved.x);
@@ -268,29 +265,42 @@ async fn gui_f_dragging_a_divider_moves_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_f_a_tab_dropped_on_an_editor_edge_splits() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt"]).await;
-    let frame = app.workspace_frame(80, 20);
+    let frame = test_frame(&mut app, 80, 20);
+    let id = frame.groups[0].id;
     let tab = frame.groups[0].tab_bar.hit.tabs[1];
     let editor = frame.groups[0].editor;
-    act(&mut app, &frame, MouseEventKind::Down(MouseButton::Left), tab.x0 + 1, 0);
-    // The drag over the right edge band shades that half of the editor.
-    act(
+    let drop = TabDrop::Editor {
+        group: id,
+        side: Some(DropSide::Right),
+    };
+    frame.act(
         &mut app,
-        &frame,
+        MouseEventKind::Down(MouseButton::Left),
+        i32::from(tab.x0 + 1),
+        0,
+    );
+    frame.act_point(
+        &mut app,
         MouseEventKind::Drag(MouseButton::Left),
-        editor.x + editor.width - 2,
+        i32::from(editor.x + editor.width - 2),
         10,
+        DragPoint::Tab(Some(drop)),
+        None,
     );
-    let mid = app.workspace_frame(80, 20);
-    let shade = mid.groups[0].shade.expect("the drop zone is shaded");
-    assert!(shade.x > editor.x + editor.width / 4 && shade.x + shade.width == editor.x + editor.width);
-    act(
+    assert_eq!(
+        app.tab_drop_zone(id),
+        Some(Some(DropSide::Right)),
+        "the right half is shaded"
+    );
+    frame.act_point(
         &mut app,
-        &mid,
         MouseEventKind::Up(MouseButton::Left),
-        editor.x + editor.width - 2,
+        i32::from(editor.x + editor.width - 2),
         10,
+        DragPoint::Tab(Some(drop)),
+        None,
     );
-    let after = app.workspace_frame(81, 20);
+    let after = test_frame(&mut app, 81, 20);
     assert_eq!(after.groups.len(), 2, "the drop split the group");
     assert_eq!(app.groups.get(after.groups[0].id).unwrap().tabs.len(), 1);
     assert_eq!(app.groups.get(after.groups[1].id).unwrap().tabs.len(), 1);
@@ -301,19 +311,33 @@ async fn gui_f_a_tab_dropped_on_an_editor_edge_splits() {
 async fn gui_f_a_tab_dropped_on_another_bar_moves() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt"]).await;
     app.test_execute(Command::SplitRight);
-    let frame = app.workspace_frame(81, 20);
+    let frame = test_frame(&mut app, 81, 20);
     let (from, to) = (frame.groups[0].id, frame.groups[1].id);
     let tab = frame.groups[0].tab_bar.hit.tabs[0];
     let target = frame.groups[1].bar;
-    act(&mut app, &frame, MouseEventKind::Down(MouseButton::Left), tab.x0 + 1, 0);
-    act(
+    let drop = TabDrop::TabBar { group: to, index: 0 };
+    frame.act(
         &mut app,
-        &frame,
-        MouseEventKind::Drag(MouseButton::Left),
-        target.x + 1,
+        MouseEventKind::Down(MouseButton::Left),
+        i32::from(tab.x0 + 1),
         0,
     );
-    act(&mut app, &frame, MouseEventKind::Up(MouseButton::Left), target.x + 1, 0);
+    frame.act_point(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        i32::from(target.x + 1),
+        0,
+        DragPoint::Tab(Some(drop)),
+        None,
+    );
+    frame.act_point(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        i32::from(target.x + 1),
+        0,
+        DragPoint::Tab(Some(drop)),
+        None,
+    );
     let n = |id| app.groups.get(id).map_or(0, |g| g.tabs.len());
     assert_eq!(n(from) + n(to), 3, "split copies the active tab; the drop moved one");
     assert!(n(to) >= 2, "the right group took the dragged tab");
@@ -326,7 +350,7 @@ async fn gui_f_a_press_on_a_splash_focuses_its_group() {
     let first = app.groups.active;
     let empty = app.groups.split_empty(crate::layout::SplitDir::Right);
     app.groups.active = first;
-    let frame = app.workspace_frame(81, 20);
+    let frame = test_frame(&mut app, 81, 20);
     let g = frame.group(empty).expect("the empty group is laid out");
     assert_eq!(g.content, GroupContent::Splash);
     click(&mut app, &frame, g.editor.x + 3, g.editor.y + 3);
@@ -339,7 +363,7 @@ async fn gui_f_an_empty_group_shows_the_splash() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
     app.begin();
-    let frame = app.workspace_frame(80, 24);
+    let frame = test_frame(&mut app, 80, 24);
     let g = &frame.groups[0];
     assert_eq!(g.content, GroupContent::Splash);
     let items = splash::items(g.editor.width, g.editor.height);
@@ -356,16 +380,18 @@ async fn gui_f_an_empty_group_shows_the_splash() {
 async fn gui_f_every_group_has_rows_and_only_the_focused_one_a_cursor() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt"]).await;
     app.test_execute(Command::SplitRight);
-    let frame = app.workspace_frame(81, 20);
-    let rows = |app: &mut App, i: usize| -> crate::editor_rows::EditorRows {
-        let g = &frame.groups[i];
-        app.group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
+    let frame = test_frame(&mut app, 81, 20);
+    let rows = |i: usize| -> crate::editor_rows::EditorRows {
+        frame.groups[i]
+            .frame
+            .as_ref()
+            .and_then(|f| f.layout.as_ref())
             .expect("a text tab")
             .text_rows()
             .expect("a text tab")
             .clone()
     };
-    let (a, b) = (rows(&mut app, 0), rows(&mut app, 1));
+    let (a, b) = (rows(0), rows(1));
     let active = frame.groups.iter().position(|g| g.active).unwrap();
     let (focused, other) = if active == 0 { (&a, &b) } else { (&b, &a) };
     assert!(focused.cursor.is_some());
@@ -379,28 +405,28 @@ async fn gui_f_every_group_has_rows_and_only_the_focused_one_a_cursor() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_f_a_tab_released_outside_the_window_stays() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt"]).await;
-    let before = bar_texts(&app.workspace_frame(80, 20), 0);
+    let before = bar_texts(&test_frame(&mut app, 80, 20), 0);
     for (x, y) in [(2, -3), (-3, 10)] {
-        let frame = app.workspace_frame(80, 20);
+        let frame = test_frame(&mut app, 80, 20);
         let tab = frame.groups[0].tab_bar.hit.tabs[1];
         act(&mut app, &frame, MouseEventKind::Down(MouseButton::Left), tab.x0 + 1, 0);
-        app.workspace_mouse(
-            &frame,
-            &crate::app::GroupLayouts::default(),
-            None,
+        frame.act_point(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
             x,
             y,
-            MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0),
-        );
-        app.workspace_mouse(
-            &frame,
-            &crate::app::GroupLayouts::default(),
+            DragPoint::Tab(None),
             None,
+        );
+        frame.act_point(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
             x,
             y,
-            MouseAction::new(MouseEventKind::Up(MouseButton::Left).into(), 0),
+            DragPoint::Tab(None),
+            None,
         );
-        let after = app.workspace_frame(80, 20);
+        let after = test_frame(&mut app, 80, 20);
         assert_eq!(after.groups.len(), 1, "released at ({x}, {y}): no split");
         assert_eq!(
             bar_texts(&after, 0),

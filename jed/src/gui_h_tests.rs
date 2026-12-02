@@ -1,7 +1,7 @@
 //! gui-h1, jed's half: the editor popups jed-gui draws natively, as neutral views in window cells
-//! (`App::fill_popups` into `WorkspaceFrame::popups`: the hover, the completion list, the code
+//! (`App::fill_popups`: the hover, the completion list, the code
 //! action list and the lightbulb, from `popup_rows`, placed with `popup_place` in the group's
-//! editor area) and the pointer on them as `MouseTarget`s through `workspace_target` /
+//! editor area) and the pointer on them as `MouseTarget`s through the test frame (`test_frame` +
 //! `workspace_mouse`. Covers the "done when" of the popups: the hover's rows (the diagnostic's
 //! icon and source, the Quick Fix link, scrolling with the wheel), the completion list (kind
 //! icons, matched chars, the selected row's detail, scrolling, a click accepts) and code actions
@@ -11,9 +11,10 @@
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use serde_json::{Value, json};
 
-use crate::app::{App, GroupContent, GroupLayouts, WorkspaceFrame};
+use crate::app::{App, GroupLayouts};
 use crate::command::Command;
 use crate::fixes_tests::{actions_app, at, workspace_edit};
+use crate::gui_native_chrome_tests::{TestFrame, test_frame};
 use crate::hover::{Kind, Line};
 use crate::lsp::fake::FakeOptions;
 use crate::milestone9_tests::{lsp_project, put_cursor, show_hover};
@@ -22,62 +23,53 @@ use crate::popup_rows::HoverRow;
 
 /// A drawn workspace: the frame and the hit data its `group_*` calls gave.
 struct Drawn {
-    frame: WorkspaceFrame,
-    layouts: GroupLayouts,
+    frame: TestFrame,
 }
 
 impl std::ops::Deref for Drawn {
-    type Target = WorkspaceFrame;
-    fn deref(&self) -> &WorkspaceFrame {
+    type Target = TestFrame;
+    fn deref(&self) -> &TestFrame {
         &self.frame
     }
 }
 
 impl std::ops::DerefMut for Drawn {
-    fn deref_mut(&mut self) -> &mut WorkspaceFrame {
+    fn deref_mut(&mut self) -> &mut TestFrame {
         &mut self.frame
     }
 }
 
-/// The workspace laid out in 100 x 30 cells as jed-gui does (each text group's hit data from
-/// `group_layout`), with the popups built.
+/// The workspace laid out in 100 x 30 cells through the new seams, with the popups built.
 fn frame(app: &mut App) -> Drawn {
-    let mut f = app.workspace_frame(100, 30);
-    let mut layouts = GroupLayouts::default();
-    for g in &f.groups {
-        if g.content == GroupContent::Text
-            && let Some(l) = app.group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
-        {
-            layouts.push(l.hit);
-        }
-    }
-    app.fill_popups(&mut f, &layouts);
-    Drawn { frame: f, layouts }
+    let mut f = test_frame(app, 100, 30);
+    f.fill_popups(app);
+    Drawn { frame: f }
 }
 
 fn mouse_field(
     app: &mut App,
-    f: &WorkspaceFrame,
-    layouts: &GroupLayouts,
+    f: &TestFrame,
+    _layouts: &GroupLayouts,
     kind: MouseEventKind,
     (x, y): (u16, u16),
     field_at: Option<usize>,
 ) {
-    app.workspace_mouse(
-        f,
-        layouts,
-        field_at,
-        i32::from(x),
-        i32::from(y),
-        MouseAction::new(kind.into(), 0),
-    );
+    let point = match kind {
+        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+            if app.find_dragging().is_some() =>
+        {
+            crate::mouse_target::DragPoint::Field(field_at.unwrap_or(0))
+        }
+        _ => crate::mouse_target::DragPoint::None,
+    };
+    f.act_point(app, kind, i32::from(x), i32::from(y), point, field_at);
 }
 
-fn mouse(app: &mut App, f: &WorkspaceFrame, layouts: &GroupLayouts, kind: MouseEventKind, at: (u16, u16)) {
+fn mouse(app: &mut App, f: &TestFrame, layouts: &GroupLayouts, kind: MouseEventKind, at: (u16, u16)) {
     mouse_field(app, f, layouts, kind, at, None);
 }
 
-fn click(app: &mut App, f: &WorkspaceFrame, layouts: &GroupLayouts, at: (u16, u16)) {
+fn click(app: &mut App, f: &TestFrame, layouts: &GroupLayouts, at: (u16, u16)) {
     mouse(app, f, layouts, MouseEventKind::Down(MouseButton::Left), at);
     mouse(app, f, layouts, MouseEventKind::Up(MouseButton::Left), at);
 }
@@ -137,16 +129,16 @@ async fn gui_h_completion_rows_and_click() {
     // The pointer: a row under it, the border and what's outside it.
     let second = (v.inner.x + 3, v.inner.y + 1);
     assert_eq!(
-        app.workspace_target(&f, &f.layouts, None, second.0.into(), second.1.into()),
+        f.target(&mut app, None, second.0.into(), second.1.into()),
         MouseTarget::Completion { row: Some(1) }
     );
     assert_eq!(
-        app.workspace_target(&f, &f.layouts, None, v.rect.x.into(), v.rect.y.into()),
+        f.target(&mut app, None, v.rect.x.into(), v.rect.y.into()),
         MouseTarget::Completion { row: None },
         "the border is the popup's but no row"
     );
     assert_eq!(
-        app.workspace_target(&f, &f.layouts, None, v.rect.x.into(), v.inner.y.into()),
+        f.target(&mut app, None, v.rect.x.into(), v.inner.y.into()),
         MouseTarget::Completion { row: None },
         "nor is a side border cell beside a row"
     );
@@ -244,11 +236,11 @@ async fn gui_h_hover_rows_link_and_wheel() {
     let link = v.link.expect("the link row");
     let y = v.inner.y + link as u16;
     assert_eq!(
-        app.workspace_target(&f, &f.layouts, None, (v.inner.x + 2).into(), y.into()),
+        f.target(&mut app, None, (v.inner.x + 2).into(), y.into()),
         MouseTarget::Hover { link: true }
     );
     assert_eq!(
-        app.workspace_target(&f, &f.layouts, None, (v.inner.x + 2).into(), v.inner.y.into()),
+        f.target(&mut app, None, (v.inner.x + 2).into(), v.inner.y.into()),
         MouseTarget::Hover { link: false }
     );
     click(&mut app, &f, &f.layouts, (v.inner.x + 2, y));
@@ -314,7 +306,7 @@ async fn gui_h_code_actions_list_and_lightbulb() {
     assert_eq!(bg, g.id);
     assert_eq!((rect.x, rect.width, rect.height), (g.editor.x, 2, 1));
     assert_eq!(rect.y, g.editor.y + 5, "on the cursor's line");
-    let target = app.workspace_target(&f, &f.layouts, None, rect.x.into(), rect.y.into());
+    let target = f.target(&mut app, None, rect.x.into(), rect.y.into());
     let MouseTarget::Editor(hit) = target else {
         panic!("{target:?}")
     };
@@ -330,7 +322,7 @@ async fn gui_h_code_actions_list_and_lightbulb() {
     assert_eq!(v.rows[1].runs[0].key, Some("editorActionList.disabledForeground"));
     assert!(v.rows[1].runs[0].text.contains("(no)"));
     assert_eq!(
-        app.workspace_target(&f, &f.layouts, None, (v.inner.x + 3).into(), (v.inner.y).into()),
+        f.target(&mut app, None, (v.inner.x + 3).into(), (v.inner.y).into()),
         MouseTarget::CodeActions { row: Some(0) }
     );
     click(&mut app, &f, &f.layouts, (v.inner.x + 3, v.inner.y));
@@ -390,7 +382,7 @@ async fn gui_h_quick_diff_peek_view_and_buttons() {
     assert_eq!(v.rect.y, editor_y + 4, "just below the change's last line");
     assert_eq!(v.stage.y, v.inner.y);
     assert_eq!(v.close.x + v.close.width, v.inner.x + v.inner.width);
-    let target = |app: &mut App, r: Rect| app.workspace_target(&f, &f.layouts, None, (r.x + 1).into(), r.y.into());
+    let target = |app: &mut App, r: Rect| f.target(app, None, (r.x + 1).into(), r.y.into());
     assert_eq!(target(&mut app, v.stage), MouseTarget::QuickDiff(PeekPart::Stage));
     assert_eq!(target(&mut app, v.close), MouseTarget::QuickDiff(PeekPart::Close));
     let body = Rect::new(v.inner.x + 5, v.inner.y + 1, 1, 1);
@@ -512,8 +504,7 @@ async fn gui_h_find_widget_view_pad_and_presses() {
     // A press in the query puts the caret at the offset the frontend measured, a drag extends.
     let f = frame(&mut app);
     let q = f.find.as_ref().unwrap().query;
-    let MouseTarget::Find { part, .. } = app.workspace_target(&f, &f.layouts, Some(2), (q.x + 1).into(), q.y.into())
-    else {
+    let MouseTarget::Find { part, .. } = f.target(&mut app, Some(2), (q.x + 1).into(), q.y.into()) else {
         panic!("a find target")
     };
     assert_eq!(part, FindPart::Input(Field::Find, 2));
@@ -573,12 +564,12 @@ async fn gui_h_right_click_opens_the_editor_menu() {
     assert!(app.context_menu_view().is_none());
     mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Right), at);
     let menu = app.context_menu_view().expect("the menu");
-    assert_eq!(menu.anchor, at);
+    assert_eq!(menu.anchor, (0, 0), "the pixel frontend places its own menu");
     assert!(!menu.rows.is_empty());
     app.press(KeyCode::Esc, KeyModifiers::NONE);
     assert!(app.context_menu_view().is_none());
     mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Right), bar);
-    assert!(app.context_menu_view().is_some_and(|m| m.anchor == (bar.0, bar.1 + 1)));
+    assert!(app.context_menu_view().is_some());
 }
 
 /// A popup over the find widget's cells takes the press, not the widget.
@@ -592,7 +583,7 @@ async fn gui_h_a_popup_over_the_find_widget_takes_its_presses() {
     let t = v.toggles[0].rect;
     assert!(
         matches!(
-            app.workspace_target(&f, &f.layouts, None, t.x.into(), t.y.into()),
+            f.target(&mut app, None, t.x.into(), t.y.into()),
             MouseTarget::Find { .. }
         ),
         "without a popup the widget is hit"
@@ -603,7 +594,7 @@ async fn gui_h_a_popup_over_the_find_widget_takes_its_presses() {
     f.popups.hover = Some(hover);
     assert!(
         matches!(
-            app.workspace_target(&f, &f.layouts, None, t.x.into(), t.y.into()),
+            f.target(&mut app, None, t.x.into(), t.y.into()),
             MouseTarget::Hover { .. }
         ),
         "the popup over the widget wins"

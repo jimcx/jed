@@ -1,0 +1,46 @@
+//! The native chrome's sizes: the one table the tab bars, dividers and drop zones read, so the
+//! look is tuned in one place. Colours still come from the theme's keys.
+
+/// The tab bar's height.
+pub const TAB_HEIGHT: f32 = 35.0;
+/// Padding left and right inside a tab.
+pub const TAB_PAD: f32 = 10.0;
+/// The kind icon's box and the gap after it.
+pub const TAB_ICON: f32 = 16.0;
+pub const TAB_GAP: f32 = 6.0;
+/// The close button's box.
+pub const TAB_CLOSE: f32 = 20.0;
+/// A tab's bounds before its label is clipped.
+pub const TAB_MIN_WIDTH: f32 = 60.0;
+pub const TAB_MAX_WIDTH: f32 = 240.0;
+/// The 1 px line between tabs.
+pub const TAB_SEPARATOR: f32 = 1.0;
+/// A tab bar's thin scroll bar at its bottom edge.
+pub const TAB_SCROLLBAR: f32 = 2.0;
+pub const TAB_SCROLLBAR_INSET: f32 = 2.0;
+/// How far one wheel line scrolls the tab strip, and the step the reveal leaves.
+pub const TAB_WHEEL_STEP: f32 = 40.0;
+/// The split divider's line and its centred grab band (VS Code's sash).
+pub const SASH_WIDTH: f32 = 1.0;
+pub const SASH_GRAB: f32 = 4.0;
+/// The smallest a group is laid out to in pixels (both a tab bar and some content).
+pub const MIN_GROUP_W: f32 = 90.0;
+pub const MIN_GROUP_H: f32 = 60.0;
+/// How far a tab press moves before it becomes a drag (gui_native_chrome-c).
+#[allow(dead_code)]
+pub const DRAG_THRESHOLD: f32 = 4.0;
+/// A drop overlay's animation between zones (gui_native_chrome-c).
+#[allow(dead_code)]
+pub const DROP_ANIM_MS: u64 = 150;
+
+/// The glyph shown before a tab's label for what it shows.
+pub fn kind_glyph(kind: jed::gui::TabKind) -> &'static str {
+    use jed::gui::TabKind;
+    match kind {
+        TabKind::Text => "T",
+        TabKind::Diff => "±",
+        TabKind::Hex => "#",
+        TabKind::Markdown => "M",
+        TabKind::Shell => ">",
+    }
+}

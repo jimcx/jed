@@ -649,7 +649,18 @@ async fn indentation_b_nothing_on_a_hex_tab() {
         "listed"
     );
     app.press(KeyCode::Enter, M::NONE);
-    assert!(app.settle(|a| a.active_hex().is_some()).await, "a hex tab");
+    let opened = app.settle(|a| a.active_hex().is_some()).await;
+    if !opened {
+        // FLAKE: 2026-12-02, timed out waiting for the hex tab under a full parallel run;
+        // prints what Quick Open left open so a repeat can be told apart from a real break.
+        eprintln!(
+            "FLAKE indentation_b_nothing_on_a_hex_tab: palette_rows={:?} active={:?} screen={:?}",
+            app.palette.as_ref().map(|p| p.rows.len()),
+            app.active_buffer().map(|b| b.name()),
+            app.screen
+        );
+    }
+    assert!(opened, "a hex tab");
     for c in palette::INDENTATION_ACTIONS {
         app.test_execute(c);
         assert!(app.palette.is_none(), "{c:?}");

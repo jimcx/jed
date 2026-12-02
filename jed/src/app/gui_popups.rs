@@ -1,14 +1,14 @@
 //! The editor's popups for jed-gui (gui-h1, h2): the hover, the completion list, the code action list, the quick diff peek, the tab tooltip
 //! and the lightbulb as neutral views in window cells (`popup_rows`, placed with `popup_place`
 //! from a group's editor area), and the pointer on them as `MouseTarget`s (`popup_target`, which
-//! `workspace_target` asks first). The TUI's `ui::hover` / `completion` / `code_action` build the
+//! `Frame::target` asks first). The TUI's `ui::hover` / `completion` / `code_action` build the
 //! same views while drawing.
 
 use ratatui::layout::{Position, Rect};
 
 use super::App;
-use super::gui::{GroupContent, GroupLayouts, WorkspaceFrame};
-use crate::layout::GroupId;
+use super::gui::{GroupContent, PopupArea};
+use crate::layout::{CellRect, GroupId};
 use crate::mouse_target::{MouseTarget, PeekPart};
 use crate::popup_place::{BulbSpot, bulb_rect, cell_of, tip_rect};
 use crate::popup_rows::{self, HoverView, ListView, PeekView};
@@ -34,28 +34,35 @@ fn list_row(view: &ListView, y: u16) -> Option<usize> {
 }
 
 impl App {
-    /// Builds the popups of `frame` into `frame.popups`, from the hit data the frontend laid out
-    /// (`layouts`), fitting each popup to what it shows (scroll, selection) as drawing does.
-    pub fn fill_popups(&mut self, frame: &mut WorkspaceFrame, layouts: &GroupLayouts) {
+    /// Builds the editor popups from the groups the frontend laid out (`areas`, whose content
+    /// areas are in window cells for the popups' placement), fitting each popup to what it shows
+    /// (scroll, selection) as drawing does. `tab_tip` is the shown tooltip's tab bar (window
+    /// cells) and the tab's x cell, when a tooltip is due.
+    pub fn fill_popups(
+        &mut self,
+        areas: &[PopupArea],
+        tab_tip: Option<(CellRect, u16)>,
+        size: (u16, u16),
+    ) -> EditorPopups {
         let mut popups = EditorPopups::default();
         self.code_actions.bulb_hit = None;
         let bulb = self.bulb_line();
         let wrapping = self.word_wrap() == crate::edit::WordWrap::On;
-        for g in &frame.groups {
+        for g in areas {
             let editor = Rect::from(g.editor);
             if g.content == GroupContent::Diff {
                 // A review diff: only the hover (its anchor's row, in the right side's text column).
                 let (Some(h), Some(buf)) = (
-                    layouts.get(g.id).and_then(|h| h.diff.as_ref()),
+                    g.hit.diff.as_ref(),
                     self.hover.popup.as_ref().and_then(|p| self.buffers.get(p.buffer)),
                 ) else {
                     continue;
                 };
                 let tab_width = self.settings.for_buffer(buf).tab_width;
-                let Some(d) = self.groups.get(g.id).and_then(|grp| grp.active_diff()) else {
+                let Some(d) = self.groups.get(g.group).and_then(|grp| grp.active_diff()) else {
                     continue;
                 };
-                let Some(p) = self.hover.popup.as_mut().filter(|p| p.group == g.id) else {
+                let Some(p) = self.hover.popup.as_mut().filter(|p| p.group == g.group) else {
                     continue;
                 };
                 if let Some((x, y)) = crate::popup_place::diff_cell_of(&buf.rope, d, h, p.anchor, tab_width) {
@@ -66,16 +73,14 @@ impl App {
             if g.content != GroupContent::Text {
                 continue;
             }
-            let Some(hit) = layouts.get(g.id) else {
-                continue;
-            };
+            let hit = &g.hit;
             let text = Rect::new(
                 editor.x + hit.grid.gutter_cols as u16,
                 editor.y,
                 hit.grid.text_cols as u16,
                 hit.grid.rows as u16,
             );
-            let Some(tab) = self.groups.get_mut(g.id).and_then(|grp| grp.active_tab_mut()) else {
+            let Some(tab) = self.groups.get_mut(g.group).and_then(|grp| grp.active_tab_mut()) else {
                 continue;
             };
             let Some(buf) = self.buffers.get(tab.buffer) else {
@@ -86,7 +91,7 @@ impl App {
                 .hover
                 .popup
                 .as_mut()
-                .filter(|p| p.group == g.id && p.buffer == tab.buffer)
+                .filter(|p| p.group == g.group && p.buffer == tab.buffer)
                 && let Some(anchor) = cell_of(&buf.rope, &mut tab.view, text, p.anchor, tab_width)
             {
                 popups.hover = popup_rows::hover_view(p, anchor, editor);
@@ -95,7 +100,7 @@ impl App {
                 .completion
                 .popup
                 .as_mut()
-                .filter(|p| p.anchor.group == g.id && p.anchor.buffer == tab.buffer)
+                .filter(|p| p.anchor.group == g.group && p.anchor.buffer == tab.buffer)
             {
                 let head = tab.view.selections.primary().head;
                 if let Some(anchor) = cell_of(&buf.rope, &mut tab.view, text, p.anchor.start, tab_width) {
@@ -107,7 +112,7 @@ impl App {
                 .code_actions
                 .popup
                 .as_mut()
-                .filter(|p| p.group == g.id && p.buffer == tab.buffer)
+                .filter(|p| p.group == g.group && p.buffer == tab.buffer)
                 && let Some(anchor) = cell_of(&buf.rope, &mut tab.view, text, p.anchor, tab_width)
             {
                 popups.code_actions = popup_rows::code_actions_view(p, anchor, editor);
@@ -116,12 +121,12 @@ impl App {
                 .quick_diff
                 .peek
                 .as_ref()
-                .filter(|p| p.group == g.id && p.buffer == tab.buffer)
+                .filter(|p| p.group == g.group && p.buffer == tab.buffer)
             {
                 popups.peek = popup_rows::peek_view(p, &buf.rope, &mut tab.view, (text, editor), tab_width);
             }
             if let Some((bg, line)) = bulb
-                && bg == g.id
+                && bg == g.group
                 && let Some(at) = bulb_rect(
                     &mut tab.view,
                     &buf.rope,
@@ -135,26 +140,24 @@ impl App {
                     },
                 )
             {
-                popups.bulb = Some((g.id, at));
-                self.code_actions.bulb_hit = Some((g.id, at));
+                popups.bulb = Some((g.group, at));
+                self.code_actions.bulb_hit = Some((g.group, at));
             }
         }
         if let Some(shown) = &self.tab_tip.shown
-            && let Some(g) = frame.group(shown.group)
-            && let Some(tab) = g.tab_bar.hit.tabs.iter().find(|t| t.index == shown.index)
+            && let Some((bar, x0)) = tab_tip
         {
-            let screen = Rect::new(0, 0, frame.size.0, frame.size.1);
+            let screen = Rect::new(0, 0, size.0, size.1);
             let bottom = self.touch() && self.settings.tabs_at_bottom;
-            popups.tab_tip = tip_rect(screen, Rect::from(g.bar), tab.x0, shown.text.width(), bottom)
-                .map(|r| (r, shown.text.clone()));
+            popups.tab_tip =
+                tip_rect(screen, Rect::from(bar), x0, shown.text.width(), bottom).map(|r| (r, shown.text.clone()));
         }
-        frame.popups = popups;
+        popups
     }
 
-    /// The popup under window cell (`x`, `y`) of `frame`, if any (they cover what's below).
-    pub(super) fn popup_target(&self, frame: &WorkspaceFrame, x: u16, y: u16) -> Option<MouseTarget> {
+    /// The popup under window cell (`x`, `y`), if any (they cover what's below).
+    pub fn popup_target(&self, p: &EditorPopups, x: u16, y: u16) -> Option<MouseTarget> {
         let at = Position { x, y };
-        let p = &frame.popups;
         if let Some(v) = p.code_actions.as_ref().filter(|v| v.rect.contains(at)) {
             return Some(MouseTarget::CodeActions {
                 row: list_row(v, y).filter(|_| v.inner.contains(at)),
@@ -181,10 +184,9 @@ impl App {
         None
     }
 
-    /// Where the lightbulb's group has it in `frame`, as `Special::Bulb`'s hit test.
-    pub(super) fn bulb_at(&self, frame: &WorkspaceFrame, x: u16, y: u16) -> Option<GroupId> {
-        frame
-            .popups
+    /// Where the lightbulb's group has it, as `Special::Bulb`'s hit test.
+    pub fn bulb_at(&self, popups: &EditorPopups, x: u16, y: u16) -> Option<GroupId> {
+        popups
             .bulb
             .filter(|(_, r)| r.contains(Position { x, y }))
             .map(|(g, _)| g)
