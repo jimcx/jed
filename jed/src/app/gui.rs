@@ -28,7 +28,7 @@ use crate::find_rows::{self, FindView, find_view};
 use crate::hex_rows::{HexRows, Overlay as HexOverlay, hex_rows};
 use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
-use crate::layout::{DiffHit, GroupId, HexHit, PanelTab, ScrollTarget, SidePanel, bar_and_rest, task_area};
+use crate::layout::{CellRect, DiffHit, GroupId, HexHit, PanelTab, ScrollTarget, SidePanel, bar_and_rest, task_area};
 use crate::mouse_target::{
     BarPoint, Button, DragPoint, EditorHit, FindPart, HexPart, MouseAction, MouseTarget, OverlayPart, PalettePart,
     PanelHit, PeekPart, PointerKind, ReviewPart, ScmPart, SearchPart, SideHit, Special, TextPoint, ViewPoint,
@@ -211,8 +211,9 @@ impl App {
     /// Lays out group `group`'s active text tab in `cols` x `rows` cells (gutter included): what the
     /// TUI's `ui::editor` draws, from the same `editor_rows` model. Fits the view to the size
     /// (revealing the cursor as asked); only the focused group shows the cursor. `None` when the
-    /// active tab is not a text editor.
-    pub fn group_layout(&mut self, group: GroupId, cols: usize, rows: usize) -> Option<EditorRows> {
+    /// active tab is not a text editor. The layout carries the grid (and inline blame) the
+    /// pointer resolves.
+    pub fn group_layout(&mut self, group: GroupId, cols: usize, rows: usize) -> Option<GroupLayout> {
         let focused = self.editor_takes_input() && group == self.groups.active;
         let wrapping = self.word_wrap() == WordWrap::On;
         let whitespace = self.render_whitespace();
@@ -220,15 +221,28 @@ impl App {
         let tab = self.groups.get_mut(group)?.active_tab_mut()?;
         let buf = self.buffers.get_mut(tab.buffer)?;
         let overlay = Overlay::for_tab(focused, &self.find, true, tab.buffer, buf, whitespace, blame, wrapping);
-        Some(editor_rows(
-            buf,
-            &mut tab.view,
-            &self.theme,
-            &self.settings,
-            overlay,
-            cols,
-            rows,
-        ))
+        let editor = editor_rows(buf, &mut tab.view, &self.theme, &self.settings, overlay, cols, rows);
+        let hit = GroupHits {
+            group,
+            grid: EditorGrid {
+                gutter_cols: editor.gutter_cols,
+                text_cols: editor.text_cols,
+                rows,
+            },
+            blame_hash: editor.blame_hash.as_ref().map(|h| {
+                (
+                    CellRect::new((editor.gutter_cols + h.col) as u16, h.row as u16, h.cells as u16, 1),
+                    h.id.clone(),
+                )
+            }),
+            ..GroupHits::default()
+        };
+        Some(GroupLayout {
+            group,
+            content: GroupContent::Text,
+            rows: GroupRows::Text(editor),
+            hit,
+        })
     }
 
     /// Where group `group`'s scroll bars and marks column go in `area` (its whole editor rect):
@@ -444,9 +458,9 @@ impl App {
     /// Lays group `group`'s active hex tab out in `cols` x `rows` cells: what the TUI's `ui::hex`
     /// paints, from the same `hex_rows`. Fits the tab to the size; the find widget's matches show
     /// on the active group's hex tab it searched, and only the focused group shows the caret
-    /// cell. `None` when the active tab is not a hex view. The frontend stores `HexRows::text`
-    /// and `HexRows::hit` in `GroupFrame::hex` for the mouse.
-    pub fn group_hex(&mut self, group: GroupId, cols: u16, rows: u16) -> Option<HexRows> {
+    /// cell. `None` when the active tab is not a hex view. The layout carries the text rect and
+    /// inspector hit data the pointer resolves.
+    pub fn group_hex(&mut self, group: GroupId, cols: u16, rows: u16) -> Option<GroupLayout> {
         let focused = self.editor_takes_input() && group == self.groups.active;
         let active = group == self.groups.active;
         let h = self.groups.get_mut(group)?.active_hex_mut()?;
@@ -461,21 +475,33 @@ impl App {
             self.hex_group,
             &self.settings,
         );
-        Some(hex_rows(
+        let hex = hex_rows(
             h,
             &self.theme,
             self.settings.hex_bytes_per_line,
             overlay,
             Rect::new(0, 0, cols, rows),
-        ))
+        );
+        let hit = GroupHits {
+            group,
+            hex: Some((CellRect::from(hex.text), hex.hit.clone())),
+            ..GroupHits::default()
+        };
+        Some(GroupLayout {
+            group,
+            content: GroupContent::Hex,
+            rows: GroupRows::Hex(hex),
+            hit,
+        })
     }
 
     /// Lays group `group`'s active shell tab out in `cols` x `rows` cells: what the TUI's shell
     /// path paints, from the same `term_rows`. Fits the run to the size; only the focused group
     /// shows the terminal cursor, and the term search's bar shows over the run it stands on.
     /// `None` when the active tab is not a shell. A terminal-area group (`is_terminal_group`) is
-    /// fetched from `self.terminals` and its focus is `Focus::Terminal`.
-    pub fn group_shell(&mut self, group: GroupId, cols: u16, rows: u16) -> Option<TermRows> {
+    /// fetched from `self.terminals` and its focus is `Focus::Terminal`. The layout carries the
+    /// screen's area the pointer resolves.
+    pub fn group_shell(&mut self, group: GroupId, cols: u16, rows: u16) -> Option<GroupLayout> {
         let terminal = crate::group::is_terminal_group(group);
         let focused = if terminal {
             group == self.terminals.active
@@ -491,13 +517,18 @@ impl App {
         self.fit_terminal(id, rows, cols);
         let search = self.term_search.as_ref().filter(|s| s.run == id);
         let shell = self.any_group(group)?.active_shell()?;
-        Some(term_rows(
-            &shell.run,
-            &self.theme,
-            focused,
-            search,
-            Rect::new(0, 0, cols, rows),
-        ))
+        let term = term_rows(&shell.run, &self.theme, focused, search, Rect::new(0, 0, cols, rows));
+        let hit = GroupHits {
+            group,
+            shell: Some(CellRect::from(term.area)),
+            ..GroupHits::default()
+        };
+        Some(GroupLayout {
+            group,
+            content: GroupContent::Shell,
+            rows: GroupRows::Shell(term),
+            hit,
+        })
     }
 
     /// The bottom panel in `area` (its own cells: the frontend gives it the panel's region), from
@@ -865,8 +896,8 @@ impl App {
     /// `ui::diff` paints, from the same `diff_rows`. Fits the tab to the size; the find
     /// widget's matches show on the active group's diff it searched, inline blame on a review
     /// diff, and only the focused group shows the caret cell. `None` when the active tab is not
-    /// a diff. The frontend stores `DiffRows::hit` in `GroupFrame::diff` for the mouse.
-    pub fn group_diff(&mut self, group: GroupId, cols: u16, rows: u16) -> Option<DiffRows> {
+    /// a diff. The layout carries the diff's buttons, columns and blame hash the pointer resolves.
+    pub fn group_diff(&mut self, group: GroupId, cols: u16, rows: u16) -> Option<GroupLayout> {
         let focused = self.editor_takes_input() && group == self.groups.active;
         let active = group == self.groups.active;
         let tab_width = self.settings.tab_width;
@@ -880,7 +911,7 @@ impl App {
         let blame = (self.blame.on && d.pair.is_review())
             .then(|| self.buffers.find_path(&d.path).and_then(|b| self.buffers.get(b)))
             .flatten();
-        Some(diff_rows(
+        let diff = diff_rows(
             d,
             &self.theme,
             tab_width,
@@ -889,7 +920,23 @@ impl App {
             now,
             blame,
             Rect::new(0, 0, cols, rows),
-        ))
+        );
+        let hit = GroupHits {
+            group,
+            diff: Some(diff.hit.clone()),
+            blame_hash: diff
+                .hit
+                .blame_hash
+                .as_ref()
+                .map(|(r, id)| (CellRect::from(*r), id.clone())),
+            ..GroupHits::default()
+        };
+        Some(GroupLayout {
+            group,
+            content: GroupContent::Diff,
+            rows: GroupRows::Diff(diff),
+            hit,
+        })
     }
 
     /// A forge-free review for jed-gui's tests: one file `a.txt` against `base` (the merge base, a
@@ -1014,9 +1061,12 @@ impl App {
         text_point_at(&buf.rope, &mut tab.view, text, x, y, clamp, tab_width)
     }
 
-    fn group_editor_target(&mut self, g: &GroupFrame, x: i32, y: i32) -> MouseTarget {
-        let (group, grid) = (g.id, g.grid);
-        let (diff, hex, blame) = (g.diff.as_ref(), g.hex.as_ref(), g.blame_hash.as_ref());
+    fn group_editor_target(&mut self, g: &GroupFrame, hit: Option<&GroupHits>, x: i32, y: i32) -> MouseTarget {
+        let group = g.id;
+        let (diff, hex, blame) = match hit {
+            Some(h) => (h.diff.as_ref(), h.hex.as_ref(), h.blame_hash.as_ref()),
+            None => (None, None, None),
+        };
         if self.prompt.is_some() {
             return MouseTarget::Nothing;
         }
@@ -1025,10 +1075,10 @@ impl App {
             Some((r, id))
                 if x >= 0
                     && y >= 0
-                    && r.contains(Position {
-                        x: x as u16,
-                        y: y as u16,
-                    }) =>
+                    && r.contains((
+                        x.clamp(0, i32::from(u16::MAX)) as u16,
+                        y.clamp(0, i32::from(u16::MAX)) as u16,
+                    )) =>
             {
                 Special::BlameHash(id.clone())
             }
@@ -1056,7 +1106,7 @@ impl App {
             );
             return MouseTarget::Editor(EditorHit {
                 group,
-                view: hex_point_in(panel.as_ref(), *text, x, y),
+                view: hex_point_in(panel.as_ref(), Rect::from(*text), x, y),
                 special,
             });
         }
@@ -1067,10 +1117,11 @@ impl App {
             );
             // `x`, `y` are editor-local (`workspace_target_under` subtracts the editor's origin),
             // so the screen's own (zero-origin) area is the one `group_shell` laid out.
-            let area = g
-                .shell
-                .as_ref()
-                .map_or(Rect::new(0, 0, g.editor.width, g.editor.height), |t| t.area);
+            let area = hit
+                .and_then(|h| h.shell)
+                .map(Rect::from)
+                .or_else(|| g.shell.as_ref().map(|t| t.area))
+                .unwrap_or_else(|| Rect::new(0, 0, g.editor.width, g.editor.height));
             return MouseTarget::Editor(EditorHit {
                 group,
                 view: ViewPoint::Terminal(term_point(area, x, y)),
@@ -1080,6 +1131,7 @@ impl App {
         if self.any_group(group).is_none_or(|g| g.active_tab().is_none()) {
             return MouseTarget::Nothing;
         }
+        let grid = hit.map_or_else(|| g.default_grid(), |h| h.grid);
         MouseTarget::Editor(EditorHit {
             group,
             view: ViewPoint::Text(self.grid_point(group, grid, x, y, false)),
@@ -1222,12 +1274,105 @@ impl App {
     }
 }
 
+/// One group's content as a frontend laid it out: the rows it paints, and the hit data its pointer
+/// resolves (`group_layout` / `group_diff` / `group_hex` / `group_shell`). The frontend keeps the
+/// rows and hands the small `GroupHits` back for hit testing (`GroupLayouts`).
+#[derive(Debug, Clone)]
+pub struct GroupLayout {
+    pub group: GroupId,
+    pub content: GroupContent,
+    pub rows: GroupRows,
+    pub hit: GroupHits,
+}
+
+impl GroupLayout {
+    /// The rows of a text tab, when that is what was laid out.
+    pub fn text_rows(&self) -> Option<&EditorRows> {
+        match &self.rows {
+            GroupRows::Text(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// The rows of a diff tab, when that is what was laid out.
+    pub fn diff_rows(&self) -> Option<&DiffRows> {
+        match &self.rows {
+            GroupRows::Diff(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// The rows of a hex tab, when that is what was laid out.
+    pub fn hex_rows(&self) -> Option<&HexRows> {
+        match &self.rows {
+            GroupRows::Hex(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// The rows of a shell tab, when that is what was laid out.
+    pub fn shell_rows(&self) -> Option<&TermRows> {
+        match &self.rows {
+            GroupRows::Shell(r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+/// The rows a laid-out group paints: what its active tab is.
+#[derive(Debug, Clone, Default)]
+pub enum GroupRows {
+    /// Nothing to paint (a Markdown preview typesets its own, the splash has `splash_items`).
+    #[default]
+    None,
+    Text(EditorRows),
+    Diff(DiffRows),
+    Hex(HexRows),
+    Shell(TermRows),
+}
+
+/// What a laid-out group's pointer resolves: small, and no rows (those stay with the frontend).
+#[derive(Debug, Clone, Default)]
+pub struct GroupHits {
+    /// The group, so `GroupLayouts::get` finds its hit data.
+    pub group: GroupId,
+    /// A text tab's grid (gutter and text columns, rows), as `group_layout` fitted it.
+    pub grid: EditorGrid,
+    /// The bars and marks column, once the frontend attached `group_bar_views`' result.
+    pub bars: Option<GroupBarViews>,
+    /// A text or review diff tab's inline blame hash cells (editor-local) and commit id.
+    pub blame_hash: Option<(CellRect, String)>,
+    /// A diff tab's buttons and columns.
+    pub diff: Option<DiffHit>,
+    /// A hex tab's byte rows' rect and inspector hit data (editor cells).
+    pub hex: Option<(CellRect, Option<HexHit>)>,
+    /// A shell tab's screen area (editor-local, zero origin).
+    pub shell: Option<CellRect>,
+}
+
+/// Every group's hit data, as the frontend hands it back after laying the rows out
+/// (`workspace_target` / `workspace_drag_point` / `fill_popups` resolve against it).
+#[derive(Debug, Clone, Default)]
+pub struct GroupLayouts(Vec<GroupHits>);
+
+impl GroupLayouts {
+    /// Adds a group's hit data (its rows stay with the frontend).
+    pub fn push(&mut self, hit: GroupHits) {
+        self.0.push(hit);
+    }
+
+    /// The hit data of group `group`.
+    pub fn get(&self, group: GroupId) -> Option<&GroupHits> {
+        self.0.iter().find(|h| h.group == group)
+    }
+}
+
 /// One group as the GUI draws it, in cells of the window: its tab bar and editor area.
 #[derive(Debug, Clone)]
 pub struct GroupFrame {
     pub id: GroupId,
-    pub bar: Rect,
-    pub editor: Rect,
+    pub bar: CellRect,
+    pub editor: CellRect,
     /// The tab bar's paint operations and hit data.
     pub tab_bar: TabBar,
     /// The focused group.
@@ -1235,30 +1380,29 @@ pub struct GroupFrame {
     /// What the editor area shows.
     pub content: GroupContent,
     /// The zone a dragged tab would drop on in this editor.
-    pub shade: Option<Rect>,
-    /// The editor's grid, as the frontend laid it out (it fills in the gutter and text columns
-    /// after `group_layout`; until then the whole area is text).
-    pub grid: EditorGrid,
-    /// The diff tab's buttons and columns as `group_diff` laid them out (the frontend stores
-    /// them here after calling it); the mouse over a `GroupContent::Diff` reads them.
-    pub diff: Option<DiffHit>,
-    /// The hex tab's byte rows' rect and inspector hit data as `group_hex` laid them out (editor
-    /// cells; the frontend stores them here after calling it); the mouse over a
-    /// `GroupContent::Hex` reads them.
-    pub hex: Option<(Rect, Option<HexHit>)>,
-    /// The shell tab's rows as `group_shell` laid them out (the frontend stores them here after
-    /// calling it); the mouse over a `GroupContent::Shell` reads the cursor and screen.
-    pub shell: Option<TermRows>,
-    /// The inline blame's hash cells (editor-local) and commit id, as the frontend laid them out
-    /// (a diff's from `DiffHit::blame_hash`, a text tab's from `EditorRows::blame_hash`).
-    pub blame_hash: Option<(Rect, String)>,
+    pub shade: Option<CellRect>,
     /// The changed-on-disk banner over the editor (its row is the editor's old first row; the
     /// `editor` rect is already below it), as the TUI shows it.
     pub banner: Option<crate::disk::BannerView>,
-    /// The group's bars and marks column, with the cells to paint: the frontend fills it after it
-    /// carves the editor area and lays the rows out (`App::group_bar_views`), as `diff` / `hex` /
-    /// `shell` are filled; the mouse reads its tracks here.
+    /// A terminal-area group's shell rows, as `terminal_frame` laid them out. An editor group's
+    /// shell rows come from `group_shell` instead (the frontend keeps them); never set by a
+    /// frontend here.
+    pub shell: Option<TermRows>,
+    /// A terminal-area group's bars and marks column, as `terminal_frame` laid them out (editor
+    /// groups' bars are in the frontend's `GroupLayouts`).
     pub bars: Option<GroupBarViews>,
+}
+
+impl GroupFrame {
+    /// The group's grid before its rows were laid out: the whole editor area is text (what a
+    /// pointer in a frontend that never laid the group out resolves).
+    pub fn default_grid(&self) -> EditorGrid {
+        EditorGrid {
+            gutter_cols: 0,
+            text_cols: usize::from(self.editor.width),
+            rows: usize::from(self.editor.height),
+        }
+    }
 }
 
 /// A Markdown preview as the frontend typesets it (`App::group_markdown`).
@@ -1298,16 +1442,13 @@ pub enum GroupContent {
 pub struct WorkspaceFrame {
     pub groups: Vec<GroupFrame>,
     pub dividers: Vec<Divider>,
-    /// The editor popups over the groups (`App::fill_popups`, once the grids are known).
+    /// The editor popups over the groups (`App::fill_popups`, once the groups are laid out).
     pub popups: super::gui_popups::EditorPopups,
     /// The find widget over the active group's editor (whose `editor` rect starts under it while
     /// the view is at its top).
     pub find: Option<FindView>,
     /// The workspace's size in cells.
     pub size: (u16, u16),
-    /// The byte offset under the pointer in the find input it is over (or a drag of one
-    /// extends to), which the frontend measures from the input's text and sets before an event.
-    pub field_at: usize,
 }
 
 impl WorkspaceFrame {
@@ -1325,7 +1466,7 @@ pub struct TerminalFrame {
     pub dividers: Vec<Divider>,
     /// The strip the hidden terminal area would take (in the same cells, when the area is
     /// hidden): the drop target a dragged shell shades.
-    pub strip: Option<Rect>,
+    pub strip: Option<CellRect>,
     /// The area's size in cells (border row included).
     pub size: (u16, u16),
 }
@@ -1382,8 +1523,8 @@ impl App {
             let tab_bar = tab_bar(bar, group, &self.buffers, active, drop, number, &metrics, lifted);
             groups.push(GroupFrame {
                 id,
-                bar,
-                editor,
+                bar: bar.into(),
+                editor: editor.into(),
                 tab_bar,
                 active,
                 content: if group.tabs.is_empty() {
@@ -1399,17 +1540,9 @@ impl App {
                 } else {
                     GroupContent::Shell
                 },
-                shade,
-                grid: EditorGrid {
-                    gutter_cols: 0,
-                    text_cols: usize::from(editor.width),
-                    rows: usize::from(editor.height),
-                },
-                diff: None,
-                hex: None,
-                shell: None,
-                blame_hash: None,
+                shade: shade.map(Into::into),
                 banner,
+                shell: None,
                 bars: None,
             });
         }
@@ -1419,7 +1552,6 @@ impl App {
             popups: Default::default(),
             find,
             size: (cols, rows),
-            field_at: 0,
         }
     }
 
@@ -1460,28 +1592,26 @@ impl App {
                 .then(|| self.group_bar_geometry(id, editor))
                 .flatten();
             let shell_area = bars.as_ref().map_or(editor, |b| b.content);
-            let shell = (content == GroupContent::Shell)
-                .then(|| self.group_shell(id, shell_area.width, shell_area.height))
-                .flatten();
+            let shell = if content == GroupContent::Shell {
+                self.group_shell(id, shell_area.width, shell_area.height)
+                    .and_then(|l| match l.rows {
+                        GroupRows::Shell(rows) => Some(rows),
+                        _ => None,
+                    })
+            } else {
+                None
+            };
             let views = bars.as_ref().map(|b| self.group_bar_views(id, b, None));
             groups.push(GroupFrame {
                 id,
-                bar,
-                editor,
+                bar: bar.into(),
+                editor: editor.into(),
                 tab_bar,
                 active,
                 content,
-                shade,
-                grid: EditorGrid {
-                    gutter_cols: 0,
-                    text_cols: usize::from(editor.width),
-                    rows: usize::from(editor.height),
-                },
-                diff: None,
-                hex: None,
-                shell,
-                blame_hash: None,
+                shade: shade.map(Into::into),
                 banner: None,
+                shell,
                 bars: views,
             });
         }
@@ -1494,7 +1624,7 @@ impl App {
                     d
                 })
                 .collect(),
-            strip: self.terminal_strip(cols, rows),
+            strip: self.terminal_strip(cols, rows).map(Into::into),
             size: (cols, rows),
         }
     }
@@ -1582,7 +1712,7 @@ impl App {
             return MouseTarget::Divider(d.clone());
         }
         for g in &frame.groups {
-            if g.bar.contains(at) {
+            if g.bar.contains((px, py)) {
                 let hit = &g.tab_bar.hit;
                 if let Some(t) = hit.tabs.iter().find(|t| (t.close_x0..t.close_x1).contains(&px)) {
                     return MouseTarget::TabClose(g.id, t.index);
@@ -1611,19 +1741,28 @@ impl App {
                     return MouseTarget::Nothing;
                 }
             }
-            if g.editor.contains(at) {
+            if g.editor.contains((px, py)) {
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
-                return self.group_editor_target(g, ex, ey);
+                return self.group_editor_target(g, None, ex, ey);
             }
         }
         MouseTarget::Nothing
     }
 
-    /// What the pointer is over at window cell (`x`, `y`) of `frame`: a divider, a group's tab,
-    /// its `×`, scroll arrow, `+` or bar, or its editor's text. Nothing left of or above the
+    /// What the pointer is over at window cell (`x`, `y`) of `frame`, from the hit data the
+    /// frontend laid out (`layouts`): a divider, a group's tab, its `×`, scroll arrow, `+` or
+    /// bar, or its editor's text. `field_at` is the byte offset the frontend measured under the
+    /// pointer in the find input it is over (`None` elsewhere). Nothing left of or above the
     /// window (a release there is forwarded while dragging).
-    pub fn workspace_target(&mut self, frame: &WorkspaceFrame, x: i32, y: i32) -> MouseTarget {
-        let under = self.workspace_target_under(frame, x, y);
+    pub fn workspace_target(
+        &mut self,
+        frame: &WorkspaceFrame,
+        layouts: &GroupLayouts,
+        field_at: Option<usize>,
+        x: i32,
+        y: i32,
+    ) -> MouseTarget {
+        let under = self.workspace_target_under(frame, layouts, x, y);
         // The find widget takes presses on it (below the popups); other events go on to what is
         // under it.
         let Some(find) = frame.find.as_ref().filter(|_| self.find.visible && x >= 0 && y >= 0) else {
@@ -1637,9 +1776,9 @@ impl App {
         let part = if let Some(i) = find.toggles.iter().position(|t| t.rect.contains(at)) {
             FindPart::Toggle(i)
         } else if find.query.contains(at) {
-            FindPart::Input(FindField::Find, frame.field_at)
+            FindPart::Input(FindField::Find, field_at.unwrap_or(0))
         } else if find.replace.is_some_and(|r| r.contains(at)) {
-            FindPart::Input(FindField::Replace, frame.field_at)
+            FindPart::Input(FindField::Replace, field_at.unwrap_or(0))
         } else {
             FindPart::Row(match find.replace {
                 Some(r) if py == r.y => FindField::Replace,
@@ -1660,7 +1799,13 @@ impl App {
         }
     }
 
-    fn workspace_target_under(&mut self, frame: &WorkspaceFrame, x: i32, y: i32) -> MouseTarget {
+    fn workspace_target_under(
+        &mut self,
+        frame: &WorkspaceFrame,
+        layouts: &GroupLayouts,
+        x: i32,
+        y: i32,
+    ) -> MouseTarget {
         if self.prompt.is_some() || x < 0 || y < 0 {
             return MouseTarget::Nothing;
         }
@@ -1673,7 +1818,7 @@ impl App {
             return MouseTarget::Divider(d.clone());
         }
         for g in &frame.groups {
-            if g.bar.contains(at) {
+            if g.bar.contains((px, py)) {
                 let hit = &g.tab_bar.hit;
                 if let Some(t) = hit.tabs.iter().find(|t| (t.close_x0..t.close_x1).contains(&px)) {
                     return MouseTarget::TabClose(g.id, t.index);
@@ -1699,7 +1844,7 @@ impl App {
                 return MouseTarget::Banner(g.id, action);
             }
             // The bars are inside the editor rect: they take the pointer first.
-            if let Some(b) = &g.bars {
+            if let Some(b) = layouts.get(g.id).and_then(|h| h.bars.as_ref()) {
                 if let Some(v) = b.vertical.as_ref().filter(|v| v.hit.track.contains(at)) {
                     return bar_target(v.target, v.hit, px, py);
                 }
@@ -1715,9 +1860,9 @@ impl App {
                     return MouseTarget::Nothing;
                 }
             }
-            if g.editor.contains(at) {
+            if g.editor.contains((px, py)) {
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
-                let mut target = self.group_editor_target(g, ex, ey);
+                let mut target = self.group_editor_target(g, layouts.get(g.id), ex, ey);
                 if let (MouseTarget::Editor(hit), Some(group)) = (&mut target, self.bulb_at(frame, px, py)) {
                     hit.special = Special::Bulb(group);
                 }
@@ -1728,11 +1873,16 @@ impl App {
     }
 
     /// What the drag in progress needs from the pointer at window cell (`x`, `y`): `frame` is the
-    /// editor area's (its cells), `terminal` the terminal area's below it (its top `terminal_y`
-    /// rows down, its cells; `None` while it is hidden or not drawn).
+    /// editor area's (its cells) with the hit data the frontend laid out (`layouts`), `terminal`
+    /// the terminal area's below it (its top `terminal_y` rows down, its cells; `None` while it
+    /// is hidden or not drawn). `field_at` is the byte offset the frontend measured under the
+    /// pointer in a find input a drag extends.
+    #[allow(clippy::too_many_arguments)]
     pub fn workspace_drag_point(
         &mut self,
         frame: &WorkspaceFrame,
+        layouts: &GroupLayouts,
+        field_at: Option<usize>,
         terminal: Option<&TerminalFrame>,
         terminal_y: u16,
         x: i32,
@@ -1760,12 +1910,9 @@ impl App {
                 if shell
                     && !self.ui.terminal_visible
                     && py >= terminal_y
-                    && terminal.and_then(|t| t.strip).is_some_and(|r| {
-                        r.contains(Position {
-                            x: px,
-                            y: py - terminal_y,
-                        })
-                    })
+                    && terminal
+                        .and_then(|t| t.strip)
+                        .is_some_and(|r| r.contains((px, py - terminal_y)))
                 {
                     return DragPoint::Tab(Some(TabDrop::TerminalStrip));
                 }
@@ -1781,13 +1928,18 @@ impl App {
             // `terminal_y` down the window).
             Some(Drag::ScrollBar { target, .. }) => {
                 let column = matches!(target, ScrollTarget::Columns(_));
+                let editor = frame.groups.iter().find_map(|g| {
+                    let v = layouts.get(g.id)?.bars.as_ref()?.bar(target)?;
+                    Some((v.hit, 0))
+                });
                 let find = |groups: &[GroupFrame], dy: i32| {
                     groups.iter().find_map(|g| {
                         let v = g.bars.as_ref()?.bar(target)?;
                         Some((v.hit, dy))
                     })
                 };
-                match find(&frame.groups, 0).or_else(|| terminal.and_then(|t| find(&t.groups, i32::from(terminal_y)))) {
+                let terminal = terminal.and_then(|t| find(&t.groups, i32::from(terminal_y)));
+                match editor.or(terminal) {
                     Some((hit, _)) if column => DragPoint::ScrollBar {
                         along: i32::from(px) - i32::from(hit.track.x),
                         len: hit.track.width,
@@ -1799,8 +1951,11 @@ impl App {
                     None => DragPoint::None,
                 }
             }
-            Some(Drag::Field(super::mouse::FieldTarget::Find(_))) => DragPoint::Field(frame.field_at),
-            Some(Drag::Diff(id)) => match frame.group(id).and_then(|g| g.diff.as_ref().map(|h| (g, h))) {
+            Some(Drag::Field(super::mouse::FieldTarget::Find(_))) => DragPoint::Field(field_at.unwrap_or(0)),
+            Some(Drag::Diff(id)) => match frame
+                .group(id)
+                .and_then(|g| layouts.get(g.id).and_then(|h| h.diff.as_ref()).map(|h| (g, h)))
+            {
                 Some((g, h)) => {
                     let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
                     let (ex, ey) = (
@@ -1811,14 +1966,17 @@ impl App {
                 }
                 None => DragPoint::None,
             },
-            Some(Drag::Hex(id)) => match frame.group(id).and_then(|g| g.hex.as_ref().map(|h| (g, h))) {
+            Some(Drag::Hex(id)) => match frame
+                .group(id)
+                .and_then(|g| layouts.get(g.id).and_then(|h| h.hex.as_ref()).map(|h| (g, h)))
+            {
                 Some((g, (text, _))) => {
                     let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
                     let (ex, ey) = (
                         ex.clamp(0, i32::from(u16::MAX)) as u16,
                         ey.clamp(0, i32::from(u16::MAX)) as u16,
                     );
-                    DragPoint::Hex(rel_cell(*text, ex, ey))
+                    DragPoint::Hex(rel_cell(Rect::from(*text), ex, ey))
                 }
                 None => DragPoint::None,
             },
@@ -1827,16 +1985,21 @@ impl App {
                     return DragPoint::None;
                 };
                 let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
-                DragPoint::Text(self.grid_point(g.id, g.grid, ex, ey, true))
+                let grid = layouts.get(g.id).map_or_else(|| g.default_grid(), |h| h.grid);
+                DragPoint::Text(self.grid_point(g.id, grid, ex, ey, true))
             }
             Some(Drag::Terminal { run, .. } | Drag::Report { run }) => {
                 // The group (an editor's or the terminal area's) whose shell is this run.
                 let hit = frame
                     .groups
                     .iter()
-                    .find_map(|g| shell_editor(self, g, run, 0))
+                    .find_map(|g| shell_editor(self, g, layouts.get(g.id), run, 0))
                     .or_else(|| {
-                        terminal.and_then(|t| t.groups.iter().find_map(|g| shell_editor(self, g, run, terminal_y)))
+                        terminal.and_then(|t| {
+                            t.groups
+                                .iter()
+                                .find_map(|g| shell_editor(self, g, None, run, terminal_y))
+                        })
                     });
                 let Some((ed, dy)) = hit else {
                     return DragPoint::None;
@@ -1855,19 +2018,32 @@ impl App {
 
     /// A pointer event at window cell (`x`, `y`) of `frame` (it may lie outside while dragging):
     /// a drag in progress takes its moves and release (`drag_move` / `drag_end`), everything
-    /// else goes to `mouse_on` over what is under the pointer. The cell anchors the terminal
-    /// frontend's menus; a pixel frontend places its own. A press on a group's editor that shows
-    /// no text (the splash, another kind of tab) focuses the group.
-    pub fn workspace_mouse(&mut self, frame: &WorkspaceFrame, x: i32, y: i32, action: MouseAction) {
-        self.workspace_mouse_with(frame, None, 0, x, y, action)
+    /// else goes to `mouse_on` over what is under the pointer. `layouts` is the hit data the
+    /// frontend laid out (see `workspace_target`); `field_at` is the byte offset it measured in
+    /// a find input. The cell anchors the terminal frontend's menus; a pixel frontend places its
+    /// own. A press on a group's editor that shows no text (the splash, another kind of tab)
+    /// focuses the group.
+    pub fn workspace_mouse(
+        &mut self,
+        frame: &WorkspaceFrame,
+        layouts: &GroupLayouts,
+        field_at: Option<usize>,
+        x: i32,
+        y: i32,
+        action: MouseAction,
+    ) {
+        self.workspace_mouse_with(frame, layouts, field_at, None, 0, x, y, action)
     }
 
     /// `workspace_mouse`, with the terminal area's frame (`terminal`, its top `terminal_y` rows
     /// below the editor's) so a pointer over it resolves its groups and a drag in flight may drop
     /// on either area.
+    #[allow(clippy::too_many_arguments)]
     pub fn workspace_mouse_with(
         &mut self,
         frame: &WorkspaceFrame,
+        layouts: &GroupLayouts,
+        field_at: Option<usize>,
         terminal: Option<&TerminalFrame>,
         terminal_y: u16,
         x: i32,
@@ -1883,12 +2059,17 @@ impl App {
             self.needs_redraw = true;
         }
         self.note_input();
-        self.input_turn(|app| app.workspace_mouse_in_with(frame, terminal, terminal_y, x, y, action));
+        self.input_turn(|app| {
+            app.workspace_mouse_in_with(frame, layouts, field_at, terminal, terminal_y, x, y, action)
+        });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn workspace_mouse_in_with(
         &mut self,
         frame: &WorkspaceFrame,
+        layouts: &GroupLayouts,
+        field_at: Option<usize>,
         terminal: Option<&TerminalFrame>,
         terminal_y: u16,
         x: i32,
@@ -1901,17 +2082,17 @@ impl App {
         {
             self.terminal_target(t, x, y - i32::from(terminal_y))
         } else {
-            self.workspace_target(frame, x, y)
+            self.workspace_target(frame, layouts, field_at, x, y)
         };
         match action.kind {
             PointerKind::Move {
                 button: Some(Button::Left),
             } if dragging => {
-                let point = self.workspace_drag_point(frame, terminal, terminal_y, x, y);
+                let point = self.workspace_drag_point(frame, layouts, field_at, terminal, terminal_y, x, y);
                 self.drag_move(&target, point, action);
             }
             PointerKind::Up(Button::Left) if dragging => {
-                let point = self.workspace_drag_point(frame, terminal, terminal_y, x, y);
+                let point = self.workspace_drag_point(frame, layouts, field_at, terminal, terminal_y, x, y);
                 self.drag_end(&target, point, action);
             }
             _ => {
@@ -1920,16 +2101,10 @@ impl App {
                     && self.prompt.is_none()
                 {
                     let (px, py) = cell_u16(x, y);
-                    let at = Position { x: px, y: py };
-                    let g = frame.groups.iter().find(|g| g.editor.contains(at)).or_else(|| {
+                    let g = frame.groups.iter().find(|g| g.editor.contains((px, py))).or_else(|| {
                         terminal.and_then(|t| {
-                            t.groups.iter().find(|g| {
-                                Rect {
-                                    y: g.editor.y + terminal_y,
-                                    ..g.editor
-                                }
-                                .contains(at)
-                            })
+                            let ey = py.checked_sub(terminal_y)?;
+                            t.groups.iter().find(|g| g.editor.contains((px, ey)))
                         })
                     });
                     if let Some(g) = g {
@@ -1954,21 +2129,21 @@ fn drop_areas<'a>(
 ) -> impl Iterator<Item = DropArea<'a>> + Clone {
     let editor = frame.groups.iter().map(|g| DropArea {
         id: g.id,
-        bar: g.bar,
+        bar: g.bar.into(),
         tabs: &g.tab_bar.hit.tabs,
-        editor: g.editor,
+        editor: g.editor.into(),
     });
     let area = terminal.into_iter().flat_map(move |t| {
         t.groups.iter().map(move |g| DropArea {
             id: g.id,
             bar: Rect {
                 y: g.bar.y + terminal_y,
-                ..g.bar
+                ..g.bar.into()
             },
             tabs: &g.tab_bar.hit.tabs,
             editor: Rect {
                 y: g.editor.y + terminal_y,
-                ..g.editor
+                ..g.editor.into()
             },
         })
     });
@@ -1976,17 +2151,31 @@ fn drop_areas<'a>(
 }
 
 /// `frame`'s screen rect (the cells left of its scroll bar; and its row offset into the editor's
-/// cells) when its group's active shell is `run`; `None` otherwise.
-fn shell_editor(app: &App, frame: &GroupFrame, run: crate::tasks::RunId, dy: u16) -> Option<(Rect, u16)> {
+/// cells) when its group's active shell is `run`; `None` otherwise. `hit` is the editor group's
+/// laid-out hit data (`None` for a terminal-area group, which carries its rows in `frame`).
+fn shell_editor(
+    app: &App,
+    frame: &GroupFrame,
+    hit: Option<&GroupHits>,
+    run: crate::tasks::RunId,
+    dy: u16,
+) -> Option<(Rect, u16)> {
     let group = app.any_group(frame.id)?;
     group.active_shell().filter(|s| s.run.id == run)?;
     // The screen's own cells (the scroll bar's column is not a terminal column).
-    let area = frame.shell.as_ref().map_or(frame.editor, |t| Rect {
-        x: frame.editor.x + t.area.x,
-        y: frame.editor.y + t.area.y,
-        width: t.area.width,
-        height: t.area.height,
-    });
+    let area = hit
+        .and_then(|h| h.shell)
+        .map(Rect::from)
+        .or_else(|| frame.shell.as_ref().map(|t| t.area))
+        .map_or_else(
+            || Rect::from(frame.editor),
+            |r| Rect {
+                x: frame.editor.x + r.x,
+                y: frame.editor.y + r.y,
+                width: r.width,
+                height: r.height,
+            },
+        );
     Some((area, dy))
 }
 
@@ -2566,7 +2755,7 @@ fn bar_target(target: ScrollTarget, hit: ScrollBarHit, x: u16, y: u16) -> MouseT
 
 /// The editor's grid in cells, as the frontend laid it out: the gutter's and the text area's
 /// width and the rows (the area's top left is cell 0, 0).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EditorGrid {
     pub gutter_cols: usize,
     pub text_cols: usize,

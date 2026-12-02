@@ -799,7 +799,8 @@ pub mod gui {
     pub use crate::app::MarkdownView;
     pub use crate::app::{
         ActivityItem, App, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent, GroupFrame,
-        Mode, PanelPoint, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TerminalFrame, Wake, WorkspaceFrame,
+        GroupHits, GroupLayout, GroupLayouts, GroupRows, Mode, PanelPoint, SideBar, SideExplorer, SidePoint, SideScm,
+        SideTools, TerminalFrame, Wake, WorkspaceFrame,
     };
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
@@ -820,7 +821,7 @@ pub mod gui {
     pub use crate::hex_rows::HexRows;
     pub use crate::history_rows::{CommitParts, CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
     pub use crate::layout::{
-        ACTIVITY_WIDTH, DiffHit, HexHit, ListHit, MIN_EDITOR_HEIGHT, MIN_EDITOR_WIDTH, MIN_PANEL_HEIGHT,
+        ACTIVITY_WIDTH, CellRect, DiffHit, HexHit, ListHit, MIN_EDITOR_HEIGHT, MIN_EDITOR_WIDTH, MIN_PANEL_HEIGHT,
         MIN_SIDE_WIDTH, PanelTab, ScrollBarHit, ScrollTarget, SidePanel,
     };
     pub use crate::layout::{Divider, GroupId};

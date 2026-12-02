@@ -17,7 +17,7 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 
 use crate::app::tab_drag::TabDrop;
-use crate::app::{App, Drag, Focus, GroupContent, TerminalFrame};
+use crate::app::{App, Drag, Focus, GroupContent, GroupLayouts, TerminalFrame};
 use crate::command::Command;
 use crate::diff_view::Pair;
 use crate::fixes_tests;
@@ -68,7 +68,8 @@ async fn gui_j_group_shell_rows_match_the_screen() {
         .screen()
         .cursor_position();
 
-    let term = app.group_shell(app.groups.active, 40, 8).expect("a shell tab's rows");
+    let layout = app.group_shell(app.groups.active, 40, 8).expect("a shell tab's rows");
+    let term = layout.shell_rows().expect("a shell tab's rows");
     let drawn: String = term
         .rows
         .iter()
@@ -109,10 +110,20 @@ async fn gui_j_mouse_selects_the_shell() {
     );
     let f = app.workspace_frame(40, 8);
     let ed = f.groups[0].editor;
-    app.group_shell(f.groups[0].id, ed.width, ed.height);
+    let mut layouts = GroupLayouts::default();
+    if let Some(l) = app.group_shell(f.groups[0].id, ed.width, ed.height) {
+        layouts.push(l.hit);
+    }
     let mut mouse = |kind: MouseEventKind, col: u16, row: u16| {
         let (x, y) = (ed.x + col, ed.y + row);
-        app.workspace_mouse(&f, i32::from(x), i32::from(y), MouseAction::new(kind.into(), 0));
+        app.workspace_mouse(
+            &f,
+            &layouts,
+            None,
+            i32::from(x),
+            i32::from(y),
+            MouseAction::new(kind.into(), 0),
+        );
     };
     // Drag across the screen's second row (below the prompt row), from column 2 to 6.
     mouse(MouseEventKind::Down(MouseButton::Left), 2, 1);
@@ -423,7 +434,8 @@ async fn gui_j_group_shell_fetches_the_areas_shell() {
         "the shell echoed the input:\n{}",
         area_shell_text(&app)
     );
-    let term = app.group_shell(id, 40, 12).expect("the area shell's rows");
+    let layout = app.group_shell(id, 40, 12).expect("the area shell's rows");
+    let term = layout.shell_rows().expect("a shell tab's rows");
     let drawn: String = term
         .rows
         .iter()
@@ -532,7 +544,7 @@ async fn gui_j_the_terminal_border_drag_uses_the_windows_bottom() {
     let tf = app.terminal_frame(40, 12);
     let terminal_y = 12 - app.terminal_rows(12);
     app.drag_start(Drag::TerminalBorder);
-    let point = app.workspace_drag_point(&frame, Some(&tf), terminal_y, 5, 6);
+    let point = app.workspace_drag_point(&frame, &GroupLayouts::default(), None, Some(&tf), terminal_y, 5, 6);
     assert_eq!(point, DragPoint::TerminalBorder { row: 6, bottom: 12 });
     app.drag_move(
         &MouseTarget::Nothing,
@@ -562,6 +574,8 @@ async fn gui_j_a_press_over_the_area_selects_the_right_screen_cell() {
     );
     app.workspace_mouse_with(
         &frame,
+        &GroupLayouts::default(),
+        None,
         Some(&tf),
         terminal_y,
         x,
@@ -614,6 +628,8 @@ async fn gui_j_a_shell_drag_finds_the_hidden_areas_strip() {
     let (tx, ty) = (tab.x0 + 1, f.groups[0].bar.y);
     app.workspace_mouse(
         &f,
+        &GroupLayouts::default(),
+        None,
         i32::from(tx),
         i32::from(ty),
         MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 0),
@@ -622,11 +638,19 @@ async fn gui_j_a_shell_drag_finds_the_hidden_areas_strip() {
     // The hidden area's strip (its own cells), below the editor's 20 rows in a 24-row column.
     let strip = app.terminal_strip(40, 24).expect("the hidden area's strip");
     let tf = TerminalFrame {
-        strip: Some(strip),
+        strip: Some(strip.into()),
         size: (40, strip.height),
         ..TerminalFrame::default()
     };
-    let point = app.workspace_drag_point(&f, Some(&tf), f.size.1, 5, i32::from(f.size.1));
+    let point = app.workspace_drag_point(
+        &f,
+        &GroupLayouts::default(),
+        None,
+        Some(&tf),
+        f.size.1,
+        5,
+        i32::from(f.size.1),
+    );
     assert_eq!(point, DragPoint::Tab(Some(TabDrop::TerminalStrip)));
 }
 
@@ -654,7 +678,8 @@ async fn gui_j_a_shell_in_both_areas_draws_and_fits() {
     assert!(app.settle(both).await, "both shells reached their prompts");
     // The editor group's shell draws through `group_shell`.
     let eg = app.groups.active;
-    let term = app.group_shell(eg, 40, 8).expect("the editor group's shell");
+    let layout = app.group_shell(eg, 40, 8).expect("the editor group's shell");
+    let term = layout.shell_rows().expect("the editor group's shell");
     assert_eq!(term.rows.len(), 8, "one row of runs per editor row");
     // The area's shell draws through `terminal_frame`.
     let tf = app.terminal_frame(40, 12);
@@ -802,6 +827,8 @@ async fn gui_j_the_strip_shades_only_while_a_shell_drag_targets_it() {
     let (tx, ty) = (tab.x0 + 1, f.groups[0].bar.y);
     app.workspace_mouse(
         &f,
+        &GroupLayouts::default(),
+        None,
         i32::from(tx),
         i32::from(ty),
         MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 0),

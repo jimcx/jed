@@ -32,22 +32,24 @@ async fn gui_e_scratch_app_lays_out_the_editor() {
     let layout = app
         .group_layout(app.groups.active, 40, 8)
         .expect("a text tab is active");
-    assert_eq!(layout.gutter_cols, 5);
-    let text: Vec<String> = layout
+    let rows = layout.text_rows().expect("a text tab is active");
+    assert_eq!(rows.gutter_cols, 5);
+    let text: Vec<String> = rows
         .rows
         .iter()
         .map(|r| r.runs.iter().map(|r| r.text.as_str()).collect())
         .collect();
     assert_eq!(&text[..2], ["hello", "world"]);
-    assert_eq!(layout.rows[0].number.as_ref().unwrap().0, "   1 ");
-    assert_eq!(layout.cursor, Some((0, 0)), "the primary cursor starts at the top");
+    assert_eq!(rows.rows[0].number.as_ref().unwrap().0, "   1 ");
+    assert_eq!(rows.cursor, Some((0, 0)), "the primary cursor starts at the top");
 
     for motion in [Motion::Down, Motion::LineEnd] {
         app.test_execute(Command::Move { motion, select: false });
     }
     let layout = app.group_layout(app.groups.active, 40, 20).unwrap();
-    assert_eq!(layout.cursor, Some((5, 1)));
-    assert!(layout.rows[1].runs.iter().all(|r| r.kind == RunKind::Text));
+    let rows = layout.text_rows().expect("a text tab is active");
+    assert_eq!(rows.cursor, Some((5, 1)));
+    assert!(rows.rows[1].runs.iter().all(|r| r.kind == RunKind::Text));
 }
 
 /// A non-text active tab has no editor layout.
@@ -150,34 +152,37 @@ fn gui_e_utf16_ranges_map_onto_the_buffer() {
     );
 }
 
-/// The window's layout (80 x 40 cells) with each text group's grid filled in, for the pointer
-/// helpers.
-fn grid(app: &mut App) -> crate::app::WorkspaceFrame {
-    let mut frame = app.workspace_frame(80, 40);
-    for g in &mut frame.groups {
+/// The window's layout (80 x 40 cells) with each text group's hit data, for the pointer helpers.
+fn grid(app: &mut App) -> (crate::app::WorkspaceFrame, crate::app::GroupLayouts) {
+    let frame = app.workspace_frame(80, 40);
+    let mut layouts = crate::app::GroupLayouts::default();
+    for g in &frame.groups {
         let l = app
             .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
-            .unwrap();
-        g.grid = crate::app::EditorGrid {
-            gutter_cols: l.gutter_cols,
-            text_cols: l.text_cols,
-            rows: usize::from(g.editor.height),
-        };
+            .expect("a text tab");
+        layouts.push(l.hit);
     }
-    frame
+    (frame, layouts)
 }
 
 /// A click at text column `col`, row `row` of the focused group's editor.
-fn click(app: &mut App, frame: &crate::app::WorkspaceFrame, col: usize, row: usize) {
+fn click(
+    app: &mut App,
+    frame: &crate::app::WorkspaceFrame,
+    layouts: &crate::app::GroupLayouts,
+    col: usize,
+    row: usize,
+) {
     use crossterm::event::{MouseButton, MouseEventKind};
     let g = frame.group(app.groups.active).unwrap();
-    let at = (g.editor.x + (g.grid.gutter_cols + col) as u16, g.editor.y + row as u16);
+    let grid = layouts.get(g.id).expect("a laid-out text tab").grid;
+    let at = (g.editor.x + (grid.gutter_cols + col) as u16, g.editor.y + row as u16);
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
     ] {
         let action = crate::mouse_target::MouseAction::new(kind.into(), 0);
-        app.workspace_mouse(frame, at.0 as i32, at.1 as i32, action);
+        app.workspace_mouse(frame, layouts, None, at.0 as i32, at.1 as i32, action);
     }
 }
 
@@ -188,14 +193,14 @@ async fn gui_e_a_click_takes_the_input_steps() {
     let (_dir, mut app) = scratch_app("foo foo foo\n");
     app.begin();
     app.before_frame();
-    let g = grid(&mut app);
+    let (g, layouts) = grid(&mut app);
     app.take_redraw();
-    click(&mut app, &g, 2, 0);
+    click(&mut app, &g, &layouts, 2, 0);
     assert!(app.take_redraw(), "a click asks for a repaint");
     app.run_command(Command::AddNextMatch);
     app.run_command(Command::AddNextMatch);
     assert_eq!(app.active_mut().unwrap().1.selections.len(), 2, "a Cmd+D session grew");
-    click(&mut app, &g, 8, 0);
+    click(&mut app, &g, &layouts, 8, 0);
     app.run_command(Command::AddNextMatch);
     assert_eq!(
         app.active_mut().unwrap().1.selections.len(),
@@ -206,9 +211,9 @@ async fn gui_e_a_click_takes_the_input_steps() {
     let (_dir, mut app) = scratch_app(&"line\n".repeat(100));
     app.begin();
     app.before_frame();
-    let g = grid(&mut app);
+    let (g, layouts) = grid(&mut app);
     let start = app.ime_selection().unwrap();
-    click(&mut app, &g, 1, 15);
+    click(&mut app, &g, &layouts, 1, 15);
     assert_ne!(app.ime_selection().unwrap(), start);
     app.run_command(Command::NavBack);
     assert_eq!(app.ime_selection().unwrap(), start, "the click left a back stop");

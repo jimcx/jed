@@ -18,8 +18,8 @@ The native window: the same `App`, keymap and neutral row models as the terminal
 
 ## Rules
 
-- **The model is jed's.** Elements ask an `App::*_view` / `*_rows` method for the neutral rows the TUI paints and only turn cells or runs into pixels; never re-implement editor, bar or list layout here.
-- **Each element reports what it drew** (`Frame`, `SideState`, `PanelState`, `TerminalState`, `StatusState`) and the `Root` resolves the next mouse event against it. Mouse handling stays in `App` (`workspace_mouse_with`, `side_mouse`, `panel_mouse`, `status_mouse`, `mouse_on`).
+- **The model is jed's.** Elements ask an `App::*_view` / `*_rows` / `group_*` method for the neutral rows the TUI paints and only turn cells or runs into pixels; never re-implement editor, bar or list layout here. `group_*` returns a `GroupLayout` (the rows plus the small `GroupHits` the pointer resolves).
+- **Each element reports what it drew** (`Frame`, `SideState`, `PanelState`, `TerminalState`, `StatusState`) and the `Root` resolves the next mouse event against it. The editor's `Frame` also keeps the `GroupLayouts` it collected from `group_*` (and `group_bar_views`), which the `Root` hands back to `workspace_target` / `workspace_mouse_with` / `workspace_drag_point` along with the find input's measured byte offset; nothing is written back into the frame. Mouse handling stays in `App` (`workspace_mouse_with`, `side_mouse`, `panel_mouse`, `status_mouse`, `mouse_on`).
 - **A turn** is `App::before_frame`, a `cx.notify()` for a redraw / title, then `App::end_turn`; the editor element calls `App::after_frame` once it has painted. Don't run app work outside a turn.
 - **No colours**: read `Theme::neutral(key)` / the row models' `Style` and convert with `editor::hsla`. Layout constants (48 px activity bar, 35 title, 24 header, 22 row) live in `side.rs`; the side panel's width is in editor-font cells.
 - **The editor font is monospace and cell-measured** (`Metrics`); the TUI's proportional UI font is only for the side panel and Markdown body.

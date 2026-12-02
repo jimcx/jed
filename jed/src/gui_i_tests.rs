@@ -11,7 +11,7 @@ use std::path::Path;
 use crossterm::event::{MouseButton, MouseEventKind};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, GroupContent, WorkspaceFrame};
+use crate::app::{App, GroupContent, GroupLayouts, GroupRows, WorkspaceFrame};
 use crate::diff_rows::DiffRows;
 use crate::editor_rows::Run;
 use crate::milestone10_tests::{dirs, numbered, open_file_app, repo_with, run_command, settle_diffs, settle_markers};
@@ -19,6 +19,19 @@ use crate::mouse_target::MouseAction;
 
 const ORIGINAL: &str = "alpha one\nbeta two\ngamma three\n";
 const CHANGED: &str = "alpha one\nbeta TWO\ngamma three\ndelta four\n";
+
+/// A drawn workspace: the frame and the hit data its `group_*` calls gave.
+struct Drawn {
+    frame: WorkspaceFrame,
+    layouts: GroupLayouts,
+}
+
+impl std::ops::Deref for Drawn {
+    type Target = WorkspaceFrame;
+    fn deref(&self) -> &WorkspaceFrame {
+        &self.frame
+    }
+}
 
 /// An app with the unstaged diff of `f.txt` open (`original` committed, `changed` in the tree).
 async fn open(root: &Path, state: &Path, original: &str, changed: &str) -> App {
@@ -30,22 +43,25 @@ async fn open(root: &Path, state: &Path, original: &str, changed: &str) -> App {
     app
 }
 
-/// The workspace in `w` x `h` cells as jed-gui lays it out: each diff group's rows, its `DiffHit`
-/// stored in the frame.
-fn frame(app: &mut App, w: u16, h: u16) -> (WorkspaceFrame, DiffRows) {
-    let mut f = app.workspace_frame(w, h);
+/// The workspace in `w` x `h` cells as jed-gui lays it out: each diff group's rows, its hit data
+/// kept for the pointer.
+fn frame(app: &mut App, w: u16, h: u16) -> (Drawn, DiffRows) {
+    let f = app.workspace_frame(w, h);
+    let mut layouts = GroupLayouts::default();
     let mut rows = None;
-    for g in &mut f.groups {
+    for g in &f.groups {
         if g.content == GroupContent::Diff {
-            let d = app
+            let l = app
                 .group_diff(g.id, g.editor.width, g.editor.height)
                 .expect("a diff tab");
-            g.diff = Some(d.hit.clone());
-            g.blame_hash = d.hit.blame_hash.clone();
-            rows = Some(d);
+            layouts.push(l.hit.clone());
+            rows = Some(match l.rows {
+                GroupRows::Diff(d) => d,
+                _ => unreachable!("a diff tab's rows"),
+            });
         }
     }
-    (f, rows.expect("a group showing a diff"))
+    (Drawn { frame: f, layouts }, rows.expect("a group showing a diff"))
 }
 
 /// A row's text, the runs at their columns.
@@ -64,8 +80,15 @@ fn rows_text(d: &DiffRows) -> Vec<String> {
     d.rows.iter().map(|r| row_text(r)).collect()
 }
 
-fn mouse(app: &mut App, f: &WorkspaceFrame, kind: MouseEventKind, (x, y): (u16, u16)) {
-    app.workspace_mouse(f, i32::from(x), i32::from(y), MouseAction::new(kind.into(), 0));
+fn mouse(app: &mut App, f: &WorkspaceFrame, layouts: &GroupLayouts, kind: MouseEventKind, (x, y): (u16, u16)) {
+    app.workspace_mouse(
+        f,
+        layouts,
+        None,
+        i32::from(x),
+        i32::from(y),
+        MouseAction::new(kind.into(), 0),
+    );
 }
 
 /// The window cell of the diff's local cell `at` (the editor area's origin added).
@@ -173,8 +196,8 @@ async fn gui_i_click_moves_the_caret_and_a_drag_selects() {
     let right_x = row.rfind("gamma three").unwrap() as u16;
     assert!(right_x > x);
     let at = window(&f, (right_x + 3, y));
-    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
-    mouse(&mut app, &f, MouseEventKind::Up(MouseButton::Left), at);
+    mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Left), at);
+    mouse(&mut app, &f, &f.layouts, MouseEventKind::Up(MouseButton::Left), at);
     let caret = diff(&app).caret;
     assert_eq!((caret.right, caret.head), (true, (2, 3)));
     // Drag from the start of `alpha` (right side) to column 4 selects them.
@@ -185,18 +208,21 @@ async fn gui_i_click_moves_the_caret_and_a_drag_selects() {
     mouse(
         &mut app,
         &f,
+        &f.layouts,
         MouseEventKind::Down(MouseButton::Left),
         window(&f, (ax, y)),
     );
     mouse(
         &mut app,
         &f,
+        &f.layouts,
         MouseEventKind::Drag(MouseButton::Left),
         window(&f, (ax + 4, y)),
     );
     mouse(
         &mut app,
         &f,
+        &f.layouts,
         MouseEventKind::Up(MouseButton::Left),
         window(&f, (ax + 4, y)),
     );
@@ -213,7 +239,7 @@ async fn gui_i_wheel_scrolls_the_rows() {
     let (f, d) = frame(&mut app, 120, 24);
     assert_eq!(diff(&app).top, 0);
     let inside = window(&f, (d.hit.text_x[1] + 2, 5));
-    mouse(&mut app, &f, MouseEventKind::ScrollDown, inside);
+    mouse(&mut app, &f, &f.layouts, MouseEventKind::ScrollDown, inside);
     assert!(diff(&app).top > 0);
     let (_f, d) = frame(&mut app, 120, 24);
     assert!(!rows_text(&d).iter().any(|t| t.contains("line zero")));
@@ -226,8 +252,8 @@ async fn gui_i_stage_button_stages_the_change() {
     let (f, d) = frame(&mut app, 120, 24);
     let (rect, _) = d.hit.buttons[0];
     let at = window(&f, (rect.x + 1, rect.y));
-    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
-    mouse(&mut app, &f, MouseEventKind::Up(MouseButton::Left), at);
+    mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Left), at);
+    mouse(&mut app, &f, &f.layouts, MouseEventKind::Up(MouseButton::Left), at);
     assert!(settle_diffs(&mut app).await);
     // Two changes were there; the staged one is gone from the unstaged diff.
     let doc = diff(&app).doc.as_ref().unwrap();
@@ -274,9 +300,16 @@ async fn gui_i_the_caret_shows_only_while_the_editor_has_focus() {
     let (w, h) = (f.groups[0].editor.width, f.groups[0].editor.height);
     app.test_execute(crate::command::Command::FocusExplorer);
     let unfocused = app.group_diff(id, w, h).expect("a diff tab");
-    assert_eq!(unfocused.cursor, None);
+    assert_eq!(unfocused.diff_rows().expect("a diff tab").cursor, None);
     app.test_execute(crate::command::Command::FocusGroup(1));
-    assert!(app.group_diff(id, w, h).expect("a diff tab").cursor.is_some());
+    assert!(
+        app.group_diff(id, w, h)
+            .expect("a diff tab")
+            .diff_rows()
+            .expect("a diff tab")
+            .cursor
+            .is_some()
+    );
 }
 
 // gui-i2: review threads, the find widget and popups over a diff tab.
@@ -316,11 +349,11 @@ async fn gui_i_a_thread_buttons_press_opens_the_comment_box() {
         "the review diff loads"
     );
     let (f, _) = frame(&mut app, 120, 30);
-    let hit = f.groups[0].diff.clone().unwrap();
+    let hit = f.layouts.get(f.groups[0].id).and_then(|h| h.diff.clone()).unwrap();
     assert_eq!(hit.blocks.len(), 1);
     let b = &hit.blocks[0];
     let at = window(&f, (b.rect.x + 3, b.rect.y + b.rect.height - 2));
-    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
+    mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Left), at);
     assert_eq!(app.test_composer_text().as_deref(), Some(""));
 }
 
@@ -338,9 +371,10 @@ async fn gui_i_the_comment_button_opens_a_comment_box() {
     let mut app = boot(&root, &server, Some(dir.path().join("state"))).await;
     select(&mut app, true, 1, 2, 2);
     let (f, _) = frame(&mut app, 120, 30);
-    let r = f.groups[0]
-        .diff
-        .as_ref()
+    let r = f
+        .layouts
+        .get(f.groups[0].id)
+        .and_then(|h| h.diff.as_ref())
         .unwrap()
         .comment
         .expect("the Comment button is drawn");
@@ -348,13 +382,21 @@ async fn gui_i_the_comment_button_opens_a_comment_box() {
     mouse(
         &mut app,
         &f,
+        &f.layouts,
         MouseEventKind::Down(MouseButton::Left),
         window(&f, (r.x + 2, r.y)),
     );
     assert_eq!(app.test_composer_text().as_deref(), Some(""));
     // With the box open the button is gone.
     let (f, _) = frame(&mut app, 120, 30);
-    assert!(f.groups[0].diff.as_ref().unwrap().comment.is_none());
+    assert!(
+        f.layouts
+            .get(f.groups[0].id)
+            .and_then(|h| h.diff.as_ref())
+            .unwrap()
+            .comment
+            .is_none()
+    );
 }
 
 /// A thread's buttons, pressed through the frame's `DiffHit`: Resolve posts the resolve request,
@@ -372,6 +414,7 @@ async fn gui_i_a_threads_resolve_delete_and_edit_buttons_press_through_the_frame
     mouse(
         &mut app,
         &f,
+        &f.layouts,
         MouseEventKind::Down(MouseButton::Left),
         window(&f, (at.0 + 2, at.1)),
     );
@@ -385,6 +428,7 @@ async fn gui_i_a_threads_resolve_delete_and_edit_buttons_press_through_the_frame
     mouse(
         &mut app,
         &f,
+        &f.layouts,
         MouseEventKind::Down(MouseButton::Left),
         window(&f, (at.0 + 2, at.1)),
     );
@@ -398,6 +442,7 @@ async fn gui_i_a_threads_resolve_delete_and_edit_buttons_press_through_the_frame
     mouse(
         &mut app,
         &f,
+        &f.layouts,
         MouseEventKind::Down(MouseButton::Left),
         window(&f, (at.0 + 2, at.1)),
     );
@@ -437,15 +482,17 @@ async fn gui_i_a_blame_hash_press_opens_the_commit() {
     // The caret on the changed line (the second row is its deleted line).
     app.press(crossterm::event::KeyCode::Down, crossterm::event::KeyModifiers::NONE);
     let (f, _) = frame(&mut app, 120, 30);
-    let (rect, id) = f.groups[0]
-        .blame_hash
-        .clone()
+    let (rect, id) = f
+        .layouts
+        .get(f.groups[0].id)
+        .and_then(|h| h.blame_hash.clone())
         .expect("the hash's cells are in the frame");
     assert!(!id.is_empty());
     let ed = f.groups[0].editor;
     mouse(
         &mut app,
         &f,
+        &f.layouts,
         MouseEventKind::Down(MouseButton::Left),
         (ed.x + rect.x, ed.y + rect.y),
     );
@@ -468,7 +515,7 @@ async fn gui_i_a_diff_anchor_cell_is_in_the_right_sides_text_column() {
     let (root, _main, server) = world(dir.path());
     let mut app = boot(&root, &server, Some(dir.path().join("state"))).await;
     let (f, d) = frame(&mut app, 120, 30);
-    let mut hit = f.groups[0].diff.clone().unwrap();
+    let mut hit = f.layouts.get(f.groups[0].id).and_then(|h| h.diff.clone()).unwrap();
     hit.text_x = [hit.text_x[0], hit.text_x[0] + 40];
     let buf = app
         .buffers
@@ -503,19 +550,23 @@ mod hex {
     use crate::hex_rows::HexRows;
     use crate::hex_tests::{hex_app, quick_open, settle_count};
 
-    /// The workspace in `w` x `h` cells as jed-gui lays it out: each hex group's rows, its rect
-    /// and inspector hit stored in the frame.
-    fn frame(app: &mut App, w: u16, h: u16) -> (WorkspaceFrame, HexRows) {
-        let mut f = app.workspace_frame(w, h);
+    /// The workspace in `w` x `h` cells as jed-gui lays it out: each hex group's rows, its hit
+    /// data kept for the pointer.
+    fn frame(app: &mut App, w: u16, h: u16) -> (Drawn, HexRows) {
+        let f = app.workspace_frame(w, h);
+        let mut layouts = GroupLayouts::default();
         let mut rows = None;
-        for g in &mut f.groups {
+        for g in &f.groups {
             if g.content == GroupContent::Hex {
-                let r = app.group_hex(g.id, g.editor.width, g.editor.height).expect("a hex tab");
-                g.hex = Some((r.text, r.hit.clone()));
-                rows = Some(r);
+                let l = app.group_hex(g.id, g.editor.width, g.editor.height).expect("a hex tab");
+                layouts.push(l.hit.clone());
+                rows = Some(match l.rows {
+                    GroupRows::Hex(r) => r,
+                    _ => unreachable!("a hex tab's rows"),
+                });
             }
         }
-        (f, rows.expect("a group showing a hex tab"))
+        (Drawn { frame: f, layouts }, rows.expect("a group showing a hex tab"))
     }
 
     async fn open() -> (tempfile::TempDir, App) {
@@ -620,14 +671,14 @@ mod hex {
         assert_eq!(app.hex_order(), ByteOrder::Little);
         let (ox, oy) = origin(&f);
         let at = (ox + hit.toggle.x + 1, oy + hit.toggle.y);
-        mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
-        mouse(&mut app, &f, MouseEventKind::Up(MouseButton::Left), at);
+        mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Left), at);
+        mouse(&mut app, &f, &f.layouts, MouseEventKind::Up(MouseButton::Left), at);
         assert_eq!(app.hex_order(), ByteOrder::Big);
         // A click on a row selects it (Copy Value's source).
         let (rect, kind) = hit.rows[1];
         let at = (ox + rect.x + 2, oy + rect.y);
-        mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
-        mouse(&mut app, &f, MouseEventKind::Up(MouseButton::Left), at);
+        mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Left), at);
+        mouse(&mut app, &f, &f.layouts, MouseEventKind::Up(MouseButton::Left), at);
         assert_eq!(hex_tab(&app).inspected_row.map(|(k, _)| k), Some(kind));
     }
 
@@ -640,18 +691,18 @@ mod hex {
         let (ox, oy) = origin(&f);
         // A click on byte 5's hex cell, in row 1: the cursor and the hex column.
         let at = (ox + l.hex_col(5) as u16, oy + 1);
-        mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
+        mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Left), at);
         assert_eq!(hex_tab(&app).cursor, n + 5);
         assert_eq!(hex_tab(&app).column, Column::Hex);
         // A drag onto the ascii cell of byte 2 in row 2 selects up to it, wherever the pointer is.
         let to = (ox + l.ascii_col(2) as u16, oy + 2);
-        mouse(&mut app, &f, MouseEventKind::Drag(MouseButton::Left), to);
-        mouse(&mut app, &f, MouseEventKind::Up(MouseButton::Left), to);
+        mouse(&mut app, &f, &f.layouts, MouseEventKind::Drag(MouseButton::Left), to);
+        mouse(&mut app, &f, &f.layouts, MouseEventKind::Up(MouseButton::Left), to);
         assert_eq!(hex_tab(&app).selection(), Some(n + 5..2 * n + 3));
         // The wheel scrolls without moving the cursor.
         let top = hex_tab(&app).top;
         let cursor = hex_tab(&app).cursor;
-        mouse(&mut app, &f, MouseEventKind::ScrollDown, at);
+        mouse(&mut app, &f, &f.layouts, MouseEventKind::ScrollDown, at);
         assert!(hex_tab(&app).top > top);
         assert_eq!(hex_tab(&app).cursor, cursor);
         let _ = r;
@@ -838,7 +889,13 @@ mod banner {
     fn press(app: &mut App, f: &WorkspaceFrame, action: BannerAction) {
         let b = f.groups[0].banner.as_ref().expect("banner");
         let r = b.hit.actions.iter().find(|(_, a)| *a == action).unwrap().0;
-        mouse(app, f, MouseEventKind::Down(MouseButton::Left), (r.x + 1, r.y));
+        mouse(
+            app,
+            f,
+            &GroupLayouts::default(),
+            MouseEventKind::Down(MouseButton::Left),
+            (r.x + 1, r.y),
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -853,7 +910,7 @@ mod banner {
         // A press beside the buttons only focuses; on one, it runs.
         let at = (b.hit.row.x + 4, b.hit.row.y);
         assert_eq!(
-            app.workspace_target(&f, i32::from(at.0), i32::from(at.1)),
+            app.workspace_target(&f, &GroupLayouts::default(), None, i32::from(at.0), i32::from(at.1)),
             crate::mouse_target::MouseTarget::Banner(g.id, None)
         );
         press(&mut app, &f, BannerAction::ShowDiff);

@@ -16,7 +16,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 
-use crate::app::App;
+use crate::app::{App, GroupLayouts};
 use crate::buffer::Buffer;
 use crate::buffer::pos::DisplayCol;
 use crate::command::Command;
@@ -364,7 +364,7 @@ async fn gui_k_group_bars_take_a_bar_and_the_marks_column() {
     let rows = app
         .group_layout(id, usize::from(bars.content.width), usize::from(bars.content.height))
         .expect("the text tab's rows");
-    let views = app.group_bar_views(id, &bars, Some((rows.gutter_cols, rows.text_cols)));
+    let views = app.group_bar_views(id, &bars, Some((rows.hit.grid.gutter_cols, rows.hit.grid.text_cols)));
     let bar = views.vertical.expect("the bar is drawn");
     assert_eq!(bar.track, vertical.track);
     let thumb = bar.hit.thumb.expect("a long file: a thumb");
@@ -378,44 +378,54 @@ async fn gui_k_group_bars_take_a_bar_and_the_marks_column() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_k_the_horizontal_bar_scrolls_sideways() {
     let (_d, mut app) = app_with(&format!("{}\n", "x".repeat(200)), "");
-    let mut frame = app_frame(&mut app);
-    let (id, area) = (frame.groups[0].id, frame.groups[0].editor);
+    let frame = app_frame(&mut app);
+    let (id, area) = (frame.groups[0].id, Rect::from(frame.groups[0].editor));
     let bars = app.group_bar_geometry(id, area).expect("bars");
-    let rows = app
+    let first_rows = app
         .group_layout(id, usize::from(bars.content.width), usize::from(bars.content.height))
         .expect("rows");
     // The first layout measured the long line: its views ask for the rows again (the frontend's
     // second pass), and the next geometry keeps the bar's row.
-    let first = app.group_bar_views(id, &bars, Some((rows.gutter_cols, rows.text_cols)));
+    let first = app.group_bar_views(
+        id,
+        &bars,
+        Some((first_rows.hit.grid.gutter_cols, first_rows.hit.grid.text_cols)),
+    );
     assert!(first.relayout, "the measured line asks for the bar's row");
     let bars = app.group_bar_geometry(id, area).expect("bars");
     assert!(bars.hbar && bars.horizontal.is_some(), "the wide line's row");
-    let rows = app
+    let mut layout = app
         .group_layout(id, usize::from(bars.content.width), usize::from(bars.content.height))
         .expect("rows");
-    let views = app.group_bar_views(id, &bars, Some((rows.gutter_cols, rows.text_cols)));
+    let views = app.group_bar_views(
+        id,
+        &bars,
+        Some((layout.hit.grid.gutter_cols, layout.hit.grid.text_cols)),
+    );
     let (bar_target, track, thumb) = {
         let hbar = views.horizontal.as_ref().expect("the sideways bar");
         assert_eq!(hbar.target, ScrollTarget::Columns(id));
         assert_eq!(
             hbar.track.x,
-            bars.content.x + rows.gutter_cols as u16,
+            bars.content.x + layout.hit.grid.gutter_cols as u16,
             "the track starts at the text, after the gutter"
         );
-        assert_eq!(hbar.track.width, rows.text_cols as u16);
+        assert_eq!(hbar.track.width, layout.hit.grid.text_cols as u16);
         (
             hbar.target,
             hbar.track,
             hbar.hit.thumb.expect("the line is wider than the view"),
         )
     };
-    frame.groups[0].bars = Some(views);
+    layout.hit.bars = Some(views);
+    let mut layouts = GroupLayouts::default();
+    layouts.push(layout.hit);
 
     // The sideways row's corner and gutter cells are no one's (the TUI's editor hit stops above
     // the row), so a press there is not a click below the last line.
     let corner = (area.x + area.width - 1, area.y + area.height - 1);
     assert_eq!(
-        app.workspace_target(&frame, i32::from(corner.0), i32::from(corner.1)),
+        app.workspace_target(&frame, &layouts, None, i32::from(corner.0), i32::from(corner.1)),
         MouseTarget::Nothing,
         "the bar row's corner is not the editor"
     );
@@ -432,7 +442,7 @@ async fn gui_k_the_horizontal_bar_scrolls_sideways() {
         MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 0),
     );
     assert_eq!(app.scrollbar_dragged(), Some(bar_target));
-    let point = app.workspace_drag_point(&frame, None, 0, i32::from(at.0) + 5, i32::from(at.1));
+    let point = app.workspace_drag_point(&frame, &layouts, None, None, 0, i32::from(at.0) + 5, i32::from(at.1));
     assert_eq!(
         point,
         DragPoint::ScrollBar {
@@ -460,18 +470,24 @@ async fn gui_k_the_horizontal_bar_scrolls_sideways() {
 async fn gui_k_dragging_the_bar_scrolls_the_view() {
     let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
     let (_d, mut app) = app_with(&text, "");
-    let mut frame = app_frame(&mut app);
-    let (gid, editor) = (frame.groups[0].id, frame.groups[0].editor);
+    let frame = app_frame(&mut app);
+    let (gid, editor) = (frame.groups[0].id, Rect::from(frame.groups[0].editor));
     let bars = app.group_bar_geometry(gid, editor).expect("the text tab's bars");
-    let rows = app
+    let mut layout = app
         .group_layout(gid, usize::from(bars.content.width), usize::from(bars.content.height))
         .expect("rows");
-    let views = app.group_bar_views(gid, &bars, Some((rows.gutter_cols, rows.text_cols)));
+    let views = app.group_bar_views(
+        gid,
+        &bars,
+        Some((layout.hit.grid.gutter_cols, layout.hit.grid.text_cols)),
+    );
     let (track, thumb) = {
         let vertical = views.vertical.as_ref().expect("the bar");
         (vertical.track, vertical.hit.thumb.expect("a thumb"))
     };
-    frame.groups[0].bars = Some(views);
+    layout.hit.bars = Some(views);
+    let mut layouts = GroupLayouts::default();
+    layouts.push(layout.hit);
 
     assert_eq!(thumb.start, 0);
     let (x, y) = (track.x, track.y + thumb.start);
@@ -486,7 +502,7 @@ async fn gui_k_dragging_the_bar_scrolls_the_view() {
         MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 0),
     );
     assert_eq!(app.scrollbar_dragged(), Some(target));
-    let point = app.workspace_drag_point(&frame, None, 0, i32::from(x), i32::from(y) + 4);
+    let point = app.workspace_drag_point(&frame, &layouts, None, None, 0, i32::from(x), i32::from(y) + 4);
     assert_eq!(
         point,
         DragPoint::ScrollBar {
@@ -541,7 +557,11 @@ async fn gui_k_marks_show_unstaged_and_staged_lines() {
             usize::from(bars.content.height),
         )
         .expect("rows");
-    let views = app.group_bar_views(app.groups.active, &bars, Some((rows.gutter_cols, rows.text_cols)));
+    let views = app.group_bar_views(
+        app.groups.active,
+        &bars,
+        Some((rows.hit.grid.gutter_cols, rows.hit.grid.text_cols)),
+    );
     let marks = views.marks.expect("the marks column");
     let colours: Vec<_> = marks.rows.iter().flatten().filter_map(|run| run.style.bg).collect();
     let want: Vec<_> = app

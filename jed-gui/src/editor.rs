@@ -11,8 +11,8 @@ use gpui::{
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
 use jed::gui::{
-    CursorStyle, DiffRows, EditorGrid, EditorRows, GroupBarViews, GroupContent, HexRows, Rect, Run, SIDE_STEP, TabOp,
-    TermRows, WHEEL_LINES, WorkspaceFrame, splash_items,
+    CellRect, CursorStyle, DiffRows, EditorGrid, EditorRows, GroupBarViews, GroupContent, GroupLayout, GroupLayouts,
+    GroupRows, HexRows, Rect, Run, SIDE_STEP, TabOp, TermRows, WHEEL_LINES, WorkspaceFrame, splash_items,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -75,9 +75,10 @@ pub struct Frame {
     /// The primary cursor's cell in the text area.
     pub cursor: Option<(usize, usize)>,
     /// The workspace's top left (the whole element) and what it laid out: every group's bar and
-    /// editor in cells from there.
+    /// editor in cells from there, and the hit data its rows gave.
     pub origin: Point<Pixels>,
     pub layout: WorkspaceFrame,
+    pub layouts: GroupLayouts,
 }
 
 impl Frame {
@@ -111,8 +112,9 @@ impl Frame {
     }
 }
 
-/// The pixel bounds of cells `r` counted from `origin`.
-pub(crate) fn cell_bounds(origin: Point<Pixels>, m: &Metrics, r: Rect) -> Bounds<Pixels> {
+/// The pixel bounds of cells `r` counted from `origin` (a `CellRect` or a ratatui `Rect`).
+pub(crate) fn cell_bounds(origin: Point<Pixels>, m: &Metrics, r: impl Into<CellRect>) -> Bounds<Pixels> {
+    let r = r.into();
     Bounds::new(
         origin + point(m.advance * f32::from(r.x), m.line_height * f32::from(r.y)),
         size(m.advance * f32::from(r.width), m.line_height * f32::from(r.height)),
@@ -316,6 +318,7 @@ impl Element for EditorElement {
             root.forget_markdown(&shown);
             let mut groups = Vec::new();
             let mut focused = None;
+            let mut layouts = GroupLayouts::default();
             for g in &mut layout.groups {
                 // The text, diff, hex and shell tabs keep the last column for the scroll bar (a
                 // text or diff tab a marks column left of it, and the last row for the sideways
@@ -323,68 +326,53 @@ impl Element for EditorElement {
                 // sideways bar wanted / gone lays them out again with the other reserve, as the
                 // TUI's second draw does — so the frame isn't one event late.
                 let mut pass = 0;
-                let (bars, views, diff, hex, shell, rows) = loop {
+                let (views, laid) = loop {
                     pass += 1;
                     let bars = match g.content {
                         GroupContent::Text | GroupContent::Diff | GroupContent::Hex | GroupContent::Shell => {
-                            root.app.group_bar_geometry(g.id, g.editor)
+                            root.app.group_bar_geometry(g.id, Rect::from(g.editor))
                         }
                         _ => None,
                     };
-                    let content = bars.as_ref().map_or(g.editor, |b| b.content);
-                    let diff = if g.content == GroupContent::Diff {
-                        root.app.group_diff(g.id, content.width, content.height)
-                    } else {
-                        None
-                    };
-                    let hex = if g.content == GroupContent::Hex {
-                        root.app.group_hex(g.id, content.width, content.height)
-                    } else {
-                        None
-                    };
-                    let shell = if g.content == GroupContent::Shell {
-                        root.app.group_shell(g.id, content.width, content.height)
-                    } else {
-                        None
-                    };
-                    let rows = if g.content == GroupContent::Text {
-                        root.app
-                            .group_layout(g.id, usize::from(content.width), usize::from(content.height))
-                    } else {
-                        None
+                    let content = bars.as_ref().map_or(Rect::from(g.editor), |b| b.content);
+                    let mut laid = match g.content {
+                        GroupContent::Text => {
+                            root.app
+                                .group_layout(g.id, usize::from(content.width), usize::from(content.height))
+                        }
+                        GroupContent::Diff => root.app.group_diff(g.id, content.width, content.height),
+                        GroupContent::Hex => root.app.group_hex(g.id, content.width, content.height),
+                        GroupContent::Shell => root.app.group_shell(g.id, content.width, content.height),
+                        _ => None,
                     };
                     // The bars and marks column, with the cells to paint (the text tab's gutter
                     // and text columns place its sideways bar).
-                    let views = bars.as_ref().map(|b| {
-                        root.app
-                            .group_bar_views(g.id, b, rows.as_ref().map(|r| (r.gutter_cols, r.text_cols)))
-                    });
+                    let text = laid
+                        .as_ref()
+                        .and_then(|l| l.text_rows())
+                        .map(|r| (r.gutter_cols, r.text_cols));
+                    let views = bars.as_ref().map(|b| root.app.group_bar_views(g.id, b, text));
+                    if let Some(l) = &mut laid {
+                        l.hit.bars = views.clone();
+                    }
                     if pass < 2 && views.as_ref().is_some_and(|v| v.relayout) {
                         continue;
                     }
-                    break (bars, views, diff, hex, shell, rows);
+                    break (views, laid);
                 };
-                g.diff = diff.as_ref().map(|d| d.hit.clone());
-                g.hex = hex.as_ref().map(|r| (r.text, r.hit.clone()));
-                g.shell = shell.clone();
-                g.bars = views.clone();
-                g.blame_hash = diff.as_ref().and_then(|d| d.hit.blame_hash.clone());
-                if let Some(r) = &rows {
-                    let content = bars.as_ref().map_or(g.editor, |b| b.content);
-                    g.grid = EditorGrid {
-                        gutter_cols: r.gutter_cols,
-                        text_cols: r.text_cols,
-                        // The rows drawn (`content`), not the editor's: a click on the sideways
-                        // bar's row (or a drag's end there) must not land on a line below them.
-                        rows: usize::from(content.height),
-                    };
-                    g.blame_hash = r.blame_hash.as_ref().map(|h| {
-                        (
-                            Rect::new((r.gutter_cols + h.col) as u16, h.row as u16, h.cells as u16, 1),
-                            h.id.clone(),
-                        )
-                    });
-                }
+                let (rows, diff, hex, shell, hit) = match laid {
+                    Some(GroupLayout { rows, hit, .. }) => {
+                        let (rows, diff, hex, shell) = match rows {
+                            GroupRows::Text(r) => (Some(r), None, None, None),
+                            GroupRows::Diff(r) => (None, Some(r), None, None),
+                            GroupRows::Hex(r) => (None, None, Some(r), None),
+                            GroupRows::Shell(r) => (None, None, None, Some(r)),
+                            GroupRows::None => (None, None, None, None),
+                        };
+                        (rows, diff, hex, shell, Some(hit))
+                    }
+                    None => (None, None, None, None, None),
+                };
                 let md = if g.content == GroupContent::Markdown {
                     let area = cell_bounds(origin, &metrics, g.editor);
                     root.typeset_markdown(g.id, area, &ui_font, &metrics, &system)
@@ -418,7 +406,11 @@ impl Element for EditorElement {
                     }
                 });
                 if g.active {
-                    focused = Some((g.editor, g.grid, rows.as_ref().and_then(|r| r.cursor)));
+                    let grid = hit.as_ref().map_or_else(|| g.default_grid(), |h| h.grid);
+                    focused = Some((g.editor, grid, rows.as_ref().and_then(|r| r.cursor)));
+                }
+                if let Some(hit) = hit {
+                    layouts.push(hit);
                 }
                 groups.push(LaidGroup {
                     editor: cell_bounds(origin, &metrics, g.editor),
@@ -439,10 +431,10 @@ impl Element for EditorElement {
                 .iter()
                 .map(|d| cell_bounds(origin, &metrics, d.rect))
                 .collect();
-            root.app.fill_popups(&mut layout);
+            root.app.fill_popups(&mut layout, &layouts);
             let popups = crate::popups::popup_ops(&root.app.theme, &layout.popups, origin, &metrics);
             let (area, grid, cursor) = focused.unwrap_or((
-                Rect::new(
+                CellRect::new(
                     0,
                     0,
                     cols.min(usize::from(u16::MAX)) as u16,
@@ -461,6 +453,7 @@ impl Element for EditorElement {
                 grid,
                 cursor,
                 origin,
+                layouts,
                 layout,
             };
             let has_keys = root.app.ui.focus == jed::gui::Focus::Find;

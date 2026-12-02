@@ -537,6 +537,11 @@ fn layout(root: &Entity<Root>, cx: &VisualTestContext) -> jed::gui::WorkspaceFra
     root.read_with(cx, |r, _| r.frame.as_ref().unwrap().layout.clone())
 }
 
+/// The hit data the last frame's `group_*` calls gave.
+fn layouts(root: &Entity<Root>, cx: &VisualTestContext) -> jed::gui::GroupLayouts {
+    root.read_with(cx, |r, _| r.frame.as_ref().unwrap().layouts.clone())
+}
+
 fn run(root: &Entity<Root>, cx: &mut VisualTestContext, cmd: Command) {
     root.update_in(cx, |r, _, cx| {
         r.app.run_command(cmd);
@@ -1709,8 +1714,9 @@ fn gui_h_completion_list_is_placed_from_the_cursor_cell_and_a_click_accepts(cx: 
     let f = layout(&root, &cx);
     let v = f.popups.completion.clone().expect("the list is laid out");
     let g = f.groups.iter().find(|g| g.active).unwrap();
+    let hit = layouts(&root, &cx).get(g.id).expect("the group's grid").grid;
     // The word `al` starts at the text area's left: the labels sit under it.
-    assert_eq!(v.inner.x + 2, g.editor.x + g.grid.gutter_cols as u16);
+    assert_eq!(v.inner.x + 2, g.editor.x + hit.gutter_cols as u16);
     // The pointer on a row's pixel lands on that cell.
     let second = workspace_cell(&root, &cx, v.inner.x + 3, v.inner.y + 1);
     let cell = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().window_cell_at(second));
@@ -1846,7 +1852,12 @@ fn gui_h_the_peek_closes_with_its_x_and_the_tab_tooltip_shows_after_the_rest(cx:
     cx.run_until_parked();
     let f = layout(&root, &cx);
     let g = f.groups.iter().find(|g| g.active).unwrap();
-    let marker = workspace_cell(&root, &cx, g.editor.x + g.grid.gutter_cols as u16 - 1, g.editor.y);
+    let gutter = layouts(&root, &cx)
+        .get(g.id)
+        .expect("the group's grid")
+        .grid
+        .gutter_cols;
+    let marker = workspace_cell(&root, &cx, g.editor.x + gutter as u16 - 1, g.editor.y);
     click_at(&mut cx, marker);
     let v = layout(&root, &cx)
         .popups
@@ -2344,7 +2355,11 @@ fn diff_hit(root: &Entity<Root>, cx: &VisualTestContext) -> (jed::gui::Rect, jed
     let f = layout(root, cx);
     let g = &f.groups[0];
     assert_eq!(g.content, jed::gui::GroupContent::Diff);
-    (g.editor, g.diff.clone().expect("the frame holds the diff's hit data"))
+    let hit = layouts(root, cx)
+        .get(g.id)
+        .and_then(|h| h.diff.clone())
+        .expect("the frame holds the diff's hit data");
+    (g.editor.into(), hit)
 }
 
 /// A diff tab is painted (its hit data comes from the laid out rows) and a click in its rows puts
@@ -2536,9 +2551,9 @@ fn gui_i_a_review_diffs_blame_hash_is_stored_in_the_frame(cx: &mut TestAppContex
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
     let f = layout(&root, &cx);
-    let (rect, id) = f.groups[0]
-        .blame_hash
-        .clone()
+    let (rect, id) = layouts(&root, &cx)
+        .get(f.groups[0].id)
+        .and_then(|h| h.blame_hash.clone())
         .expect("the hash's cells are in the frame");
     assert!(!id.is_empty() && rect.width > 0);
 }
@@ -2561,8 +2576,11 @@ fn hex_hit(root: &Entity<Root>, cx: &VisualTestContext) -> (jed::gui::Rect, jed:
     let f = layout(root, cx);
     let g = &f.groups[0];
     assert_eq!(g.content, jed::gui::GroupContent::Hex);
-    let (text, hit) = g.hex.clone().expect("the frame holds the hex tab's rects");
-    (g.editor, text, hit)
+    let (text, hit) = layouts(root, cx)
+        .get(g.id)
+        .and_then(|h| h.hex.clone())
+        .expect("the frame holds the hex tab's rects");
+    (g.editor.into(), text.into(), hit)
 }
 
 /// A hex tab is laid out (its rect comes from the rows); a click on a byte moves the cursor, a
@@ -2686,7 +2704,7 @@ fn md_group(
         .find(|g| g.content == jed::gui::GroupContent::Markdown)
         .expect("a group shows the preview");
     let lay = root.read_with(cx, |r, _| r.md.get(&g.id).cloned()).expect("typeset");
-    (g.id, g.editor, lay)
+    (g.id, g.editor.into(), lay)
 }
 
 /// The window point of document point (`x`, `y`) of group `g`'s preview at scroll 0.
@@ -3003,7 +3021,13 @@ fn gui_i_a_diff_group_and_a_text_group_side_by_side(cx: &mut TestAppContext) {
     run(&root, &mut cx, Command::SplitRight);
     // The new group is focused and shows the diff too: its "open file" link makes it text.
     let f = layout(&root, &cx);
-    let (g, open) = (&f.groups[1], f.groups[1].diff.as_ref().unwrap().open_file.unwrap());
+    let open = layouts(&root, &cx)
+        .get(f.groups[1].id)
+        .and_then(|h| h.diff.as_ref())
+        .unwrap()
+        .open_file
+        .unwrap();
+    let (g, open) = (&f.groups[1], open);
     let at = workspace_cell(&root, &cx, g.editor.x + open.x + 1, g.editor.y + open.y);
     click_at(&mut cx, at);
     let l = layout(&root, &cx);
@@ -3109,21 +3133,30 @@ fn open_shell(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, temp
     (root, cx, dir)
 }
 
-/// The group's content is `Shell` and its `TermRows` (the grid `paint_cells` draws) are stored in
-/// the frame.
+/// The group's content is `Shell`, its hit is the screen's full editor area, and `group_shell`
+/// gives one row of runs per editor row (the grid `paint_cells` draws).
 #[gpui::test]
 fn gui_j_a_shell_tab_paints_its_screen_as_a_grid(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
-    let (root, cx, _dir) = open_shell(cx);
+    let (root, mut cx, _dir) = open_shell(cx);
     let l = layout(&root, &cx);
     assert_eq!(l.groups[0].content, jed::gui::GroupContent::Shell);
-    let term = l.groups[0].shell.as_ref().expect("the frame holds the shell's rows");
-    assert_eq!(
-        term.rows.len(),
-        usize::from(l.groups[0].editor.height),
-        "one row of runs per editor row"
-    );
+    let g = l.groups[0].clone();
+    let screen = layouts(&root, &cx)
+        .get(g.id)
+        .and_then(|h| h.shell)
+        .expect("the frame holds the shell's screen");
+    assert_eq!(screen.height, g.editor.height, "the screen fills the editor");
+    // The rows themselves stay with the element; the model still gives one row per editor row.
+    let rows = root.update(&mut cx, |r, _| {
+        let l = r
+            .app
+            .group_shell(g.id, g.editor.width, g.editor.height)
+            .expect("a shell tab's rows");
+        l.shell_rows().expect("a shell tab's rows").rows.len()
+    });
+    assert_eq!(rows, usize::from(g.editor.height), "one row of runs per editor row");
 }
 
 /// The bottom panel paints when shown: the Problems tab and note, then a task run's tab, terminal
@@ -3260,7 +3293,12 @@ fn gui_j_e_a_shell_in_both_areas_paints_in_one_window(cx: &mut TestAppContext) {
     // The editor group's shell paints in the workspace frame.
     let l = layout(&root, &cx);
     assert_eq!(l.groups[0].content, jed::gui::GroupContent::Shell);
-    assert!(l.groups[0].shell.is_some(), "the editor group's shell grid");
+    assert!(
+        layouts(&root, &cx)
+            .get(l.groups[0].id)
+            .is_some_and(|h| h.shell.is_some()),
+        "the editor group's shell grid"
+    );
     // The area's shell paints in the terminal frame.
     let state = root
         .read_with(&cx, |r, _| r.terminal.clone())
@@ -3532,9 +3570,10 @@ fn gui_k1_the_column_clamps_the_areas_above_the_bar(cx: &mut TestAppContext) {
 
 /// The active group's bars as the last frame laid them out.
 fn group_bars(root: &Entity<Root>, cx: &VisualTestContext) -> jed::gui::GroupBarViews {
-    layout(root, cx).groups[0]
-        .bars
-        .clone()
+    let f = layout(root, cx);
+    layouts(root, cx)
+        .get(f.groups[0].id)
+        .and_then(|h| h.bars.clone())
         .expect("the group's bars were laid out")
 }
 
@@ -3545,7 +3584,7 @@ fn until_bars(root: &Entity<Root>, cx: &mut VisualTestContext, done: impl Fn(&je
         if root.read_with(cx, |r, _| {
             r.frame
                 .as_ref()
-                .and_then(|f| f.layout.groups[0].bars.as_ref())
+                .and_then(|f| f.layouts.get(f.layout.groups[0].id).and_then(|h| h.bars.as_ref()))
                 .is_some_and(&done)
         }) {
             return;
@@ -3703,8 +3742,9 @@ fn gui_k2_a_wide_file_scrolls_sideways_by_its_bar(cx: &mut TestAppContext) {
     // stops above the sideways row (the mouse's grid agrees with the rows drawn).
     let frame = layout(&root, &cx);
     let g = &frame.groups[0];
+    let grid = layouts(&root, &cx).get(g.id).expect("the group's grid").grid;
     assert_eq!(
-        g.grid.rows,
+        grid.rows,
         usize::from(g.editor.height - 1),
         "the sideways bar's row is not text"
     );
@@ -4063,12 +4103,17 @@ fn gui_k3_each_area_paints_its_tui_theme_key(cx: &mut TestAppContext) {
     run(&root, &mut cx, Command::ToggleProblems);
     let l = layout(&root, &cx);
     let g = l.groups[0].clone();
+    let views = layouts(&root, &cx)
+        .get(g.id)
+        .and_then(|h| h.bars.clone())
+        .expect("the group's bars were laid out");
     root.update(&mut cx, |r, _| {
         // The row models first (they take the app mutably), then the theme.
         let rows = r
             .app
             .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
             .expect("a text tab's rows");
+        let rows = rows.text_rows().expect("a text tab's rows");
         let panel = r
             .app
             .panel_view(jed::gui::Rect::new(0, 0, 80, 6))
@@ -4104,11 +4149,7 @@ fn gui_k3_each_area_paints_its_tui_theme_key(cx: &mut TestAppContext) {
         // The status bar: `statusBar.blue` (the unset default).
         assert_eq!(status.base, key("statusBar.blue"), "the status bar");
         // A scroll bar's thumb: `scrollbarSlider.background`.
-        let bar = g
-            .bars
-            .as_ref()
-            .and_then(|views| views.vertical.as_ref())
-            .expect("a long file's vertical bar");
+        let bar = views.vertical.as_ref().expect("a long file's vertical bar");
         assert!(bar.hit.thumb.is_some(), "a thumb to paint");
         let slider = key("scrollbarSlider.background");
         assert!(

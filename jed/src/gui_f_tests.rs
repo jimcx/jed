@@ -7,7 +7,8 @@
 
 use crossterm::event::{MouseButton, MouseEventKind};
 
-use crate::app::{App, GroupContent, WorkspaceFrame};
+use crate::app::{App, GroupContent, GroupLayouts, WorkspaceFrame};
+use crate::buffer::pos::ByteIdx;
 use crate::command::Command;
 use crate::mouse_target::MouseAction;
 use crate::tab_bar::Op;
@@ -46,7 +47,14 @@ fn bar_texts(frame: &WorkspaceFrame, group: usize) -> Vec<String> {
 }
 
 fn act(app: &mut App, frame: &WorkspaceFrame, kind: MouseEventKind, x: u16, y: u16) {
-    app.workspace_mouse(frame, i32::from(x), i32::from(y), MouseAction::new(kind.into(), 0));
+    app.workspace_mouse(
+        frame,
+        &crate::app::GroupLayouts::default(),
+        None,
+        i32::from(x),
+        i32::from(y),
+        MouseAction::new(kind.into(), 0),
+    );
 }
 
 fn click(app: &mut App, frame: &WorkspaceFrame, x: u16, y: u16) {
@@ -179,6 +187,67 @@ async fn gui_f_a_press_in_another_group_focuses_it() {
     assert_eq!(app.groups.active, other.id);
 }
 
+/// A press in the second of two groups resolves that group's own grid, not the first's: the two
+/// buffers' line-number gutters differ, so the click lands at its text column only when the
+/// group's own `GroupHits` is used.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_f_a_press_in_another_group_uses_its_own_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = dir.path().join("one.txt");
+    std::fs::write(&one, "alpha\n").unwrap();
+    let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
+    app.begin();
+    app.test_open_file(one);
+    assert!(app.settle(|a| a.groups.active_group().tabs.len() == 1).await);
+    app.test_execute(Command::SplitRight);
+    // The new (focused) group opens a long file: four line-number digits widen its gutter past
+    // the first group's one-line file (the digits have a minimum of three).
+    let many = dir.path().join("many.txt");
+    std::fs::write(&many, (0..2000).map(|i| format!("line {i}\n")).collect::<String>()).unwrap();
+    app.test_open_file(many);
+    assert!(app.settle(|a| a.groups.active_group().tabs.len() == 2).await);
+    let frame = app.workspace_frame(81, 24);
+    let mut layouts = GroupLayouts::default();
+    for g in &frame.groups {
+        let l = app
+            .group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
+            .expect("a text tab");
+        layouts.push(l.hit);
+    }
+    let (first, second) = (&frame.groups[0], &frame.groups[1]);
+    let (g0, g1) = (
+        layouts.get(first.id).expect("the first group's grid").grid.gutter_cols,
+        layouts
+            .get(second.id)
+            .expect("the second group's grid")
+            .grid
+            .gutter_cols,
+    );
+    assert_ne!(g0, g1, "the two groups' grids differ");
+    // Text column 2 of the second group's first line, through its own gutter.
+    let at = (second.editor.x + g1 as u16 + 2, second.editor.y);
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.workspace_mouse(
+            &frame,
+            &layouts,
+            None,
+            i32::from(at.0),
+            i32::from(at.1),
+            MouseAction::new(kind.into(), 0),
+        );
+    }
+    assert_eq!(app.groups.active, second.id, "the press focused the second group");
+    let tab = app.group().active_tab().expect("a text tab");
+    assert_eq!(
+        tab.view.selections.primary().head,
+        ByteIdx(2),
+        "the caret is at the clicked text column, not at the first group's grid's column"
+    );
+}
+
 /// Dragging a divider sets the split's ratio from the pointer.
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_f_dragging_a_divider_moves_it() {
@@ -288,10 +357,13 @@ async fn gui_f_every_group_has_rows_and_only_the_focused_one_a_cursor() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt"]).await;
     app.test_execute(Command::SplitRight);
     let frame = app.workspace_frame(81, 20);
-    let rows = |app: &mut App, i: usize| {
+    let rows = |app: &mut App, i: usize| -> crate::editor_rows::EditorRows {
         let g = &frame.groups[i];
         app.group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
             .expect("a text tab")
+            .text_rows()
+            .expect("a text tab")
+            .clone()
     };
     let (a, b) = (rows(&mut app, 0), rows(&mut app, 1));
     let active = frame.groups.iter().position(|g| g.active).unwrap();
@@ -314,12 +386,16 @@ async fn gui_f_a_tab_released_outside_the_window_stays() {
         act(&mut app, &frame, MouseEventKind::Down(MouseButton::Left), tab.x0 + 1, 0);
         app.workspace_mouse(
             &frame,
+            &crate::app::GroupLayouts::default(),
+            None,
             x,
             y,
             MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0),
         );
         app.workspace_mouse(
             &frame,
+            &crate::app::GroupLayouts::default(),
+            None,
             x,
             y,
             MouseAction::new(MouseEventKind::Up(MouseButton::Left).into(), 0),

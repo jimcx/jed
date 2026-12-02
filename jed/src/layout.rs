@@ -3,6 +3,39 @@
 
 use ratatui::layout::{Position, Rect};
 
+/// A rectangle in terminal cells, frontend-neutral: the frames `jed::gui` hands a native
+/// frontend use it, so nothing ratatui-typed crosses the boundary. Converts to and from `Rect`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct CellRect {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl CellRect {
+    pub const fn new(x: u16, y: u16, width: u16, height: u16) -> Self {
+        Self { x, y, width, height }
+    }
+
+    /// Whether cell (`x`, `y`) is inside (`width` / `height` 0 holds nothing).
+    pub const fn contains(self, (x, y): (u16, u16)) -> bool {
+        x >= self.x && x < self.x.saturating_add(self.width) && y >= self.y && y < self.y.saturating_add(self.height)
+    }
+}
+
+impl From<Rect> for CellRect {
+    fn from(r: Rect) -> Self {
+        Self::new(r.x, r.y, r.width, r.height)
+    }
+}
+
+impl From<CellRect> for Rect {
+    fn from(r: CellRect) -> Self {
+        Self::new(r.x, r.y, r.width, r.height)
+    }
+}
+
 pub const ACTIVITY_WIDTH: u16 = 3;
 pub const MIN_SIDE_WIDTH: u16 = 12;
 /// Room always left for the editor when resizing the side panel.
@@ -878,6 +911,38 @@ impl HitMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The neutral cell rect holds its own cells (left and top in, right and bottom out) and
+    /// converts to and from ratatui's `Rect` unchanged.
+    #[test]
+    fn cell_rect_contains_and_converts() {
+        let r = CellRect::new(3, 4, 5, 2);
+        for at in [(3, 4), (7, 4), (3, 5), (7, 5)] {
+            assert!(r.contains(at), "{at:?} is inside");
+        }
+        for at in [(2, 4), (8, 4), (3, 3), (3, 6), (0, 0)] {
+            assert!(!r.contains(at), "{at:?} is outside");
+        }
+        assert!(!CellRect::new(0, 0, 0, 5).contains((0, 0)), "no width holds nothing");
+        assert!(!CellRect::new(0, 0, 5, 0).contains((0, 0)), "no height holds nothing");
+        // The right and bottom edges saturate as ratatui's `Rect::contains` does.
+        for r in [
+            CellRect::new(u16::MAX, 0, 2, 1),
+            CellRect::new(u16::MAX - 1, 0, 1, u16::MAX),
+        ] {
+            let rect = Rect::from(r);
+            for at in [(0, 0), (u16::MAX - 1, 0), (u16::MAX, 0), (u16::MAX, 1)] {
+                assert_eq!(
+                    r.contains(at),
+                    rect.contains(Position::new(at.0, at.1)),
+                    "{at:?} in {r:?}"
+                );
+            }
+        }
+        assert_eq!(CellRect::from(Rect::new(1, 2, 3, 4)), CellRect::new(1, 2, 3, 4));
+        assert_eq!(Rect::from(CellRect::new(1, 2, 3, 4)), Rect::new(1, 2, 3, 4));
+        assert_eq!(Rect::from(CellRect::from(Rect::new(9, 8, 7, 6))), Rect::new(9, 8, 7, 6));
+    }
 
     #[test]
     fn regions_tile_the_screen() {

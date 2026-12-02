@@ -11,7 +11,7 @@
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use serde_json::{Value, json};
 
-use crate::app::{App, EditorGrid, GroupContent, WorkspaceFrame};
+use crate::app::{App, GroupContent, GroupLayouts, WorkspaceFrame};
 use crate::command::Command;
 use crate::fixes_tests::{actions_app, at, workspace_edit};
 use crate::hover::{Kind, Line};
@@ -20,32 +20,66 @@ use crate::milestone9_tests::{lsp_project, put_cursor, show_hover};
 use crate::mouse_target::{MouseAction, MouseTarget, Special};
 use crate::popup_rows::HoverRow;
 
-/// The workspace laid out in 100 x 30 cells as jed-gui does (each text group's grid from
+/// A drawn workspace: the frame and the hit data its `group_*` calls gave.
+struct Drawn {
+    frame: WorkspaceFrame,
+    layouts: GroupLayouts,
+}
+
+impl std::ops::Deref for Drawn {
+    type Target = WorkspaceFrame;
+    fn deref(&self) -> &WorkspaceFrame {
+        &self.frame
+    }
+}
+
+impl std::ops::DerefMut for Drawn {
+    fn deref_mut(&mut self) -> &mut WorkspaceFrame {
+        &mut self.frame
+    }
+}
+
+/// The workspace laid out in 100 x 30 cells as jed-gui does (each text group's hit data from
 /// `group_layout`), with the popups built.
-fn frame(app: &mut App) -> WorkspaceFrame {
+fn frame(app: &mut App) -> Drawn {
     let mut f = app.workspace_frame(100, 30);
-    for g in &mut f.groups {
-        if g.content == GroupContent::Text {
-            let (w, h) = (usize::from(g.editor.width), usize::from(g.editor.height));
-            let rows = app.group_layout(g.id, w, h).expect("a text tab");
-            g.grid = EditorGrid {
-                gutter_cols: rows.gutter_cols,
-                text_cols: rows.text_cols,
-                rows: h,
-            };
+    let mut layouts = GroupLayouts::default();
+    for g in &f.groups {
+        if g.content == GroupContent::Text
+            && let Some(l) = app.group_layout(g.id, usize::from(g.editor.width), usize::from(g.editor.height))
+        {
+            layouts.push(l.hit);
         }
     }
-    app.fill_popups(&mut f);
-    f
+    app.fill_popups(&mut f, &layouts);
+    Drawn { frame: f, layouts }
 }
 
-fn mouse(app: &mut App, f: &WorkspaceFrame, kind: MouseEventKind, (x, y): (u16, u16)) {
-    app.workspace_mouse(f, i32::from(x), i32::from(y), MouseAction::new(kind.into(), 0));
+fn mouse_field(
+    app: &mut App,
+    f: &WorkspaceFrame,
+    layouts: &GroupLayouts,
+    kind: MouseEventKind,
+    (x, y): (u16, u16),
+    field_at: Option<usize>,
+) {
+    app.workspace_mouse(
+        f,
+        layouts,
+        field_at,
+        i32::from(x),
+        i32::from(y),
+        MouseAction::new(kind.into(), 0),
+    );
 }
 
-fn click(app: &mut App, f: &WorkspaceFrame, at: (u16, u16)) {
-    mouse(app, f, MouseEventKind::Down(MouseButton::Left), at);
-    mouse(app, f, MouseEventKind::Up(MouseButton::Left), at);
+fn mouse(app: &mut App, f: &WorkspaceFrame, layouts: &GroupLayouts, kind: MouseEventKind, at: (u16, u16)) {
+    mouse_field(app, f, layouts, kind, at, None);
+}
+
+fn click(app: &mut App, f: &WorkspaceFrame, layouts: &GroupLayouts, at: (u16, u16)) {
+    mouse(app, f, layouts, MouseEventKind::Down(MouseButton::Left), at);
+    mouse(app, f, layouts, MouseEventKind::Up(MouseButton::Left), at);
 }
 
 fn completion_list(items: Value) -> Value {
@@ -82,7 +116,7 @@ async fn gui_h_completion_rows_and_click() {
     assert_eq!(v.rect.y, g.editor.y + 2, "just below the cursor's line");
     assert_eq!(
         v.inner.x + 2,
-        g.editor.x + g.grid.gutter_cols as u16 + 4,
+        g.editor.x + f.layouts.get(g.id).expect("a laid-out text tab").grid.gutter_cols as u16 + 4,
         "labels under the word"
     );
     let hit = "editorSuggestWidget.highlightForeground";
@@ -103,20 +137,20 @@ async fn gui_h_completion_rows_and_click() {
     // The pointer: a row under it, the border and what's outside it.
     let second = (v.inner.x + 3, v.inner.y + 1);
     assert_eq!(
-        app.workspace_target(&f, second.0.into(), second.1.into()),
+        app.workspace_target(&f, &f.layouts, None, second.0.into(), second.1.into()),
         MouseTarget::Completion { row: Some(1) }
     );
     assert_eq!(
-        app.workspace_target(&f, v.rect.x.into(), v.rect.y.into()),
+        app.workspace_target(&f, &f.layouts, None, v.rect.x.into(), v.rect.y.into()),
         MouseTarget::Completion { row: None },
         "the border is the popup's but no row"
     );
     assert_eq!(
-        app.workspace_target(&f, v.rect.x.into(), v.inner.y.into()),
+        app.workspace_target(&f, &f.layouts, None, v.rect.x.into(), v.inner.y.into()),
         MouseTarget::Completion { row: None },
         "nor is a side border cell beside a row"
     );
-    click(&mut app, &f, second);
+    click(&mut app, &f, &f.layouts, second);
     assert!(app.completion.popup.is_none());
     assert_eq!(
         app.active_buffer().unwrap().rope.to_string(),
@@ -141,13 +175,19 @@ async fn gui_h_completion_wheel_scrolls() {
     let v = f.popups.completion.clone().unwrap();
     assert_eq!((v.rows.len(), v.top, v.more_above, v.more_below), (12, 0, false, true));
     let inside = (v.inner.x + 2, v.inner.y + 2);
-    mouse(&mut app, &f, MouseEventKind::ScrollDown, inside);
+    mouse(&mut app, &f, &f.layouts, MouseEventKind::ScrollDown, inside);
     let f = frame(&mut app);
     let v = f.popups.completion.clone().unwrap();
     assert!(v.top > 0 && v.more_above, "scrolled: top {}", v.top);
     assert_eq!(v.rows[0].runs[0].text, format!("item{:02}", v.top));
     let elsewhere = f.group(app.groups.active).unwrap().editor;
-    mouse(&mut app, &f, MouseEventKind::ScrollDown, (elsewhere.x, elsewhere.y));
+    mouse(
+        &mut app,
+        &f,
+        &f.layouts,
+        MouseEventKind::ScrollDown,
+        (elsewhere.x, elsewhere.y),
+    );
     assert!(app.completion.popup.is_none(), "the wheel elsewhere closes it");
 }
 
@@ -204,14 +244,14 @@ async fn gui_h_hover_rows_link_and_wheel() {
     let link = v.link.expect("the link row");
     let y = v.inner.y + link as u16;
     assert_eq!(
-        app.workspace_target(&f, (v.inner.x + 2).into(), y.into()),
+        app.workspace_target(&f, &f.layouts, None, (v.inner.x + 2).into(), y.into()),
         MouseTarget::Hover { link: true }
     );
     assert_eq!(
-        app.workspace_target(&f, (v.inner.x + 2).into(), v.inner.y.into()),
+        app.workspace_target(&f, &f.layouts, None, (v.inner.x + 2).into(), v.inner.y.into()),
         MouseTarget::Hover { link: false }
     );
-    click(&mut app, &f, (v.inner.x + 2, y));
+    click(&mut app, &f, &f.layouts, (v.inner.x + 2, y));
     assert!(app.hover.popup.is_none());
     assert!(app.settle(|a| a.code_actions.popup.is_some()).await, "the fixes opened");
 
@@ -232,7 +272,13 @@ async fn gui_h_hover_rows_link_and_wheel() {
     let v = f.popups.hover.clone().unwrap();
     assert_eq!(v.rows.len(), crate::hover::MAX_HEIGHT);
     assert!(!v.more_above && v.more_below);
-    mouse(&mut app, &f, MouseEventKind::ScrollDown, (v.inner.x + 2, v.inner.y + 1));
+    mouse(
+        &mut app,
+        &f,
+        &f.layouts,
+        MouseEventKind::ScrollDown,
+        (v.inner.x + 2, v.inner.y + 1),
+    );
     let f = frame(&mut app);
     let v = f.popups.hover.clone().unwrap();
     assert!(v.more_above && app.hover.popup.as_ref().unwrap().top > 0);
@@ -268,12 +314,12 @@ async fn gui_h_code_actions_list_and_lightbulb() {
     assert_eq!(bg, g.id);
     assert_eq!((rect.x, rect.width, rect.height), (g.editor.x, 2, 1));
     assert_eq!(rect.y, g.editor.y + 5, "on the cursor's line");
-    let target = app.workspace_target(&f, rect.x.into(), rect.y.into());
+    let target = app.workspace_target(&f, &f.layouts, None, rect.x.into(), rect.y.into());
     let MouseTarget::Editor(hit) = target else {
         panic!("{target:?}")
     };
     assert_eq!(hit.special, Special::Bulb(g.id));
-    click(&mut app, &f, (rect.x, rect.y));
+    click(&mut app, &f, &f.layouts, (rect.x, rect.y));
     assert!(app.settle(|a| a.code_actions.popup.is_some()).await, "the list opened");
 
     let f = frame(&mut app);
@@ -284,10 +330,10 @@ async fn gui_h_code_actions_list_and_lightbulb() {
     assert_eq!(v.rows[1].runs[0].key, Some("editorActionList.disabledForeground"));
     assert!(v.rows[1].runs[0].text.contains("(no)"));
     assert_eq!(
-        app.workspace_target(&f, (v.inner.x + 3).into(), (v.inner.y).into()),
+        app.workspace_target(&f, &f.layouts, None, (v.inner.x + 3).into(), (v.inner.y).into()),
         MouseTarget::CodeActions { row: Some(0) }
     );
-    click(&mut app, &f, (v.inner.x + 3, v.inner.y));
+    click(&mut app, &f, &f.layouts, (v.inner.x + 3, v.inner.y));
     assert!(app.code_actions.popup.is_none());
     assert!(
         app.settle(|a| a.active_buffer().unwrap().rope.to_string().contains("int x = valve;"))
@@ -327,9 +373,12 @@ async fn gui_h_quick_diff_peek_view_and_buttons() {
     assert!(f.popups.peek.is_none());
     let g = f.group(app.groups.active).unwrap();
     // "line 2" is index 2, the change's first row; its marker is the last gutter cell.
-    let marker = (g.editor.x + g.grid.gutter_cols as u16 - 1, g.editor.y + 2);
+    let marker = (
+        g.editor.x + f.layouts.get(g.id).expect("a laid-out text tab").grid.gutter_cols as u16 - 1,
+        g.editor.y + 2,
+    );
     let editor_y = g.editor.y;
-    click(&mut app, &f, marker);
+    click(&mut app, &f, &f.layouts, marker);
     assert_eq!(app.quick_diff.peek.as_ref().map(|p| p.lines.clone()), Some(2..4));
 
     let f = frame(&mut app);
@@ -341,23 +390,23 @@ async fn gui_h_quick_diff_peek_view_and_buttons() {
     assert_eq!(v.rect.y, editor_y + 4, "just below the change's last line");
     assert_eq!(v.stage.y, v.inner.y);
     assert_eq!(v.close.x + v.close.width, v.inner.x + v.inner.width);
-    let target = |app: &mut App, r: Rect| app.workspace_target(&f, (r.x + 1).into(), r.y.into());
+    let target = |app: &mut App, r: Rect| app.workspace_target(&f, &f.layouts, None, (r.x + 1).into(), r.y.into());
     assert_eq!(target(&mut app, v.stage), MouseTarget::QuickDiff(PeekPart::Stage));
     assert_eq!(target(&mut app, v.close), MouseTarget::QuickDiff(PeekPart::Close));
     let body = Rect::new(v.inner.x + 5, v.inner.y + 1, 1, 1);
     assert_eq!(target(&mut app, body), MouseTarget::QuickDiff(PeekPart::Body));
-    click(&mut app, &f, (body.x, body.y));
+    click(&mut app, &f, &f.layouts, (body.x, body.y));
     assert!(app.quick_diff.peek.is_some(), "the body takes the click");
 
-    click(&mut app, &f, (v.close.x + 1, v.close.y));
+    click(&mut app, &f, &f.layouts, (v.close.x + 1, v.close.y));
     assert!(app.quick_diff.peek.is_none());
     assert!(frame(&mut app).popups.peek.is_none());
 
     // Stage Change stages the hunk.
-    click(&mut app, &f, marker);
+    click(&mut app, &f, &f.layouts, marker);
     let f = frame(&mut app);
     let v = f.popups.peek.clone().expect("opened again");
-    click(&mut app, &f, (v.stage.x + 1, v.stage.y));
+    click(&mut app, &f, &f.layouts, (v.stage.x + 1, v.stage.y));
     assert!(
         app.settle(|a| a.quick_diff.peek.is_none() && a.quick_diff.staging == 0)
             .await
@@ -375,7 +424,7 @@ async fn gui_h_tab_tooltip_view_under_the_tab() {
     let g = f.group(app.groups.active).unwrap();
     let tab = g.tab_bar.hit.tabs[0];
     let (bar_y, editor_y) = (g.bar.y, g.editor.y);
-    mouse(&mut app, &f, MouseEventKind::Moved, (tab.x0 + 1, bar_y));
+    mouse(&mut app, &f, &f.layouts, MouseEventKind::Moved, (tab.x0 + 1, bar_y));
     assert!(app.tab_tip.deadline().is_some());
     assert!(frame(&mut app).popups.tab_tip.is_none(), "not before the rest");
     app.test_tab_tip_tick(std::time::Instant::now() + std::time::Duration::from_secs(2));
@@ -384,7 +433,13 @@ async fn gui_h_tab_tooltip_view_under_the_tab() {
     assert_eq!(text, "a.txt");
     assert_eq!((rect.x, rect.y, rect.height), (tab.x0, bar_y + 1, 1));
     assert_eq!(rect.width as usize, text.len() + 2);
-    mouse(&mut app, &f, MouseEventKind::Moved, (tab.x0 + 1, editor_y + 2));
+    mouse(
+        &mut app,
+        &f,
+        &f.layouts,
+        MouseEventKind::Moved,
+        (tab.x0 + 1, editor_y + 2),
+    );
     assert!(frame(&mut app).popups.tab_tip.is_none());
 }
 
@@ -439,34 +494,54 @@ async fn gui_h_find_widget_view_pad_and_presses() {
         .enumerate()
     {
         let t = v.toggles[i].rect;
-        click(&mut app, &f, (t.x + 1, t.y));
+        click(&mut app, &f, &f.layouts, (t.x + 1, t.y));
         assert_eq!(opts(&app), *want, "a press on toggle {i}'s last cell");
     }
     for i in [2, 1] {
         let t = v.toggles[i].rect;
-        click(&mut app, &f, (t.x, t.y));
+        click(&mut app, &f, &f.layouts, (t.x, t.y));
     }
     assert_eq!(opts(&app), [true, false, false], "the first cells turn them off again");
     // The gaps between toggles are the row, not a toggle.
     let gap = v.toggles[0].rect.x + 2;
-    click(&mut app, &f, (gap, v.rect.y));
+    click(&mut app, &f, &f.layouts, (gap, v.rect.y));
     assert_eq!(opts(&app), [true, false, false]);
     let f = frame(&mut app);
     assert_eq!(f.find.as_ref().unwrap().toggles[0].key, "find.option.active");
 
     // A press in the query puts the caret at the offset the frontend measured, a drag extends.
-    let mut f = frame(&mut app);
+    let f = frame(&mut app);
     let q = f.find.as_ref().unwrap().query;
-    f.field_at = 2;
-    let MouseTarget::Find { part, .. } = app.workspace_target(&f, (q.x + 1).into(), q.y.into()) else {
+    let MouseTarget::Find { part, .. } = app.workspace_target(&f, &f.layouts, Some(2), (q.x + 1).into(), q.y.into())
+    else {
         panic!("a find target")
     };
     assert_eq!(part, FindPart::Input(Field::Find, 2));
-    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), (q.x + 1, q.y));
+    mouse_field(
+        &mut app,
+        &f,
+        &f.layouts,
+        MouseEventKind::Down(MouseButton::Left),
+        (q.x + 1, q.y),
+        Some(2),
+    );
     assert_eq!(app.find.query.cursor, 2);
-    f.field_at = 4;
-    mouse(&mut app, &f, MouseEventKind::Drag(MouseButton::Left), (q.x + 3, q.y));
-    mouse(&mut app, &f, MouseEventKind::Up(MouseButton::Left), (q.x + 3, q.y));
+    mouse_field(
+        &mut app,
+        &f,
+        &f.layouts,
+        MouseEventKind::Drag(MouseButton::Left),
+        (q.x + 3, q.y),
+        Some(4),
+    );
+    mouse_field(
+        &mut app,
+        &f,
+        &f.layouts,
+        MouseEventKind::Up(MouseButton::Left),
+        (q.x + 3, q.y),
+        Some(4),
+    );
     assert_eq!(app.find.query.selection(), Some(2..4), "a drag extends the selection");
 
     // The replace row adds a row of padding; an invalid regex a row with its message.
@@ -490,16 +565,19 @@ async fn gui_h_right_click_opens_the_editor_menu() {
     let (_d, mut app) = file_app("alpha beta\n");
     let f = frame(&mut app);
     let g = f.group(app.groups.active).unwrap();
-    let at = (g.editor.x + g.grid.gutter_cols as u16 + 2, g.editor.y);
+    let at = (
+        g.editor.x + f.layouts.get(g.id).expect("a laid-out text tab").grid.gutter_cols as u16 + 2,
+        g.editor.y,
+    );
     let bar = (g.tab_bar.hit.tabs[0].x0 + 1, g.bar.y);
     assert!(app.context_menu_view().is_none());
-    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Right), at);
+    mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Right), at);
     let menu = app.context_menu_view().expect("the menu");
     assert_eq!(menu.anchor, at);
     assert!(!menu.rows.is_empty());
     app.press(KeyCode::Esc, KeyModifiers::NONE);
     assert!(app.context_menu_view().is_none());
-    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Right), bar);
+    mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Right), bar);
     assert!(app.context_menu_view().is_some_and(|m| m.anchor == (bar.0, bar.1 + 1)));
 }
 
@@ -514,7 +592,7 @@ async fn gui_h_a_popup_over_the_find_widget_takes_its_presses() {
     let t = v.toggles[0].rect;
     assert!(
         matches!(
-            app.workspace_target(&f, t.x.into(), t.y.into()),
+            app.workspace_target(&f, &f.layouts, None, t.x.into(), t.y.into()),
             MouseTarget::Find { .. }
         ),
         "without a popup the widget is hit"
@@ -525,12 +603,18 @@ async fn gui_h_a_popup_over_the_find_widget_takes_its_presses() {
     f.popups.hover = Some(hover);
     assert!(
         matches!(
-            app.workspace_target(&f, t.x.into(), t.y.into()),
+            app.workspace_target(&f, &f.layouts, None, t.x.into(), t.y.into()),
             MouseTarget::Hover { .. }
         ),
         "the popup over the widget wins"
     );
-    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), (t.x, t.y));
+    mouse(
+        &mut app,
+        &f,
+        &f.layouts,
+        MouseEventKind::Down(MouseButton::Left),
+        (t.x, t.y),
+    );
     assert!(!app.find_options.case_sensitive, "the toggle was not pressed");
 }
 
@@ -648,26 +732,31 @@ mod dialog {
         let (_d, mut app) = file_app(&"alpha beta\n".repeat(200));
         let f = frame(&mut app);
         let g = f.group(app.groups.active).unwrap();
-        let at = (g.editor.x + g.grid.gutter_cols as u16 + 3, g.editor.y);
+        let at = (
+            g.editor.x + f.layouts.get(g.id).expect("a laid-out text tab").grid.gutter_cols as u16 + 3,
+            g.editor.y,
+        );
         // A selection drag begun before the prompt opened does not go on under it.
-        mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Left), at);
+        mouse(&mut app, &f, &f.layouts, MouseEventKind::Down(MouseButton::Left), at);
         app.prompt = Some(Prompt::RestoreBackups);
         let before = *app.group().active_tab().unwrap().view.selections.primary();
         mouse(
             &mut app,
             &f,
+            &f.layouts,
             MouseEventKind::Drag(MouseButton::Left),
             (at.0 + 5, at.1 + 3),
         );
         mouse(
             &mut app,
             &f,
+            &f.layouts,
             MouseEventKind::Up(MouseButton::Left),
             (at.0 + 5, at.1 + 3),
         );
         assert_eq!(app.group().active_tab().unwrap().view.selections.primary(), &before);
-        click(&mut app, &f, at);
-        mouse(&mut app, &f, MouseEventKind::ScrollDown, at);
+        click(&mut app, &f, &f.layouts, at);
+        mouse(&mut app, &f, &f.layouts, MouseEventKind::ScrollDown, at);
         assert_eq!(
             app.group().active_tab().unwrap().view.top_line(),
             0,
@@ -702,8 +791,20 @@ async fn gui_h_find_widget_floats_over_a_scrolled_view() {
     let area = f.group(app.groups.active).unwrap().editor;
     assert!(f.find.is_some());
     assert_eq!(area.y, 2, "at the top the text starts under the widget's row");
-    mouse(&mut app, &f, MouseEventKind::ScrollDown, (area.x + 10, area.y + 3));
-    mouse(&mut app, &f, MouseEventKind::ScrollDown, (area.x + 10, area.y + 3));
+    mouse(
+        &mut app,
+        &f,
+        &f.layouts,
+        MouseEventKind::ScrollDown,
+        (area.x + 10, area.y + 3),
+    );
+    mouse(
+        &mut app,
+        &f,
+        &f.layouts,
+        MouseEventKind::ScrollDown,
+        (area.x + 10, area.y + 3),
+    );
     assert!(
         app.group().active_tab().unwrap().view.top_line() > 0,
         "the wheel scrolled"
@@ -813,8 +914,11 @@ mod overlays {
         app.test_execute(Command::CheatSheet);
         let f = frame(&mut app);
         let g = f.group(app.groups.active).unwrap();
-        let at = (g.editor.x + g.grid.gutter_cols as u16 + 4, g.editor.y);
-        click(&mut app, &f, at);
+        let at = (
+            g.editor.x + f.layouts.get(g.id).expect("a laid-out text tab").grid.gutter_cols as u16 + 4,
+            g.editor.y,
+        );
+        click(&mut app, &f, &f.layouts, at);
         assert_eq!(
             app.group().active_tab().unwrap().view.selections.primary().head,
             crate::buffer::pos::ByteIdx(0)

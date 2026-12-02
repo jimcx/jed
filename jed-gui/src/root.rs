@@ -338,7 +338,7 @@ impl Root {
         if what != Pointer::Drag {
             self.field_drag = None;
         }
-        let Some(mut frame) = self.frame.clone() else {
+        let Some(frame) = self.frame.clone() else {
             return;
         };
         if matches!(what, Pointer::Down | Pointer::Right | Pointer::Middle) {
@@ -369,7 +369,7 @@ impl Root {
                 y.clamp(0, i32::from(u16::MAX)) as u16,
             )
         });
-        frame.layout.field_at = field.map_or(0, |f| self.field_offset(f, position));
+        let field_at = field.map(|f| self.field_offset(f, position));
         let mut action = MouseAction::new(kind, click_count);
         action.modifiers = keys::modifiers(&modifiers);
         let terminal = self.terminal_drag_frame();
@@ -378,19 +378,27 @@ impl Root {
             Some(t) if y >= i32::from(self.terminal_y) && y < i32::from(self.terminal_y) + i32::from(t.size.1) => {
                 self.app.terminal_target(t, x, y - i32::from(self.terminal_y))
             }
-            _ => self.app.workspace_target(&frame.layout, x, y),
+            _ => self.app.workspace_target(&frame.layout, &frame.layouts, field_at, x, y),
         };
         self.set_pointer(&target, cx);
-        self.app
-            .workspace_mouse_with(&frame.layout, terminal.as_ref(), self.terminal_y, x, y, action);
+        self.app.workspace_mouse_with(
+            &frame.layout,
+            &frame.layouts,
+            field_at,
+            terminal.as_ref(),
+            self.terminal_y,
+            x,
+            y,
+            action,
+        );
         if what == Pointer::Right {
             // A tab's menu opens a row below the tab (as in the TUI): placed from its cell; the
             // others at the pointer.
-            let on_tab = frame
-                .layout
-                .groups
-                .iter()
-                .any(|g| g.bar.contains(ratatui_position(x, y)));
+            let (px, py) = (
+                x.clamp(0, i32::from(u16::MAX)) as u16,
+                y.clamp(0, i32::from(u16::MAX)) as u16,
+            );
+            let on_tab = frame.layout.groups.iter().any(|g| g.bar.contains((px, py)));
             self.menu_at = (self.app.context_menu.is_some() && !on_tab).then_some(position);
         }
         self.turn(cx);
@@ -774,8 +782,16 @@ impl Root {
         self.set_pointer(&target, cx);
         let mut action = MouseAction::new(kind, clicks);
         action.modifiers = keys::modifiers(&modifiers);
-        self.app
-            .workspace_mouse_with(&frame.layout, Some(&state.view), self.terminal_y, x, y, action);
+        self.app.workspace_mouse_with(
+            &frame.layout,
+            &frame.layouts,
+            None,
+            Some(&state.view),
+            self.terminal_y,
+            x,
+            y,
+            action,
+        );
         if !matches!(kind, PointerKind::Move { .. }) || self.app.redraw_pending() {
             self.turn(cx);
         }
@@ -794,8 +810,16 @@ impl Root {
         let (x, ly) = state.local_cell(position);
         let y = ly + i32::from(self.terminal_y);
         let action = MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
-        self.app
-            .workspace_mouse_with(&frame.layout, Some(&state.view), self.terminal_y, x, y, action);
+        self.app.workspace_mouse_with(
+            &frame.layout,
+            &frame.layouts,
+            None,
+            Some(&state.view),
+            self.terminal_y,
+            x,
+            y,
+            action,
+        );
         self.turn(cx);
     }
 
@@ -806,7 +830,7 @@ impl Root {
             Some(t.view.clone())
         } else {
             self.terminal_strip.map(|strip| TerminalFrame {
-                strip: Some(strip),
+                strip: Some(strip.into()),
                 ..TerminalFrame::default()
             })
         }
@@ -981,18 +1005,18 @@ impl Root {
         let mut action = MouseAction::new(PointerKind::Wheel { x: -dx, y: -dy }, 0);
         action.modifiers = keys::modifiers(&modifiers);
         let terminal = self.terminal_drag_frame();
-        self.app
-            .workspace_mouse_with(&frame.layout, terminal.as_ref(), self.terminal_y, x, y, action);
+        self.app.workspace_mouse_with(
+            &frame.layout,
+            &frame.layouts,
+            None,
+            terminal.as_ref(),
+            self.terminal_y,
+            x,
+            y,
+            action,
+        );
         self.turn(cx);
     }
-}
-
-/// A cell as a ratatui position (negative to 0).
-fn ratatui_position(x: i32, y: i32) -> jed::gui::Position {
-    jed::gui::Position::new(
-        x.clamp(0, i32::from(u16::MAX)) as u16,
-        y.clamp(0, i32::from(u16::MAX)) as u16,
-    )
 }
 
 impl Root {

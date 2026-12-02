@@ -2,7 +2,7 @@
 id: gui_native_chrome
 name: Native chrome in the GUI
 summary: jed-gui's tab bars, dividers, popups, palette, dialogs and find widget laid out by the GUI from content models, not terminal cell boxes, in a VS Code look with native tab dragging
-status: open
+status: in-progress
 priority: 0
 dependencies: [gui, gui_pointer_input]
 ---
@@ -51,9 +51,9 @@ Cell grids stay where they belong: the editor's text area, diff and hex bodies, 
     - No `GroupFrame` / `WorkspaceFrame` field is written by the frontend; `jed::gui` exports no ratatui type.
     - The TUI's output is unchanged: its tests pass unchanged.
     - `#[gpui::test]` tests check the GUI's tab bar and overlays through their models (tab ids, rows, anchors), not cell positions.
-  - Deferred: theming the chrome beyond the TUI's theme keys; animations (tab open / close, popup fade, tabs sliding apart during a drag); a native macOS title bar with tabs; tearing a tab off into a new window (needs several windows over one `App`)
+  - Deferred: theming the chrome beyond the TUI's theme keys; animations (tab open / close, popup fade, tabs sliding apart during a drag); a native macOS title bar with tabs; tearing a tab off into a new window (needs several windows over one `App`); from gui_native_chrome-a: `GroupLayout::content`/`group` and `GroupLayout::hex_rows` have no readers yet (b/e use them when the chrome moves, or drop them), and the `Drawn` (frame + `GroupLayouts`) test wrapper is copied in `gui_h_tests` / `gui_i_tests` (move it to a shared helper if a third file needs it)
   - Subtasks (one agent and one commit each):
-    - gui_native_chrome-a: no writeback and neutral types. `group_*` return a `GroupLayout` with its hit data; field offsets travel in targets; a neutral cell rect replaces ratatui's in `jed::gui`. No visible change.
+    - ✅ gui_native_chrome-a: no writeback and neutral types. `group_*` return a `GroupLayout` with its hit data; field offsets travel in targets; a neutral cell rect replaces ratatui's in `jed::gui`. No visible change. For b: `group_*` return `GroupLayout { rows: GroupRows, hit: GroupHits }`; jed-gui collects the `GroupHits` into `GroupLayouts`, keeps the rows in its laid-out groups, and hands the layouts plus the measured find offset to `workspace_target` / `workspace_drag_point` / `workspace_mouse_with` (`fill_popups` takes them too). `WorkspaceFrame.field_at` and the editor path's `GroupFrame.grid/diff/hex/blame_hash/bars` are gone (terminal-area groups keep `shell`/`bars`, filled by `terminal_frame`). `CellRect` (`layout.rs`) is the frame geometry only; the row/hit models still use ratatui `Rect` until b–d rewrite them.
     - gui_native_chrome-b: groups, dividers and tab bars. The split tree laid out in pixels by the GUI (editor and terminal areas), dividers by their place in the tree, and the tab bar model. The TUI lays them out in cells (output unchanged), the GUI in the VS Code look from `style.rs` with its pixel sideways scroll. Tab, divider and content hits by id, ratio and `group_content_target`, and the GUI's cell geometry removed.
     - gui_native_chrome-c: native tab dragging. The 4 px threshold, the drag view, the insertion line, the animated content overlay and the terminal strip, resolved to `TabDrop`; Esc and a release outside the window cancel.
     - gui_native_chrome-d: overlays. Palette, cheat sheet, keys view, dialogs, the find widget and the editor popups as content models with model anchors, sized and placed by the GUI; `popup_place` and the dialog box become the TUI's.

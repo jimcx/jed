@@ -7,7 +7,7 @@
 use ratatui::layout::{Position, Rect};
 
 use super::App;
-use super::gui::{GroupContent, WorkspaceFrame};
+use super::gui::{GroupContent, GroupLayouts, WorkspaceFrame};
 use crate::layout::GroupId;
 use crate::mouse_target::{MouseTarget, PeekPart};
 use crate::popup_place::{BulbSpot, bulb_rect, cell_of, tip_rect};
@@ -34,18 +34,19 @@ fn list_row(view: &ListView, y: u16) -> Option<usize> {
 }
 
 impl App {
-    /// Builds the popups of `frame` (its groups' grids filled in) into `frame.popups`, fitting each
-    /// popup to what it shows (scroll, selection) as drawing does.
-    pub fn fill_popups(&mut self, frame: &mut WorkspaceFrame) {
+    /// Builds the popups of `frame` into `frame.popups`, from the hit data the frontend laid out
+    /// (`layouts`), fitting each popup to what it shows (scroll, selection) as drawing does.
+    pub fn fill_popups(&mut self, frame: &mut WorkspaceFrame, layouts: &GroupLayouts) {
         let mut popups = EditorPopups::default();
         self.code_actions.bulb_hit = None;
         let bulb = self.bulb_line();
         let wrapping = self.word_wrap() == crate::edit::WordWrap::On;
         for g in &frame.groups {
+            let editor = Rect::from(g.editor);
             if g.content == GroupContent::Diff {
                 // A review diff: only the hover (its anchor's row, in the right side's text column).
                 let (Some(h), Some(buf)) = (
-                    &g.diff,
+                    layouts.get(g.id).and_then(|h| h.diff.as_ref()),
                     self.hover.popup.as_ref().and_then(|p| self.buffers.get(p.buffer)),
                 ) else {
                     continue;
@@ -58,18 +59,21 @@ impl App {
                     continue;
                 };
                 if let Some((x, y)) = crate::popup_place::diff_cell_of(&buf.rope, d, h, p.anchor, tab_width) {
-                    popups.hover = popup_rows::hover_view(p, (g.editor.x + x, g.editor.y + y), g.editor);
+                    popups.hover = popup_rows::hover_view(p, (editor.x + x, editor.y + y), editor);
                 }
                 continue;
             }
             if g.content != GroupContent::Text {
                 continue;
             }
+            let Some(hit) = layouts.get(g.id) else {
+                continue;
+            };
             let text = Rect::new(
-                g.editor.x + g.grid.gutter_cols as u16,
-                g.editor.y,
-                g.grid.text_cols as u16,
-                g.grid.rows as u16,
+                editor.x + hit.grid.gutter_cols as u16,
+                editor.y,
+                hit.grid.text_cols as u16,
+                hit.grid.rows as u16,
             );
             let Some(tab) = self.groups.get_mut(g.id).and_then(|grp| grp.active_tab_mut()) else {
                 continue;
@@ -85,7 +89,7 @@ impl App {
                 .filter(|p| p.group == g.id && p.buffer == tab.buffer)
                 && let Some(anchor) = cell_of(&buf.rope, &mut tab.view, text, p.anchor, tab_width)
             {
-                popups.hover = popup_rows::hover_view(p, anchor, g.editor);
+                popups.hover = popup_rows::hover_view(p, anchor, editor);
             }
             if let Some(p) = self
                 .completion
@@ -96,7 +100,7 @@ impl App {
                 let head = tab.view.selections.primary().head;
                 if let Some(anchor) = cell_of(&buf.rope, &mut tab.view, text, p.anchor.start, tab_width) {
                     popups.completion =
-                        popup_rows::completion_view(p, &mut self.completion.filter, &buf.rope, head, anchor, g.editor);
+                        popup_rows::completion_view(p, &mut self.completion.filter, &buf.rope, head, anchor, editor);
                 }
             }
             if let Some(p) = self
@@ -106,7 +110,7 @@ impl App {
                 .filter(|p| p.group == g.id && p.buffer == tab.buffer)
                 && let Some(anchor) = cell_of(&buf.rope, &mut tab.view, text, p.anchor, tab_width)
             {
-                popups.code_actions = popup_rows::code_actions_view(p, anchor, g.editor);
+                popups.code_actions = popup_rows::code_actions_view(p, anchor, editor);
             }
             if let Some(p) = self
                 .quick_diff
@@ -114,7 +118,7 @@ impl App {
                 .as_ref()
                 .filter(|p| p.group == g.id && p.buffer == tab.buffer)
             {
-                popups.peek = popup_rows::peek_view(p, &buf.rope, &mut tab.view, (text, g.editor), tab_width);
+                popups.peek = popup_rows::peek_view(p, &buf.rope, &mut tab.view, (text, editor), tab_width);
             }
             if let Some((bg, line)) = bulb
                 && bg == g.id
@@ -124,7 +128,7 @@ impl App {
                     buf.revision(),
                     tab_width,
                     BulbSpot {
-                        editor: g.editor,
+                        editor,
                         text,
                         wrapping,
                         line,
@@ -141,8 +145,8 @@ impl App {
         {
             let screen = Rect::new(0, 0, frame.size.0, frame.size.1);
             let bottom = self.touch() && self.settings.tabs_at_bottom;
-            popups.tab_tip =
-                tip_rect(screen, g.bar, tab.x0, shown.text.width(), bottom).map(|r| (r, shown.text.clone()));
+            popups.tab_tip = tip_rect(screen, Rect::from(g.bar), tab.x0, shown.text.width(), bottom)
+                .map(|r| (r, shown.text.clone()));
         }
         frame.popups = popups;
     }
