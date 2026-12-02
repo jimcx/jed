@@ -454,8 +454,14 @@ fn own_entries() -> Vec<(&'static str, Neutral)> {
         ("tools.failed", Neutral::new().fg(c(0xF14C4C))),
         ("tools.exited", Neutral::new().fg(c(0x858585))),
         ("tools.errorBadge", fg_bg(0xFFFFFF, 0xF14C4C)),
+        // The zone a dragged tab would drop in over an editor (VS Code Dark+'s
+        // `editorGroup.dropBackground`, `#53595D80`, its alpha dropped: the GUI fades the solid
+        // colour): the whole editor, or the half a split takes. The TUI draws its own shade in
+        // `editor.dropBackground` below.
+        ("editorGroup.dropBackground", fg_bg(0xFFFFFF, 0x53595D)),
         // The zone a dragged tab would drop in over an editor (VS Code's
-        // `editorGroup.dropBackground`): the whole editor, or the half a split takes.
+        // `editorGroup.dropBackground`): the whole editor, or the half a split takes. The TUI's
+        // shade, drawn solid.
         ("editor.dropBackground", fg_bg(0xFFFFFF, 0x0A4A7A)),
         // The splash screen in an editor group with no tabs (a quiet logo, like VS Code's
         // watermark).

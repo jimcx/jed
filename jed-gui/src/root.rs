@@ -56,6 +56,20 @@ pub struct Marked {
     pub revision: u64,
 }
 
+/// A press on a tab: the press position and the tab's pixels then, so the drag starts only once
+/// the pointer has moved `style::DRAG_THRESHOLD` (a shaky click still activates it). While
+/// `lifted`, the pointer carries a translucent copy of the tab.
+#[derive(Clone)]
+struct TabPress {
+    start: Point<Pixels>,
+    /// Where in the tab the press was: the copy keeps the pointer at that offset.
+    grab: Point<Pixels>,
+    tab: TabGeom,
+    /// The pointer's last position.
+    at: Point<Pixels>,
+    lifted: bool,
+}
+
 pub struct Root {
     pub app: App,
     pub focus: FocusHandle,
@@ -82,6 +96,8 @@ pub struct Root {
     pub(crate) field_drag: Option<SearchInput>,
     /// A press in the name prompt's field is held: the pointer extends its selection.
     pub(crate) dialog_drag: bool,
+    /// A press on a tab, until it becomes a drag or is released (`gui_native_chrome-c`).
+    tab_press: Option<TabPress>,
     /// The scroll bar track of the open cheat sheet / Keyboard Shortcuts view (a drag of its
     /// thumb is resolved against it).
     pub(crate) overlay_bar: Option<side::BarGeom>,
@@ -162,6 +178,7 @@ impl Root {
             fields: Fields::default(),
             field_drag: None,
             dialog_drag: false,
+            tab_press: None,
             overlay_bar: None,
             menu_at: None,
             #[cfg(test)]
@@ -335,6 +352,11 @@ impl Root {
         }
         if let Some(key) = keys::key_event(&ev.keystroke) {
             self.app.handle_event(Event::Key(key));
+            if self.tab_press.is_some() && self.app.tab_drag_info().is_none() {
+                // Esc (or a key that ended it) cleared the drag: drop the press and the copy.
+                self.tab_press = None;
+                self.set_pointer_shape(MousePointer::Default, cx);
+            }
             self.turn(cx);
             cx.stop_propagation();
         }
@@ -395,6 +417,20 @@ impl Root {
         if what != Pointer::Drag {
             self.field_drag = None;
         }
+        // A tab press whose release was never seen (the pointer left the window) or that a key
+        // ended (Esc): end the drag without moving anything, so the next press starts clean. A
+        // plain move with no button means the release went unseen.
+        if self.tab_press.is_some() {
+            let lost = what == Pointer::Moved || matches!(what, Pointer::Down | Pointer::Right | Pointer::Middle);
+            if lost && self.app.tab_drag_info().is_some() {
+                let up = MouseAction::new(PointerKind::Up(Button::Left), 0);
+                self.app
+                    .workspace_mouse(MouseTarget::Nothing, DragPoint::Tab(None), up, None);
+            }
+            if lost || self.app.tab_drag_info().is_none() {
+                self.tab_press = None;
+            }
+        }
         let Some(frame) = self.frame.clone() else {
             return;
         };
@@ -423,11 +459,60 @@ impl Root {
         let mut action = MouseAction::new(kind, click_count);
         action.modifiers = keys::modifiers(&modifiers);
         let target = self.target_at(&frame, position, field_at);
-        let drag_point = self.drag_point_at(&frame, position, field_at, window);
+        let mut drag_point = self.drag_point_at(&frame, position, field_at, window);
+        if let Some(press) = &mut self.tab_press {
+            press.at = position;
+        }
+        match what {
+            // Before the threshold the press is still only a click: the core's drop target
+            // stays where it was (nowhere), so no marker or shade moves.
+            Pointer::Drag => {
+                let threshold = style::DRAG_THRESHOLD;
+                if let Some(press) = &mut self.tab_press {
+                    if !press.lifted {
+                        let (dx, dy) = (position.x - press.start.x, position.y - press.start.y);
+                        press.lifted =
+                            f32::from(dx) * f32::from(dx) + f32::from(dy) * f32::from(dy) >= threshold * threshold;
+                    }
+                    if !press.lifted {
+                        drag_point = DragPoint::Tab(None);
+                    }
+                }
+            }
+            // A release that never lifted is a click: the tab stays where it was.
+            Pointer::Up => {
+                if let Some(press) = self.tab_press.take()
+                    && !press.lifted
+                {
+                    drag_point = DragPoint::Tab(None);
+                }
+            }
+            _ => {}
+        }
         self.note_tab_hover(position, cx);
         self.set_pointer(&target, cx);
         let fallback = self.group_under(&frame, position);
         self.app.workspace_mouse(target, drag_point, action, fallback);
+        if what == Pointer::Down && self.app.tab_drag_info().is_some() {
+            // The tab activated and armed the core's drag on the press; remember where, so only a
+            // move past the threshold lets it start.
+            self.tab_press = self.tab_under(&frame, position).map(|mut tab| {
+                // The press activated it: the copy wears the active tab's colours.
+                tab.active = true;
+                TabPress {
+                    start: position,
+                    grab: position - tab.bounds.origin,
+                    tab,
+                    at: position,
+                    lifted: false,
+                }
+            });
+        }
+        if self.tab_press.as_ref().is_some_and(|p| p.lifted) {
+            // The copy follows the pointer and the drop marker moves: a frame per move.
+            self.set_pointer_shape(MousePointer::Named("grabbing"), cx);
+            cx.notify();
+        }
         if what == Pointer::Right {
             // A tab's menu opens just below the tab; the others at the pointer.
             let tab = self.tab_under(&frame, position);
@@ -1464,7 +1549,7 @@ impl Render for Root {
         // The hidden area's strip, shaded while a shell tab's drag targets it: a band at the
         // column's bottom (below the panel when it is shown, as the TUI's strip is).
         if let Some(strip) = self.app.terminal_strip_shade(cells.0, column_rows) {
-            let shade = self.app.theme.neutral("editor.dropBackground");
+            let shade = self.app.theme.neutral("editorGroup.dropBackground");
             let shade_color = shade
                 .bg
                 .or(shade.fg)
@@ -1504,13 +1589,72 @@ impl Render for Root {
                 row.into_any_element()
             }
         };
-        root_el.child(row).child(
+        // While a tab drag is lifted past the threshold, a translucent copy of the tab follows
+        // the pointer at the offset it was grabbed, over everything the chrome paints.
+        let copy = match self.tab_press.clone().filter(|p| p.lifted) {
+            Some(press) => {
+                let theme = &self.app.theme;
+                let style = theme.neutral(if press.tab.active { "tab.active" } else { "tab.inactive" });
+                let bg = style.bg.map_or_else(Hsla::default, crate::editor::hsla);
+                let fg = style.fg.map_or_else(Hsla::default, crate::editor::hsla);
+                let dim = theme.neutral("tab.groupNumber").fg.map_or(fg, crate::editor::hsla);
+                let ui = window.text_style();
+                let (font, size) = (ui.font(), ui.font_size.to_pixels(window.rem_size()));
+                let at = press.at - press.grab;
+                let mut copy = div()
+                    .absolute()
+                    .left(at.x)
+                    .top(at.y)
+                    .w(press.tab.bounds.size.width)
+                    .h(press.tab.bounds.size.height)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .overflow_hidden()
+                    .px(px(style::TAB_PAD))
+                    .gap(px(style::TAB_GAP))
+                    .bg(bg)
+                    .opacity(0.6)
+                    .font(font)
+                    .text_size(size)
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(dim)
+                            .child(style::kind_glyph(press.tab.kind)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(fg)
+                            .child(press.tab.label.clone()),
+                    );
+                if let Some(desc) = &press.tab.description {
+                    copy = copy.child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(dim)
+                            .child(desc.clone()),
+                    );
+                }
+                Some(copy)
+            }
+            None => None,
+        };
+        let mut root_el = root_el.child(row).child(
             div()
                 .w_full()
                 .flex_none()
                 .h(metrics.line_height)
                 .child(StatusElement::new(cx.entity())),
-        )
+        );
+        // Last, so the copy is over the chrome, the overlays and the status bar.
+        if let Some(copy) = copy {
+            root_el = root_el.child(copy);
+        }
+        root_el
     }
 }
 
@@ -1575,7 +1719,7 @@ fn edge_side(g: &GroupGeom, p: Point<Pixels>) -> Option<DropSide> {
     let (x, y) = (p.x - g.rect.origin.x, p.y - g.rect.origin.y);
     let horizontal = w > px(2. * style::MIN_GROUP_W);
     let vertical = m > px(2. * style::MIN_GROUP_H);
-    let (bw, bh) = (w / 4., m / 4.);
+    let (bw, bh) = (w / 3., m / 3.);
     [
         (DropSide::Left, x, horizontal, bw),
         (DropSide::Right, w - x, horizontal, bw),

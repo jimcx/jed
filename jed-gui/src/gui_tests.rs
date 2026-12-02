@@ -4607,3 +4607,308 @@ fn gui_native_chrome_b_the_tab_strip_scrolls_in_pixels_and_sits_at_the_bottom(cx
         "the bar keeps its height"
     );
 }
+
+// gui_native_chrome-c: native tab dragging. A press activates the tab and arms the core's drag,
+// but only a move past `style::DRAG_THRESHOLD` lets the core see a drop target; the GUI resolves
+// its pixels to the shared `TabDrop`. These assert the core state (`groups`, `dragging_tab`,
+// `tab_drop_zone`, the frame's `drop_x` / shade), not the floating copy's pixels.
+
+/// The titles of `group`'s tabs, in order (the live tab bar model).
+fn tab_titles(root: &Entity<Root>, cx: &VisualTestContext, group: jed::gui::GroupId) -> Vec<String> {
+    root.read_with(cx, |r, _| {
+        r.app
+            .tab_bar_model(group)
+            .map(|m| m.tabs.into_iter().map(|t| t.title).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// The middle of `tab`'s pixels.
+fn tab_centre(tab: &crate::editor::TabGeom) -> Point<Pixels> {
+    tab.bounds.origin + point(tab.bounds.size.width / 2., tab.bounds.size.height / 2.)
+}
+
+/// A point near the left end of `bar` (the first gap, when its tabs sit to the right).
+fn bar_start(bar: gpui::Bounds<Pixels>) -> Point<Pixels> {
+    bar.origin + point(px(6.), bar.size.height / 2.)
+}
+
+/// A press on a tab activates it; a 3 px nudge is still a click, so the core's drop target never
+/// moves and the tab keeps its place.
+#[gpui::test]
+fn gui_native_chrome_c_a_shaky_click_keeps_its_tab(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    let (group, first) = root.read_with(&cx, |r, _| {
+        let g = &r.frame.as_ref().expect("the workspace painted").area.groups[0];
+        (g.id, g.tabs[0].clone())
+    });
+    let before = tab_titles(&root, &cx, group);
+    assert_eq!(before.len(), 2);
+
+    let at = tab_centre(&first);
+    pointer(&root, &mut cx, Pointer::Down, at);
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.groups.active_group().active),
+        0,
+        "the press activates the tab"
+    );
+    assert!(
+        root.read_with(&cx, |r, _| r.app.tab_drag_info().is_some()),
+        "the press arms the core's tab drag"
+    );
+
+    let nudge = point(at.x + px(3.), at.y);
+    pointer(&root, &mut cx, Pointer::Drag, nudge);
+    cx.run_until_parked();
+    root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace painted");
+        let g = &f.area.groups[0];
+        assert!(g.model.drop.is_none(), "no insertion line before the threshold");
+        assert!(g.drop_x.is_none(), "no marker pixel before the threshold");
+        assert!(
+            r.app.tab_drop_zone(group).is_none(),
+            "no content shade before the threshold"
+        );
+    });
+
+    pointer(&root, &mut cx, Pointer::Up, nudge);
+    cx.run_until_parked();
+    assert_eq!(tab_titles(&root, &cx, group), before, "the tab keeps its place");
+    assert_eq!(root.read_with(&cx, |r, _| r.app.groups.active_group().active), 0);
+    assert!(!root.read_with(&cx, |r, _| r.app.tab_drag_info().is_some()));
+}
+
+/// A drag past the threshold over another group's bar sets its insertion line (the gap, as a
+/// `drop_x` pixel) and the release moves the tab there.
+#[gpui::test]
+fn gui_native_chrome_c_a_drag_past_the_threshold_moves_the_tab(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    run(&root, &mut cx, Command::SplitRight);
+    let (from, to, tab, to_bar) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace painted");
+        let from = f
+            .area
+            .groups
+            .iter()
+            .find(|g| g.tabs.len() == 2)
+            .expect("the group that kept both tabs");
+        let to = f
+            .area
+            .groups
+            .iter()
+            .find(|g| g.id != from.id)
+            .expect("the split-off group");
+        (from.id, to.id, from.tabs[0].clone(), to.bar)
+    });
+    let moved = tab_titles(&root, &cx, from)[0].clone();
+    let to_before = tab_titles(&root, &cx, to);
+
+    let at = tab_centre(&tab);
+    pointer(&root, &mut cx, Pointer::Down, at);
+    let target = bar_start(to_bar);
+    pointer(&root, &mut cx, Pointer::Drag, target);
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.tab_drag_info()),
+        Some((from, false)),
+        "the core follows the drag"
+    );
+    root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace painted");
+        let g = f.area.groups.iter().find(|g| g.id == to).expect("the other bar");
+        assert_eq!(
+            g.model.drop,
+            Some(0),
+            "the insertion line sits in the other bar's first gap"
+        );
+        assert!(g.drop_x.is_some(), "the marker has a pixel position");
+        assert!(r.app.tab_drop_zone(to).is_none(), "a bar target shows no content shade");
+    });
+
+    pointer(&root, &mut cx, Pointer::Up, target);
+    cx.run_until_parked();
+    let mut expected = to_before;
+    expected.insert(0, moved);
+    assert_eq!(tab_titles(&root, &cx, to), expected, "the tab moved to the other bar");
+    assert_eq!(tab_titles(&root, &cx, from).len(), 1, "and left its own");
+    assert!(!root.read_with(&cx, |r, _| r.app.tab_drag_info().is_some()));
+}
+
+/// A drag over a content area's edge shades the half a split would take and the release splits
+/// it; over its centre the shade covers the whole group and the tab moves in.
+#[gpui::test]
+fn gui_native_chrome_c_a_drag_onto_content_splits_or_moves(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    let (group, tab, rect) = root.read_with(&cx, |r, _| {
+        let g = &r.frame.as_ref().expect("the workspace painted").area.groups[0];
+        (g.id, g.tabs[1].clone(), g.rect)
+    });
+    let at = tab_centre(&tab);
+    pointer(&root, &mut cx, Pointer::Down, at);
+    // The left edge's outer third (VS Code's band; the TUI keeps its quarter): the group would
+    // split there.
+    let edge = rect.origin + point(rect.size.width * 0.3, rect.size.height / 2.);
+    pointer(&root, &mut cx, Pointer::Drag, edge);
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.tab_drop_zone(group)),
+        Some(Some(jed::gui::DropSide::Left)),
+        "the edge band is the split zone"
+    );
+    assert!(
+        root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].shade.is_some()),
+        "the half is shaded while dragging"
+    );
+    pointer(&root, &mut cx, Pointer::Up, edge);
+    cx.run_until_parked();
+    assert_eq!(layout(&root, &cx).groups.len(), 2, "the edge drop split the group");
+
+    // Now drag one group's tab into the other's centre: the whole group is shaded and the tab
+    // moves in (the emptied group closes).
+    let (src_tab, dst, dst_rect) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace painted");
+        let (a, b) = (&f.area.groups[0], &f.area.groups[1]);
+        (a.tabs[0].clone(), b.id, b.rect)
+    });
+    let at = tab_centre(&src_tab);
+    pointer(&root, &mut cx, Pointer::Down, at);
+    let centre = dst_rect.origin + point(dst_rect.size.width / 2., dst_rect.size.height / 2.);
+    pointer(&root, &mut cx, Pointer::Drag, centre);
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.tab_drop_zone(dst)),
+        Some(None),
+        "the centre is a move into the group"
+    );
+    root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace painted");
+        let g = f.area.groups.iter().find(|g| g.id == dst).expect("the target group");
+        assert_eq!(g.shade, Some(g.rect), "the whole group is shaded for a move");
+    });
+    pointer(&root, &mut cx, Pointer::Up, centre);
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.groups.ids().len()),
+        1,
+        "the emptied group closed"
+    );
+    assert_eq!(tab_titles(&root, &cx, dst).len(), 2, "the tab moved in");
+}
+
+/// Esc mid-drag clears the target and the release moves nothing.
+#[gpui::test]
+fn gui_native_chrome_c_esc_mid_drag_leaves_the_tab(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    run(&root, &mut cx, Command::SplitRight);
+    let (from, to, tab, to_bar) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace painted");
+        let from = f.area.groups.iter().find(|g| g.tabs.len() == 2).expect("both tabs");
+        let to = f
+            .area
+            .groups
+            .iter()
+            .find(|g| g.id != from.id)
+            .expect("the split-off group");
+        (from.id, to.id, from.tabs[0].clone(), to.bar)
+    });
+    let before = (tab_titles(&root, &cx, from), tab_titles(&root, &cx, to));
+
+    pointer(&root, &mut cx, Pointer::Down, tab_centre(&tab));
+    let target = bar_start(to_bar);
+    pointer(&root, &mut cx, Pointer::Drag, target);
+    cx.run_until_parked();
+    let drop_of = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            r.frame
+                .as_ref()
+                .unwrap()
+                .area
+                .groups
+                .iter()
+                .find(|g| g.id == to)
+                .unwrap()
+                .model
+                .drop
+        })
+    };
+    assert_eq!(drop_of(&root, &cx), Some(0), "the drag had a target");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(
+        !root.read_with(&cx, |r, _| r.app.tab_drag_info().is_some()),
+        "Esc ended the drag"
+    );
+    assert_eq!(drop_of(&root, &cx), None, "and its insertion line is gone");
+
+    pointer(&root, &mut cx, Pointer::Up, target);
+    cx.run_until_parked();
+    assert_eq!(tab_titles(&root, &cx, from), before.0, "the tab stayed in its group");
+    assert_eq!(tab_titles(&root, &cx, to), before.1, "and the other bar is unchanged");
+}
+
+/// A release the window never saw (it happened outside) is ended by the next pointer event with
+/// nothing moved.
+#[gpui::test]
+fn gui_native_chrome_c_a_lost_release_moves_nothing(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    run(&root, &mut cx, Command::SplitRight);
+    let (from, to, tab, to_bar) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace painted");
+        let from = f.area.groups.iter().find(|g| g.tabs.len() == 2).expect("both tabs");
+        let to = f
+            .area
+            .groups
+            .iter()
+            .find(|g| g.id != from.id)
+            .expect("the split-off group");
+        (from.id, to.id, from.tabs[0].clone(), to.bar)
+    });
+    let before = (tab_titles(&root, &cx, from), tab_titles(&root, &cx, to));
+
+    pointer(&root, &mut cx, Pointer::Down, tab_centre(&tab));
+    let target = bar_start(to_bar);
+    pointer(&root, &mut cx, Pointer::Drag, target);
+    cx.run_until_parked();
+    let drop_of = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            r.frame
+                .as_ref()
+                .unwrap()
+                .area
+                .groups
+                .iter()
+                .find(|g| g.id == to)
+                .unwrap()
+                .model
+                .drop
+        })
+    };
+    assert_eq!(drop_of(&root, &cx), Some(0), "the drag had a target");
+
+    // No `Up` reaches the window: a plain move back into it ends the drag without a drop.
+    cx.simulate_mouse_move(editor_cell(&root, &cx, 2, 2), None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        !root.read_with(&cx, |r, _| r.app.tab_drag_info().is_some()),
+        "the next event ended it"
+    );
+    assert_eq!(drop_of(&root, &cx), None, "the insertion line is gone");
+    assert_eq!(tab_titles(&root, &cx, from), before.0, "the tab stayed in its group");
+    assert_eq!(tab_titles(&root, &cx, to), before.1, "and the other bar is unchanged");
+}

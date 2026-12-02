@@ -229,7 +229,7 @@ impl Element for TerminalElement {
                 .map_or_else(Hsla::default, hsla);
             let divider = root.app.theme.neutral("editorGroup.border");
             let divider_color = divider.fg.or(divider.bg).map_or_else(Hsla::default, hsla);
-            let shade = root.app.theme.neutral("editor.dropBackground");
+            let shade = root.app.theme.neutral("editorGroup.dropBackground");
             let shade_color = shade
                 .bg
                 .or(shade.fg)

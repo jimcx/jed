@@ -27,9 +27,9 @@ pub const SASH_GRAB: f32 = 4.0;
 pub const MIN_GROUP_W: f32 = 90.0;
 pub const MIN_GROUP_H: f32 = 60.0;
 /// How far a tab press moves before it becomes a drag (gui_native_chrome-c).
-#[allow(dead_code)]
 pub const DRAG_THRESHOLD: f32 = 4.0;
-/// A drop overlay's animation between zones (gui_native_chrome-c).
+/// A drop overlay's animation between zones (gui_native_chrome-c). Reserved: the overlay does
+/// not animate yet (see docs/dev/gui.md).
 #[allow(dead_code)]
 pub const DROP_ANIM_MS: u64 = 150;
 
