@@ -5,9 +5,10 @@
 //! advance, so proportional fallback glyphs and wide characters can't drift the grid.
 
 use gpui::{
-    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, ShapedLine,
-    SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
+    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity, Font, GlobalElementId, Hsla,
+    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window,
+    fill, point, px, relative, size,
 };
 use jed::gui::jtui::style::{Mods, Rgb, Style};
 use jed::gui::{
