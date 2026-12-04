@@ -6,15 +6,73 @@
 //! records.
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, Window, div, px,
+    AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, SharedString,
+    Styled, TextRun, Window, div, px,
 };
 use jed::gui::{
-    Command, ConvRow, DraftLine, DraftState, MouseTarget, ReviewPane, ReviewPart, Sel, SideHit, SideReview, Theme,
-    TopKind, TopLine,
+    BUTTONS, Command, ConvRow, DraftLine, DraftState, MouseTarget, ReviewPane, ReviewPart, Sel, SideHit, SideReview,
+    Theme, TopKind, TopLine,
 };
 
 use crate::root::Root;
 use crate::side::{ROW_H, ROW_PR, colors, painted};
+
+/// The submit buttons' text size, padding and gap, and their rows' side padding.
+const BUTTON_TEXT: f32 = 12.;
+const BUTTON_PAD: f32 = 6.;
+const BUTTON_GAP: f32 = 6.;
+const BUTTON_ROW_PAD: f32 = 8.;
+
+/// A submit button flowed onto its row: its index in `BUTTONS`, and its left edge (from the
+/// panel's) and width as `review_view` paints it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlowButton {
+    pub index: usize,
+    pub x: Pixels,
+    pub width: Pixels,
+}
+
+/// The submit buttons (`BUTTONS`) flowed onto rows in a panel `width` wide, measured in the UI
+/// font as `review_view` paints them: a button per row at the least. Its length is the rows the
+/// core keeps for them (`App::side_review`).
+pub fn button_flow(window: &Window, width: Pixels) -> Vec<Vec<FlowButton>> {
+    let font = window.text_style().font();
+    let room = width - px(2. * BUTTON_ROW_PAD);
+    let mut rows: Vec<Vec<FlowButton>> = Vec::new();
+    let mut x = px(0.);
+    for (i, (label, _)) in BUTTONS.iter().enumerate() {
+        let text = label.trim();
+        let run = TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped =
+            window
+                .text_system()
+                .shape_line(SharedString::from(text.to_string()), px(BUTTON_TEXT), &[run], None);
+        let w = shaped.width() + px(2. * BUTTON_PAD);
+        let at = |x: Pixels| FlowButton {
+            index: i,
+            x: px(BUTTON_ROW_PAD) + x,
+            width: w,
+        };
+        match rows.last_mut() {
+            Some(row) if x + px(BUTTON_GAP) + w <= room => {
+                row.push(at(x + px(BUTTON_GAP)));
+                x += px(BUTTON_GAP) + w;
+            }
+            _ => {
+                rows.push(vec![at(px(0.))]);
+                x = w;
+            }
+        }
+    }
+    rows
+}
 
 fn part(p: ReviewPart) -> MouseTarget {
     MouseTarget::SidePanel(SideHit::Review(Some(p)))
@@ -84,8 +142,8 @@ fn pressable<E: InteractiveElement + 'static>(el: E, target: MouseTarget, cx: &m
     }))
 }
 
-/// The Code Review body.
-pub fn review_view(theme: &Theme, r: SideReview, cx: &mut Context<Root>) -> AnyElement {
+/// The Code Review body; `flow` is the submit buttons' rows (`button_flow`).
+pub fn review_view(theme: &Theme, r: SideReview, flow: &[Vec<FlowButton>], cx: &mut Context<Root>) -> AnyElement {
     let mut body = div().flex().flex_col().flex_1().min_h_0().w_full().overflow_hidden();
     for (i, line) in r.top.iter().enumerate() {
         body = body.child(top_line(theme, i, line, cx));
@@ -201,16 +259,26 @@ pub fn review_view(theme: &Theme, r: SideReview, cx: &mut Context<Root>) -> AnyE
             .text_size(px(11.))
             .child(p.header.trim_start().to_string());
         body = body.child(pressable(header, part(ReviewPart::PendingHeader), cx));
-        let mut used = 2;
-        for (k, buttons) in p.buttons.iter().enumerate() {
+        // The buttons on the rows the GUI flowed them onto, in the rows the core kept for them.
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .h(px(ROW_H * p.button_rows as f32))
+            .overflow_hidden();
+        for (k, row) in flow.iter().enumerate() {
             let mut line = div()
                 .flex()
                 .items_center()
                 .flex_none()
                 .h(px(ROW_H))
-                .px(px(8.))
-                .gap(px(6.));
-            for (j, (label, command)) in buttons.iter().enumerate() {
+                .px(px(BUTTON_ROW_PAD))
+                .gap(px(BUTTON_GAP));
+            for &FlowButton { index: j, .. } in row {
+                let Some((label, command)) = p.buttons.get(j) else {
+                    continue;
+                };
                 let key = if *command == Command::ReviewSubmitComment {
                     "review.composer.button"
                 } else {
@@ -220,17 +288,18 @@ pub fn review_view(theme: &Theme, r: SideReview, cx: &mut Context<Root>) -> AnyE
                     div()
                         .id(("review-button", k * 8 + j))
                         .flex_none()
-                        .px(px(2.))
-                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .text_size(px(BUTTON_TEXT))
                         .child(label.trim().to_string()),
                     colors(theme, &[key]),
                 )
-                .px(px(6.));
+                .px(px(BUTTON_PAD));
                 line = line.child(pressable(button, part(ReviewPart::Button(*command)), cx));
             }
-            body = body.child(line);
-            used += 1;
+            block = block.child(line);
         }
+        body = body.child(block);
+        let used = 2 + p.button_rows;
         let mut list = div()
             .flex()
             .flex_col()

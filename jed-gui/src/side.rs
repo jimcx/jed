@@ -117,7 +117,7 @@ impl SideLayout {
         let body = rows.min(usize::from(u16::MAX));
         let row = self.body_row(p.y).unwrap_or(0).saturating_sub(first).min(body) as u16;
         SidePoint {
-            width_px: Some(self.width_px_at(p.x)),
+            width_px: self.width_px_at(p.x),
             to_bottom: body as u16 - row,
             body: body as u16,
             ..SidePoint::default()
@@ -299,14 +299,25 @@ pub fn activity_bar(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
 }
 
 /// The side panel for the view shown. Its rows come from `app` (fitted to `layout.rows`).
-pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -> (AnyElement, SideState) {
+pub fn side_panel(
+    root: &mut Root,
+    layout: SideLayout,
+    window: &gpui::Window,
+    cx: &mut Context<Root>,
+) -> (AnyElement, SideState) {
     let panel = root.app.ui.side_panel;
     let explorer = (panel == SidePanel::Explorer).then(|| root.app.side_explorer(layout.rows));
     let scm = (panel == SidePanel::SourceControl).then(|| root.app.side_scm(layout.rows));
     // Search and Code Review lines arrive whole: the GUI clips or truncates them in its UI font.
-    let search = (panel == SidePanel::Search).then(|| root.app.side_search(layout.rows, None));
+    let search = (panel == SidePanel::Search).then(|| root.app.side_search(layout.rows));
     let tools = (panel == SidePanel::Tools).then(|| root.app.side_tools(layout.rows));
-    let review = (panel == SidePanel::Review).then(|| root.app.side_review(layout.rows, None));
+    // The submit buttons are flowed in pixels here; the core keeps the rows they take.
+    let flow = if panel == SidePanel::Review {
+        crate::side_review::button_flow(window, layout.width)
+    } else {
+        Vec::new()
+    };
+    let review = (panel == SidePanel::Review).then(|| root.app.side_review(layout.rows, flow.len()));
     root.fields.borrow_mut().clear();
     let fields = root.fields.clone();
     let theme = &root.app.theme;
@@ -433,7 +444,7 @@ pub fn side_panel(root: &mut Root, layout: SideLayout, cx: &mut Context<Root>) -
             put(review.files_list_first(), f.list_rows, RegionKind::ReviewFiles);
         }
         put(top, layout.rows.saturating_sub(top), RegionKind::ReviewBody);
-        review_view(theme, review, cx)
+        review_view(theme, review, &flow, cx)
     } else {
         div().into_any_element()
     };
@@ -1370,7 +1381,7 @@ mod tests {
         let p = at(59. + ROW_H * 14. + 3.);
         assert_eq!(
             (p.width_px, p.to_bottom, p.body),
-            (Some(crate::style::SIDE_MIN_W as u16), 6, 20)
+            (crate::style::SIDE_MIN_W as u16, 6, 20)
         );
         assert_eq!(at(10.).to_bottom, 20, "above the body: its whole height");
         assert_eq!(at(59. + ROW_H * 40.).to_bottom, 0, "below it: none");

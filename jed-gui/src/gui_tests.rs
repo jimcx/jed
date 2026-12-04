@@ -587,37 +587,31 @@ fn editor_cell(root: &Entity<Root>, cx: &VisualTestContext, x: u16, y: u16) -> P
     })
 }
 
-/// The window point of a row in a hover/completion/code-action box, placed as
-/// `popups::elements` places it: `rows` content rows (the first `more_above` one being the
-/// ellipsis), a `max_w`-wide box anchored at (`cell`) in `group`.
-#[allow(clippy::too_many_arguments)]
-fn popup_row_point(
+/// Where the last frame painted `piece` (an overlay's, the dialog's, the find widget's or a
+/// popup's own element recorded it), if it did.
+fn painted_piece(
     root: &Entity<Root>,
     cx: &VisualTestContext,
-    group: jed::gui::GroupId,
-    cell: (u16, u16),
-    rows: usize,
-    more_above: bool,
-    max_w: f32,
-    row: usize,
-) -> Point<Pixels> {
+    piece: crate::overlay::Piece,
+) -> Option<gpui::Bounds<Pixels>> {
     root.read_with(cx, |r, _| {
-        let f = r.frame.as_ref().expect("the workspace has painted");
-        let g = f.area.group(group).expect("the popup's group");
-        let m = &f.metrics;
-        let at = g.editor_origin + point(m.advance * f32::from(cell.0), m.line_height * f32::from(cell.1));
-        let area = gpui::Bounds::new(g.rect.origin, g.rect.size);
-        let row_h = gpui::px(crate::style::UI_ROW_H);
-        let width = gpui::px(max_w).min((area.size.width - gpui::px(16.)).max(gpui::px(120.)));
-        let height = row_h * rows as f32 + gpui::px(2. * crate::style::BOX_PAD + 2. * crate::style::BOX_BORDER);
-        let (top, above) = crate::popups::place_vertical(at.y, m.line_height, height, area);
-        let box_top = if above { top - height } else { top };
-        let extra = if more_above { row_h } else { gpui::px(0.) };
-        point(
-            at.x + width / 2.,
-            box_top + gpui::px(crate::style::BOX_BORDER + crate::style::BOX_PAD) + extra + row_h * (row as f32 + 0.5),
-        )
+        r.pieces
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(p, _)| *p == piece)
+            .map(|(_, b)| *b)
     })
+}
+
+/// Where the last frame painted `piece`.
+fn piece_bounds(root: &Entity<Root>, cx: &VisualTestContext, piece: crate::overlay::Piece) -> gpui::Bounds<Pixels> {
+    painted_piece(root, cx, piece).unwrap_or_else(|| panic!("{piece:?} was painted"))
+}
+
+/// The middle of where the last frame painted `piece`.
+fn piece_point(root: &Entity<Root>, cx: &VisualTestContext, piece: crate::overlay::Piece) -> Point<Pixels> {
+    piece_bounds(root, cx, piece).center()
 }
 
 fn layout(root: &Entity<Root>, cx: &VisualTestContext) -> TestLayout {
@@ -1304,7 +1298,7 @@ fn gui_g_review_empty_state_gives_the_reason(cx: &mut TestAppContext) {
     let (root, mut cx, _dir) = open(cx, "hello");
     run(&root, &mut cx, Command::ShowReview);
     review_looked_up(&root, &mut cx);
-    let model = root.update(&mut cx, |r, _| r.app.side_review(20, None));
+    let model = root.update(&mut cx, |r, _| r.app.side_review(20, 1));
     assert!(model.files.is_none(), "no merge request, no sections");
     assert!(!model.top.is_empty(), "the reason is shown: {model:?}");
     assert_eq!(
@@ -1321,7 +1315,7 @@ fn gui_g_review_loaded_sections_collapse_select_and_resize(cx: &mut TestAppConte
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = reviewed(cx, 3, 2, 1);
-    let m = root.update(&mut cx, |r, _| r.app.side_review(30, None));
+    let m = root.update(&mut cx, |r, _| r.app.side_review(30, 1));
     let top = m.top.len();
     assert!(top >= 3, "title, branches and counts: {:?}", m.top);
     assert_eq!(m.files.as_ref().unwrap().rows.len(), 3);
@@ -1358,7 +1352,7 @@ fn gui_g_review_loaded_sections_collapse_select_and_resize(cx: &mut TestAppConte
     let conv = region_of(&root, &cx, is_conv);
     let conv_header = |root: &Entity<Root>, cx: &mut VisualTestContext| {
         let rows = side_state(root, cx).layout.rows;
-        let first = root.update(cx, |r, _| r.app.side_review(rows, None).conv_first());
+        let first = root.update(cx, |r, _| r.app.side_review(rows, 1).conv_first());
         row_point(root, cx, first + 1)
     };
     let p = conv_header(&root, &mut cx);
@@ -1508,7 +1502,7 @@ fn gui_g_review_rows_open_a_menu(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = reviewed(cx, 3, 1, 1);
-    let top = root.update(&mut cx, |r, _| r.app.side_review(30, None)).top.len();
+    let top = root.update(&mut cx, |r, _| r.app.side_review(30, 1)).top.len();
     let p = row_point(&root, &cx, top + 1);
     right_click_at(&mut cx, p);
     assert!(
@@ -1879,17 +1873,8 @@ fn gui_h_completion_list_is_placed_from_the_cursor_cell_and_a_click_accepts(cx: 
     let len = root.read_with(&cx, |r, _| r.app.active_buffer().unwrap().rope.len());
     assert_eq!(v.at.0, len - 2, "the word's first byte");
     let label: String = v.content.rows[1].runs.iter().map(|r| r.text.as_str()).collect();
-    // A real press on the second row's pixels accepts it (the box is placed from its anchor cell).
-    let at = popup_row_point(
-        &root,
-        &cx,
-        v.group,
-        v.cell,
-        v.content.rows.len(),
-        v.content.more_above,
-        crate::style::POPUP_MAX_W,
-        1,
-    );
+    // A real press on the second row's painted pixels accepts it.
+    let at = piece_point(&root, &cx, crate::overlay::Piece::CompletionRow(v.content.top + 1));
     click_at(&mut cx, at);
     cx.run_until_parked();
     assert!(root.read_with(&cx, |r, _| r.app.completion.popup.is_none()));
@@ -1907,16 +1892,7 @@ fn gui_h_the_wheel_scrolls_the_completion_list_and_not_the_editor(cx: &mut TestA
         root.update(cx, |r, _| r.app.active_mut().map_or(0, |(_, v)| v.top_line()))
     };
     let before = top(&root, &mut cx);
-    let at = popup_row_point(
-        &root,
-        &cx,
-        v.group,
-        v.cell,
-        v.content.rows.len(),
-        v.content.more_above,
-        crate::style::POPUP_MAX_W,
-        0,
-    );
+    let at = piece_point(&root, &cx, crate::overlay::Piece::CompletionRow(v.content.top));
     wheel_at(&mut cx, at, true);
     let after = layout(&root, &cx).popups.completion.clone().expect("still open");
     assert!(after.content.top > 0, "the list scrolled");
@@ -1950,20 +1926,7 @@ fn gui_h_hover_is_laid_out_above_its_anchor_and_scrolls_with_the_wheel(cx: &mut 
     assert_eq!(v.cell.1, 20, "the cursor's row");
     let at = root.update(&mut cx, |r, _| r.app.active_mut().unwrap().1.selections.primary().head);
     assert_eq!(v.at, at);
-    let over = popup_row_point(
-        &root,
-        &cx,
-        v.group,
-        v.cell,
-        v.content
-            .lines
-            .len()
-            .saturating_sub(v.content.top)
-            .min(crate::popups::HOVER_ROWS),
-        v.content.more_above,
-        crate::style::HOVER_MAX_W,
-        0,
-    );
+    let over = piece_point(&root, &cx, crate::overlay::Piece::Hover);
     wheel_at(&mut cx, over, true);
     let v = layout(&root, &cx).popups.hover.clone().unwrap();
     let (top, rows, shown) = root.read_with(&cx, |r, _| {
@@ -1973,7 +1936,7 @@ fn gui_h_hover_is_laid_out_above_its_anchor_and_scrolls_with_the_wheel(cx: &mut 
     assert!(top > 0, "scrolled: top {top} of {rows}, {shown} shown");
     assert!(v.content.more_above, "scrolled");
     assert!(
-        v.content.lines[v.content.top]
+        v.content.lines[0]
             .runs
             .iter()
             .map(|r| r.text.as_str())
@@ -2003,7 +1966,7 @@ fn gui_h_a_right_press_in_the_editor_opens_the_menu_at_the_pixel(cx: &mut TestAp
 
 #[gpui::test]
 fn gui_h_the_find_widget_pads_the_editor_and_takes_toggle_and_input_presses(cx: &mut TestAppContext) {
-    use jed::gui::{FindField, FindPart};
+    use jed::gui::FindField;
     let rt = runtime();
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "alpha beta alpha\n");
@@ -2027,7 +1990,7 @@ fn gui_h_the_find_widget_pads_the_editor_and_takes_toggle_and_input_presses(cx: 
     assert_eq!(v.query_text.text, "alpha");
     // The widget's pixel height (in the UI font) decides the rows the text gives up: the
     // padded text origin is the find-closed one, pushed down by that many editor rows.
-    let (open, line_height, rows) = root.read_with(&cx, |r, _| {
+    let (open, line_height) = root.read_with(&cx, |r, _| {
         let f = r.frame.as_ref().expect("the workspace has painted");
         let g = f
             .area
@@ -2035,11 +1998,11 @@ fn gui_h_the_find_widget_pads_the_editor_and_takes_toggle_and_input_presses(cx: 
             .iter()
             .find(|g| g.model.active_group)
             .expect("a focused group");
-        let v = r.app.find_view().expect("the widget is open");
-        let rows = 1 + u16::from(v.replace_text.is_some()) + u16::from(v.error.is_some());
-        (g.editor_origin.y, f.metrics.line_height, rows)
+        (g.editor_origin.y, f.metrics.line_height)
     });
-    let height = gpui::px(crate::style::UI_ROW_H) * rows as f32 + gpui::px(2. * crate::style::BOX_PAD);
+    // The painted box's height, which is what `find::height` gives the pad.
+    let height = piece_bounds(&root, &cx, crate::overlay::Piece::Find).size.height;
+    assert_eq!(height, crate::find::height(&v), "the box is as tall as the pad counts");
     let pad = (height / line_height).ceil() as u32;
     assert!(pad >= 1, "the widget's rows push the text down");
     assert_eq!(
@@ -2071,102 +2034,29 @@ fn gui_h_the_find_widget_pads_the_editor_and_takes_toggle_and_input_presses(cx: 
         gpui::size(advance * f32::from(cells.width), line * f32::from(cells.height))
     );
 
-    // A real press on the first toggle's pixels flips the option (the widget's own element).
-    let (area, group_y, count, toggles) = root.read_with(&cx, |r, _| {
-        let g = r
-            .frame
-            .as_ref()
-            .expect("the workspace has painted")
-            .area
-            .groups
-            .iter()
-            .find(|g| g.model.active_group)
-            .expect("a focused group");
-        let v = r.app.find_view().expect("the widget is open");
-        (
-            gpui::Bounds::new(g.rect.origin, g.rect.size),
-            g.rect.origin.y,
-            v.count,
-            v.toggles.len(),
-        )
-    });
-    // From the right: padding, the count (its text, at least 60 px), a gap, then the 22 px
-    // toggles with 4 px gaps; the first toggle's centre is 11 px into its box.
-    let ui = cx.update(|window, _| crate::overlay::Ui::of(window));
-    let count_w = if count.is_empty() {
-        gpui::px(0.)
-    } else {
-        let run = gpui::TextRun {
-            len: count.len(),
-            font: ui.font.clone(),
-            color: gpui::Hsla::default(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        cx.update(|window, _| {
-            window
-                .text_system()
-                .shape_line(gpui::SharedString::from(count.clone()), ui.size, &[run], None)
-                .width()
-        })
-    }
-    .max(gpui::px(60.));
-    let toggle = area.origin.x + area.size.width
-        - gpui::px(crate::style::BOX_PAD + 4. - 11.)
-        - count_w
-        - gpui::px((toggles * 22 + toggles.saturating_sub(1) * 4) as f32);
-    let at = point(
-        toggle,
-        group_y + gpui::px(crate::style::FIND_TOP + crate::style::BOX_PAD + crate::style::UI_ROW_H / 2.),
-    );
-    click_at(&mut cx, at);
+    // A real press on the first toggle's painted pixels flips the option.
+    use crate::overlay::Piece;
+    let toggle = piece_point(&root, &cx, Piece::FindToggle(0));
+    click_at(&mut cx, toggle);
     assert!(root.read_with(&cx, |r, _| r.app.find_options.case_sensitive));
 
-    // An input press puts the caret at the offset the field's paint mapped.
-    root.update_in(&mut cx, |r, _, cx| {
-        r.find_press(FindPart::Input(FindField::Find, 0), Point::default(), false, 1, cx);
-    });
-    assert_eq!(root.read_with(&cx, |r, _| r.app.find.query.cursor), 0);
-    root.update_in(&mut cx, |r, _, cx| {
-        r.find_press(FindPart::Input(FindField::Find, 5), Point::default(), false, 1, cx);
-    });
-    assert_eq!(root.read_with(&cx, |r, _| r.app.find.query.cursor), 5);
-
-    // A real press in the field, dragged right, selects text (the widget's own element).
-    let (left, group_y) = root.read_with(&cx, |r, _| {
-        let g = r
-            .frame
-            .as_ref()
-            .unwrap()
-            .area
-            .groups
-            .iter()
-            .find(|g| g.model.active_group)
-            .unwrap();
-        let left = r
-            .fields
-            .borrow()
-            .iter()
-            .find(|g| g.input == crate::field::FieldKey::Find(FindField::Find))
-            .expect("the field registered its text")
-            .left;
-        (left, g.rect.origin.y)
-    });
-    let from = point(
-        left + gpui::px(1.),
-        group_y + gpui::px(crate::style::FIND_TOP + crate::style::BOX_PAD + crate::style::UI_ROW_H / 2.),
-    );
-    let to = point(left + gpui::px(40.), from.y);
-    press(&mut cx, from, 1);
-    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
-    let sel = root.read_with(&cx, |r, _| r.app.find.query.selection());
-    assert!(
-        sel.as_ref().is_some_and(|s| s.end > s.start),
-        "the drag selected text: {sel:?}"
-    );
-    release(&mut cx, to);
+    // A press at the query's left edge puts the caret at 0, past its text at the right edge at
+    // 5; the fields registered where the text painted, so the offsets come from the shaped line.
+    let q = piece_bounds(&root, &cx, Piece::FindInput(FindField::Find));
+    let left = point(q.origin.x + gpui::px(1.), q.center().y);
+    let right = point(q.origin.x + q.size.width - gpui::px(2.), q.center().y);
+    let caret = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.app.find.query.cursor);
+    click_at(&mut cx, left);
+    assert_eq!(caret(&root, &cx), 0);
+    click_at(&mut cx, right);
+    assert_eq!(caret(&root, &cx), 5);
+    // A drag from the left edge to a point past the text selects it all.
+    press(&mut cx, left, 1);
+    cx.simulate_mouse_move(right, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, right);
     cx.run_until_parked();
+    let selection = root.read_with(&cx, |r, _| r.app.find.query.selection());
+    assert_eq!(selection, Some(0..5));
 }
 
 #[gpui::test]
@@ -2194,24 +2084,8 @@ fn gui_h_the_peek_closes_with_its_x_and_the_tab_tooltip_shows_after_the_rest(cx:
         .expect("the peek opened below the change");
     assert_eq!(v.content.rows.len(), 2, "one removed line, one added");
     assert_eq!(v.line, 0, "anchored on the change's line");
-    // A real press on the close button's pixels (the title row's right end).
-    let at = root.read_with(&cx, |r, _| {
-        let f = r.frame.as_ref().expect("the workspace has painted");
-        let g = f.area.group(v.group).expect("the peek's group");
-        let m = &f.metrics;
-        let anchor = g.editor_origin + point(m.advance * f32::from(v.cell.0), m.line_height * f32::from(v.cell.1));
-        let area = gpui::Bounds::new(g.rect.origin, g.rect.size);
-        let row_h = gpui::px(crate::style::UI_ROW_H);
-        let width = gpui::px(crate::style::PEEK_MAX_W).min((area.size.width - gpui::px(16.)).max(gpui::px(160.)));
-        let height = row_h * (v.content.rows.len() + 1) as f32
-            + gpui::px(2. * (crate::style::BOX_PAD + crate::style::BOX_BORDER));
-        let (top, above) = crate::popups::place_vertical(anchor.y, m.line_height, height, area);
-        let box_top = if above { top - height } else { top };
-        point(
-            anchor.x + width - gpui::px(crate::style::BOX_BORDER + crate::style::BOX_PAD + 6.),
-            box_top + gpui::px(crate::style::BOX_BORDER + crate::style::BOX_PAD) + row_h / 2.,
-        )
-    });
+    // A real press on the close button's painted pixels.
+    let at = piece_point(&root, &cx, crate::overlay::Piece::PeekClose);
     click_at(&mut cx, at);
     assert!(root.read_with(&cx, |r, _| r.app.quick_diff.peek.is_none()));
     assert!(layout(&root, &cx).popups.peek.is_none());
@@ -2259,21 +2133,9 @@ fn dialog_view(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::Dia
     root.read_with(cx, |r, _| r.app.dialog_view().expect("a prompt is open"))
 }
 
-/// The dialog box's pixels for a view of `lines` rows, as `dialog::dialog` lays it out.
-fn dialog_bounds(root: &Entity<Root>, cx: &mut VisualTestContext, lines: usize) -> gpui::Bounds<Pixels> {
-    let size = cx.update(|window, _| window.viewport_size());
-    root.read_with(cx, |_, _| {
-        let avail = (size.width - gpui::px(32.)).max(gpui::px(0.));
-        let width = gpui::px(crate::style::DIALOG_MAX_W)
-            .min(avail)
-            .max(gpui::px(crate::style::DIALOG_MIN_W).min(avail));
-        let height = (gpui::px(crate::style::UI_ROW_H) * lines as f32 + gpui::px(2. * crate::style::BOX_PAD))
-            .min((size.height - gpui::px(32.)).max(gpui::px(0.)));
-        gpui::Bounds::new(
-            point((size.width - width) / 2., (size.height - height) / 2.),
-            gpui::size(width, height),
-        )
-    })
+/// The dialog box's painted pixels.
+fn dialog_bounds(root: &Entity<Root>, cx: &VisualTestContext) -> gpui::Bounds<Pixels> {
+    piece_bounds(root, cx, crate::overlay::Piece::Dialog)
 }
 
 /// A prompt is drawn over the window: a button press answers it through the key path and a
@@ -2291,16 +2153,23 @@ fn gui_h_a_dialog_takes_button_presses_and_swallows_the_mouse(cx: &mut TestAppCo
 
     // A click on the editor under the dialog (outside its box) does nothing.
     let before = text(&root, &cx);
-    let b = dialog_bounds(&root, &mut cx, v.lines.len());
+    let b = dialog_bounds(&root, &cx);
     let outside = b.origin + point(b.size.width + gpui::px(4.), gpui::px(4.));
     click_at(&mut cx, outside);
     assert!(root.read_with(&cx, |r, _| r.app.prompt.is_some()));
     assert_eq!(text(&root, &cx), before);
 
-    // The Cancel button: its own element sends its key (the same path as typing it).
+    // A real press on the Cancel button's painted pixels sends its key (the same path as
+    // typing it).
     let cancel = jed::gui::crossterm::event::KeyCode::Char('C');
-    assert!(v.lines.iter().any(|l| l.buttons().any(|p| p.press == Some(cancel))));
-    root.update_in(&mut cx, |r, _, cx| r.dialog_press(cancel, cx));
+    let (line, piece) = v
+        .lines
+        .iter()
+        .enumerate()
+        .find_map(|(n, l)| l.pieces.iter().position(|p| p.press == Some(cancel)).map(|i| (n, i)))
+        .expect("a Cancel button");
+    let at = piece_point(&root, &cx, crate::overlay::Piece::DialogButton(line, piece));
+    click_at(&mut cx, at);
     assert!(root.read_with(&cx, |r, _| r.app.prompt.is_none()));
     assert_eq!(
         root.read_with(&cx, |r, _| r.app.group().tabs.len()),
@@ -2324,13 +2193,8 @@ fn gui_h_the_name_prompt_field_takes_typing_and_a_press(cx: &mut TestAppContext)
     let input = v.input.clone().expect("the field is laid out");
     assert!(input.field.text.contains("zz"), "{:?}", input.field.text);
     // A press at the field's left edge puts the caret at 0.
-    let b = dialog_bounds(&root, &mut cx, v.lines.len());
-    let field_x = b.origin.x + gpui::px(crate::style::BOX_PAD + 4.);
-    let field_y = b.origin.y + gpui::px(crate::style::BOX_PAD) + gpui::px(crate::style::UI_ROW_H) * input.row as f32;
-    click_at(
-        &mut cx,
-        point(field_x + gpui::px(1.), field_y + gpui::px(crate::style::UI_ROW_H / 2.)),
-    );
+    let field = piece_bounds(&root, &cx, crate::overlay::Piece::DialogField);
+    click_at(&mut cx, point(field.origin.x + gpui::px(1.), field.center().y));
     let v = dialog_view(&root, &mut cx);
     assert_eq!(v.input.unwrap().field.cursor, 0);
 }
@@ -2347,18 +2211,15 @@ fn gui_h_dragging_in_the_name_prompt_field_selects(cx: &mut TestAppContext) {
     root.update_in(&mut cx, |r, window, cx| r.replace_text_in_range(None, "zz", window, cx));
     cx.run_until_parked();
     let v = dialog_view(&root, &mut cx);
-    let input = v.input.clone().expect("the field is laid out");
-    let b = dialog_bounds(&root, &mut cx, v.lines.len());
-    let field_x = b.origin.x + gpui::px(crate::style::BOX_PAD + 4.);
-    let field_w = b.size.width - gpui::px(2. * crate::style::BOX_PAD);
-    let field_y = b.origin.y + gpui::px(crate::style::BOX_PAD) + gpui::px(crate::style::UI_ROW_H) * input.row as f32;
-    let left = point(field_x + gpui::px(1.), field_y + gpui::px(crate::style::UI_ROW_H / 2.));
+    assert!(v.input.is_some(), "the field is laid out");
+    let field = piece_bounds(&root, &cx, crate::overlay::Piece::DialogField);
+    let left = point(field.origin.x + gpui::px(1.), field.center().y);
     press(&mut cx, left, 1);
     assert!(root.read_with(&cx, |r, _| r.dialog_drag));
     // Far right and below the field: the end of the text.
     let far = point(
-        field_x + field_w - gpui::px(1.),
-        field_y + gpui::px(crate::style::UI_ROW_H * 2.),
+        field.origin.x + field.size.width - gpui::px(1.),
+        field.origin.y + field.size.height * 2.,
     );
     pointer(&root, &mut cx, Pointer::Drag, far);
     let f = dialog_view(&root, &mut cx).input.unwrap().field;
@@ -2374,43 +2235,35 @@ fn gui_h_dragging_in_the_name_prompt_field_selects(cx: &mut TestAppContext) {
 
 // ---- gui-h4: the palette, the cheat sheet and the Keyboard Shortcuts view ----
 
-/// The window's cells and the editor area's, as `Root::render` lays the overlays out.
-fn overlay_areas(root: &Entity<Root>, cx: &mut VisualTestContext) -> (jed::gui::CellRect, jed::gui::CellRect) {
-    let size = cx.update(|window, _| window.viewport_size());
-    root.read_with(cx, |r, _| r.overlay_areas(&r.frame.as_ref().unwrap().metrics, size))
+/// The editor element's painted bounds: the area the cheat sheet and the Keyboard Shortcuts
+/// view sit over.
+fn editor_area(root: &Entity<Root>, cx: &VisualTestContext) -> gpui::Bounds<Pixels> {
+    root.read_with(cx, |r, _| r.frame.as_ref().expect("the editor painted").workspace)
 }
 
-/// The palette's content, as `Root::render` asks for it.
+/// The palette's content, as `Root::render` asks for it (as many rows as the window holds).
 fn palette_view(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::PaletteView {
+    let size = cx.update(|window, _| window.viewport_size());
     root.update(cx, |r, _| {
-        r.app.palette_view(jed::gui::PALETTE_ROWS).expect("the palette is open")
+        let hint = r.app.palette.as_ref().is_some_and(|p| p.hint.is_some());
+        r.app
+            .palette_view(crate::overlay::palette_rows(size.height, hint))
+            .expect("the palette is open")
     })
 }
 
 /// The Keyboard Shortcuts view's content, as `Root::render` asks for it.
 fn keys_pane(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::KeysPane {
-    let (_, editor) = overlay_areas(root, cx);
-    let m = root.read_with(cx, |r, _| r.frame.as_ref().unwrap().metrics.clone());
-    let rows = ((f32::from(editor.height) * f32::from(m.line_height)
-        - 3. * crate::style::UI_ROW_H
-        - 2. * crate::style::BOX_PAD)
-        / crate::style::UI_ROW_H)
-        .floor()
-        .max(1.) as usize;
+    let rows = crate::overlay::keys_rows(editor_area(root, cx).size.height);
     root.update(cx, |r, _| r.app.keys_pane(rows).expect("the view is open"))
 }
 
 fn cheat_view(root: &Entity<Root>, cx: &mut VisualTestContext) -> jed::gui::CheatView {
-    let (_, editor) = overlay_areas(root, cx);
-    let m = root.read_with(cx, |r, _| r.frame.as_ref().unwrap().metrics.clone());
-    let width = f32::from(editor.width) * f32::from(m.advance);
-    let height = f32::from(editor.height) * f32::from(m.line_height);
-    let max_columns = (width / 240.).floor().max(1.) as usize;
-    let rows = ((height - crate::style::UI_ROW_H - 2. * crate::style::BOX_PAD) / crate::style::UI_ROW_H)
-        .floor()
-        .max(1.) as usize;
+    let editor = editor_area(root, cx);
+    let columns = crate::overlay::cheat_columns(editor.size.width);
+    let rows = crate::overlay::cheat_rows(editor.size.height);
     root.update(cx, |r, _| {
-        r.app.cheat_sheet_view(max_columns, rows).expect("the sheet is open")
+        r.app.cheat_sheet_view(columns, rows).expect("the sheet is open")
     })
 }
 
@@ -2442,8 +2295,8 @@ fn gui_h_the_palette_takes_typing_row_clicks_and_the_wheel(cx: &mut TestAppConte
     assert_eq!(v.rows.len(), 14);
     // The wheel over the box scrolls the list (the backdrop's own handler, reached through the
     // box's children).
-    let (boxed, _) = palette_box(&mut cx);
-    wheel_at(&mut cx, boxed + point(gpui::px(10.), gpui::px(10.)), true);
+    let boxed = piece_bounds(&root, &cx, crate::overlay::Piece::Palette);
+    wheel_at(&mut cx, boxed.origin + point(gpui::px(10.), gpui::px(10.)), true);
     assert!(root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().scroll) > 0);
     // So does the wheel outside the box (the palette has every event).
     wheel_at(&mut cx, point(gpui::px(1.), gpui::px(20.)), false);
@@ -2458,18 +2311,9 @@ fn gui_h_the_palette_takes_typing_row_clicks_and_the_wheel(cx: &mut TestAppConte
         .find(|(_, r)| r.label.iter().any(|x| x.text.contains("Cheat")) || r.label.iter().any(|x| x.hit))
         .expect("the command is listed");
     assert!(row.label.iter().any(|r| r.hit));
-    // The row's own element sends its index (the palette target).
-    let index = row.index;
-    root.update_in(&mut cx, |r, _, cx| {
-        r.overlay_press(
-            crate::overlay::Kind::Palette,
-            crate::overlay::Part::Row(index),
-            Point::default(),
-            false,
-            1,
-            cx,
-        );
-    });
+    // A real press on the row's painted pixels runs it (its own element sends its index).
+    let at = piece_point(&root, &cx, crate::overlay::Piece::PaletteRow(row.index));
+    click_at(&mut cx, at);
     assert!(
         root.read_with(&cx, |r, _| r.app.palette.is_none()),
         "the row was accepted"
@@ -2489,16 +2333,6 @@ fn gui_h_the_palette_takes_typing_row_clicks_and_the_wheel(cx: &mut TestAppConte
     assert_eq!(text(&root, &cx), before);
 }
 
-/// The palette box's pixels and width (top centre, as `overlay::palette` places it).
-fn palette_box(cx: &mut VisualTestContext) -> (Point<Pixels>, Pixels) {
-    let size = cx.update(|window, _| window.viewport_size());
-    let width = gpui::px(crate::style::PALETTE_W).min(size.width - gpui::px(32.));
-    (
-        point((size.width - width) / 2., gpui::px(crate::style::PALETTE_TOP)),
-        width,
-    )
-}
-
 /// A press in the palette's input places the caret and a drag selects, also off the box.
 #[gpui::test]
 fn gui_h_the_palette_input_takes_a_press_and_a_drag(cx: &mut TestAppContext) {
@@ -2509,20 +2343,18 @@ fn gui_h_the_palette_input_takes_a_press_and_a_drag(cx: &mut TestAppContext) {
     type_in(&root, &mut cx, "hello");
     let v = palette_view(&root, &mut cx);
     assert!(v.field.text.ends_with("hello") && v.placeholder.is_empty());
-    let (b, width) = palette_box(&mut cx);
-    let left = b + point(
-        gpui::px(crate::style::BOX_PAD + 4. + 1.),
-        gpui::px(crate::style::BOX_PAD + crate::style::UI_ROW_H / 2.),
-    );
+    let input = piece_bounds(&root, &cx, crate::overlay::Piece::PaletteInput);
+    let left = point(input.origin.x + gpui::px(1.), input.center().y);
     press(&mut cx, left, 1);
     assert_eq!(
         root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().field.cursor),
         0
     );
     assert!(root.read_with(&cx, |r, _| r.app.overlay_dragging()));
-    let far = b + point(
-        width - gpui::px(8.),
-        gpui::px(crate::style::BOX_PAD + crate::style::UI_ROW_H * 2.),
+    // Right of the text and below the input (over a row).
+    let far = point(
+        input.origin.x + input.size.width - gpui::px(2.),
+        input.origin.y + input.size.height * 2.,
     );
     pointer(&root, &mut cx, Pointer::Drag, far);
     let f = root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().field.selection());
@@ -2584,22 +2416,14 @@ fn gui_h_the_keyboard_shortcuts_view_selects_scrolls_and_closes(cx: &mut TestApp
     let v = keys_pane(&root, &mut cx);
     assert!(v.rows.len() > 5);
     let row = v.rows[2].clone();
-    root.update_in(&mut cx, |r, _, cx| {
-        r.overlay_press(
-            crate::overlay::Kind::Keys,
-            crate::overlay::Part::Row(row.index),
-            Point::default(),
-            false,
-            1,
-            cx,
-        );
-    });
+    // A real press on the row's painted pixels.
+    let at = piece_point(&root, &cx, crate::overlay::Piece::KeysRow(row.index));
+    click_at(&mut cx, at);
     assert_eq!(
         root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().selected),
         row.index
     );
-    let (_, editor) = overlay_areas(&root, &mut cx);
-    let at = window_cell(&root, &cx, editor.x + editor.width / 2, editor.y + editor.height / 2);
+    let at = editor_area(&root, &cx).center();
     wheel_at(&mut cx, at, true);
     let top = root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().top);
     assert!(top > 0, "the wheel scrolled the list");
@@ -2665,24 +2489,9 @@ fn gui_h_the_hovers_quick_fix_link_opens_the_code_action_list(cx: &mut TestAppCo
     });
     cx.run_until_parked();
     let v = layout(&root, &cx).popups.hover.clone().expect("the hover is drawn");
-    let link = v.content.link.expect("it has the Quick Fix row");
-    // A real press on the link row's pixels opens the list (the row is its own element).
-    let shown = v
-        .content
-        .lines
-        .len()
-        .saturating_sub(v.content.top)
-        .min(crate::popups::HOVER_ROWS);
-    let at = popup_row_point(
-        &root,
-        &cx,
-        v.group,
-        v.cell,
-        shown,
-        v.content.more_above,
-        crate::style::HOVER_MAX_W,
-        link.saturating_sub(v.content.top),
-    );
+    assert!(v.content.lines.iter().any(|l| l.link), "it has the Quick Fix row");
+    // A real press on the link row's painted pixels opens the list (the row is its own element).
+    let at = piece_point(&root, &cx, crate::overlay::Piece::HoverLink);
     click_at(&mut cx, at);
     assert!(
         root.read_with(&cx, |r, _| r.app.hover.popup.is_none()),
@@ -2750,23 +2559,20 @@ fn gui_h_the_keys_thumb_drag_follows_the_pointer_over_the_track(cx: &mut TestApp
     run(&root, &mut cx, Command::KeyboardShortcuts);
     // The view fills the editor area; its track is the last column of the list (below the
     // box's padding, the title, the search box and a blank row).
+    // The thumb starts at the track's top (the bar painted there): a real press on it.
     let geom = root.read_with(&cx, |r, _| r.overlay_bar.expect("the view's track"));
     let grab = point(geom.x + gpui::px(5.), geom.top + gpui::px(1.));
-    root.update_in(&mut cx, |r, _, cx| {
-        r.overlay_bar_down(crate::overlay::Kind::Keys, geom, grab, 1, cx);
-    });
+    press(&mut cx, grab, 1);
     assert!(
         root.read_with(&cx, |r, _| r.app.overlay_dragging()),
         "the thumb is held"
     );
     let lower = point(grab.x, geom.top + gpui::px(f32::from(geom.len) / 2.));
-    root.update_in(&mut cx, |r, _, cx| {
-        r.overlay_drag(crate::root::Pointer::Drag, lower, cx)
-    });
+    cx.simulate_mouse_move(lower, gpui::MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
     let top_now = root.read_with(&cx, |r, _| r.app.keys.as_ref().unwrap().top);
     assert!(top_now > 0, "the list followed the thumb over the track");
-    root.update_in(&mut cx, |r, _, cx| r.overlay_drag(crate::root::Pointer::Up, lower, cx));
+    release(&mut cx, lower);
     cx.run_until_parked();
     assert!(root.read_with(&cx, |r, _| !r.app.overlay_dragging()));
 }
@@ -2780,13 +2586,9 @@ fn gui_h_a_prompt_closed_by_a_key_during_a_field_press_does_not_eat_the_next_cli
     let (root, mut cx, _dir) = open(cx, "hello world\n");
     run(&root, &mut cx, Command::SaveAs);
     let v = dialog_view(&root, &mut cx);
-    let input = v.input.clone().expect("the field is laid out");
-    let b = dialog_bounds(&root, &mut cx, v.lines.len());
-    let at = b.origin
-        + point(
-            gpui::px(crate::style::BOX_PAD + 4. + 1.),
-            gpui::px(crate::style::BOX_PAD) + gpui::px(crate::style::UI_ROW_H) * input.row as f32,
-        );
+    assert!(v.input.is_some(), "the field is laid out");
+    let field = piece_bounds(&root, &cx, crate::overlay::Piece::DialogField);
+    let at = point(field.origin.x + gpui::px(1.), field.center().y);
     press(&mut cx, at, 1);
     assert!(root.read_with(&cx, |r, _| r.dialog_drag));
     // No release arrives; Escape closes the prompt.
@@ -3696,15 +3498,14 @@ fn gui_j_c_the_overlays_stay_over_the_editor_not_the_panel(cx: &mut TestAppConte
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "hello\n");
     run(&root, &mut cx, Command::ToggleProblems);
-    let (window, editor) = overlay_areas(&root, &mut cx);
+    let editor_px = editor_area(&root, &cx);
     let panel = root.read_with(&cx, |r, _| r.panel.clone()).expect("the panel painted");
-    let panel_rows = panel.view.area.height;
-    assert!(panel_rows > 0, "the panel has rows");
-    assert_eq!(editor.y, 0);
+    assert!(panel.view.area.height > 0, "the panel has rows");
+    assert_eq!(editor_px.origin.y, gpui::px(0.));
     assert_eq!(
-        editor.height,
-        window.height - panel_rows,
-        "the overlays exclude the panel"
+        editor_px.origin.y + editor_px.size.height,
+        panel.origin.y,
+        "the editor ends where the panel starts"
     );
 
     // The cheat sheet, once open, is laid out inside the editor area (above the panel): its
@@ -3712,11 +3513,8 @@ fn gui_j_c_the_overlays_stay_over_the_editor_not_the_panel(cx: &mut TestAppConte
     run(&root, &mut cx, Command::CheatSheet);
     let cheat = cheat_view(&root, &mut cx);
     assert!(!cheat.columns.is_empty(), "the sheet has content");
-    let m = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().metrics.clone());
-    let editor_px = crate::overlay::cell_area(editor, &m);
-    let (bounds, track) = root.read_with(&cx, |r, _| (r.overlay_box, r.overlay_bar));
-    let bounds = bounds.expect("the sheet's box");
-    let track = track.expect("the sheet's track");
+    let bounds = piece_bounds(&root, &cx, crate::overlay::Piece::Cheat);
+    let track = root.read_with(&cx, |r, _| r.overlay_bar).expect("the sheet's track");
     let (top, bottom) = (editor_px.origin.y, editor_px.origin.y + editor_px.size.height);
     assert!(
         bounds.origin.y >= top && bounds.origin.y + bounds.size.height <= bottom,
@@ -4040,8 +3838,6 @@ fn gui_k1_the_bar_takes_its_row_from_the_panel_and_overlays(cx: &mut TestAppCont
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open(cx, "hello\n");
     let state = bar(&root, &cx);
-    let viewport = cx.update(|window, _| window.viewport_size());
-    let rows = (f32::from(viewport.height) / f32::from(state.metrics.line_height)).floor() as u16;
     // The side panel's rows fit above the bar (whose top is the window's last row).
     let side = side_state(&root, &cx);
     let panel_bottom = side.layout.body_top + gpui::px(ROW_H * side.layout.rows as f32);
@@ -4050,13 +3846,20 @@ fn gui_k1_the_bar_takes_its_row_from_the_panel_and_overlays(cx: &mut TestAppCont
         "the panel's last row {panel_bottom:?} is above the bar's top {:?}",
         state.origin.y
     );
-    // The overlay window (the palette, the cheat sheet) and its editor area stop above it too.
-    let (window, editor) = root.read_with(&cx, |r, _| {
-        let m = r.frame.as_ref().expect("the editor painted").metrics.clone();
-        r.overlay_areas(&m, viewport)
-    });
-    assert_eq!(window.height, rows - 1, "the overlay window ends above the bar");
-    assert_eq!(editor.height, rows - 1, "the editor area ends above the bar");
+    // The editor area the overlays sit over stops above it too, and so does an open cheat
+    // sheet laid over it.
+    let editor = editor_area(&root, &cx);
+    assert_eq!(
+        editor.origin.y + editor.size.height,
+        state.origin.y,
+        "the editor area ends above the bar"
+    );
+    run(&root, &mut cx, Command::CheatSheet);
+    let sheet = piece_bounds(&root, &cx, crate::overlay::Piece::Cheat);
+    assert!(
+        sheet.origin.y + sheet.size.height <= state.origin.y,
+        "the sheet ends above the bar"
+    );
 }
 
 /// The bottom panel and the terminal area are clamped in the column above the bar, as the TUI's
@@ -4371,12 +4174,16 @@ fn gui_k2_a_terminal_shell_scrolls_by_its_bar(cx: &mut TestAppContext) {
             shell.run.write(b"seq 300\n");
         }
     });
+    // Settle on all 300 lines (scrollback plus screen), not on the first line of scrollback: with
+    // a line or two the thumb still covers the track's top row, where the click lands.
     until(&root, &mut cx, |a| {
-        a.terminals
-            .active_group()
-            .active_shell()
-            .is_some_and(|s| s.run.scrollbar_extent().1 > 0)
+        a.terminals.active_group().active_shell().is_some_and(|s| {
+            let (_, scrollback, rows) = s.run.scrollbar_extent();
+            scrollback + rows > 300
+        })
     });
+    // The bar is painted from the frame after the last output, not the one before it.
+    redraw(&root, &mut cx);
     let state = root
         .read_with(&cx, |r, _| r.terminal.clone())
         .expect("the area painted");
@@ -4734,12 +4541,14 @@ fn gui_k4_the_whole_window_paints_side_panel_panel_terminal_and_status(cx: &mut 
     // side panel stops above the bar too.
     let row = |m: &crate::editor::Metrics| m.line_height;
     let below = |y: Pixels, m: &crate::editor::Metrics, rows: u16| y + row(m) * f32::from(rows);
+    // The terminal area's rows (its border's included), from its bounds and cell.
+    let terminal_rows = (terminal.bounds.size.height / terminal.metrics.line_height).floor() as u16;
     assert!(
-        below(panel.origin.y, &panel.metrics, panel.view.area.height) <= terminal.origin.y,
+        below(panel.origin.y, &panel.metrics, panel.view.area.height) <= terminal.bounds.origin.y,
         "the panel above the terminal area"
     );
     assert!(
-        below(terminal.origin.y, &terminal.metrics, terminal.size.1) <= status.origin.y,
+        below(terminal.bounds.origin.y, &terminal.metrics, terminal_rows) <= status.origin.y,
         "the terminal area above the bar"
     );
     let viewport = cx.update(|window, _| window.viewport_size());
@@ -4754,7 +4563,7 @@ fn gui_k4_the_whole_window_paints_side_panel_panel_terminal_and_status(cx: &mut 
     );
     let window_rows = (f32::from(viewport.height) / f32::from(row(&status.metrics))).floor() as u16;
     assert_eq!(
-        l.size.1 + panel.view.area.height + terminal.size.1,
+        l.size.1 + panel.view.area.height + terminal_rows,
         window_rows - 1,
         "the column's rows are the window's less the bar's"
     );
@@ -4783,7 +4592,10 @@ fn gui_native_chrome_b_tabs_are_ids_with_pixel_bounds(cx: &mut TestAppContext) {
         "the last opened tab is active"
     );
     assert!(second.close.is_some(), "the active tab shows its close button");
-    assert!(first.close.is_none(), "an inactive, unhovered tab shows a dot instead");
+    assert!(
+        first.close.is_none(),
+        "an inactive, unhovered tab shows no close button"
+    );
     assert!(first.bounds.size.width > px(0.) && first.bounds.size.height > px(0.));
 
     // A press on the first tab's pixels activates it (by id).
@@ -5269,9 +5081,16 @@ fn gui_native_chrome_d_palette_field_is_pixel_placed(cx: &mut TestAppContext) {
     run(&root, &mut cx, Command::ShowCommands);
     type_in(&root, &mut cx, "abc");
     cx.run_until_parked();
+    // The painted box is centred at the window's top, the input inside its padding.
     let size = cx.update(|window, _| window.viewport_size());
-    let width = gpui::px(crate::style::PALETTE_W).min(size.width - gpui::px(32.));
-    let expected = (size.width - width) / 2. + gpui::px(crate::style::BOX_PAD + 4. + 3.);
+    let boxed = piece_bounds(&root, &cx, crate::overlay::Piece::Palette);
+    let input = piece_bounds(&root, &cx, crate::overlay::Piece::PaletteInput);
+    assert_eq!(boxed.origin.y, gpui::px(crate::style::PALETTE_TOP));
+    assert!(
+        (f32::from(boxed.center().x) - f32::from(size.width / 2.)).abs() < 1.0,
+        "centred: {boxed:?} in {size:?}"
+    );
+    assert!(boxed.contains(&input.origin) && input.origin.x > boxed.origin.x);
     let left = root.read_with(&cx, |r, _| {
         r.fields
             .borrow()
@@ -5280,9 +5099,10 @@ fn gui_native_chrome_d_palette_field_is_pixel_placed(cx: &mut TestAppContext) {
             .map(|g| g.left)
     });
     let left = left.expect("the palette's field registered its paint");
+    // The shaped text starts inside the input row, by its padding.
     assert!(
-        (f32::from(left) - f32::from(expected)).abs() < 2.0,
-        "the field at {left:?}, expected about {expected:?}"
+        left > input.origin.x && left < input.origin.x + gpui::px(crate::style::ROW_PAD + 8.),
+        "the field at {left:?}, in {input:?}"
     );
     // The content is the model's: one selected row, the typed text.
     let v = palette_view(&root, &mut cx);
@@ -5305,15 +5125,13 @@ fn gui_native_chrome_d_find_input_is_pixel_placed(cx: &mut TestAppContext) {
         let g = f.area.groups.iter().find(|g| g.model.active_group).expect("a group");
         g.rect
     });
-    let width = gpui::px(crate::style::FIND_W)
-        .min(content.size.width - gpui::px(8.))
-        .max(gpui::px(120.));
-    let x = content.origin.x + content.size.width - width;
-    let y = content.origin.y + gpui::px(crate::style::FIND_TOP);
-    let left = point(
-        x + gpui::px(crate::style::BOX_PAD + 4. + 1.),
-        y + gpui::px(crate::style::BOX_PAD + crate::style::UI_ROW_H / 2.),
-    );
+    // The painted box sits at the content's top right.
+    let boxed = piece_bounds(&root, &cx, crate::overlay::Piece::Find);
+    assert_eq!(boxed.origin.x + boxed.size.width, content.origin.x + content.size.width);
+    assert_eq!(boxed.origin.y, content.origin.y + gpui::px(crate::style::FIND_TOP));
+    let input = piece_bounds(&root, &cx, crate::overlay::Piece::FindInput(jed::gui::FindField::Find));
+    assert!(boxed.contains(&input.origin));
+    let left = point(input.origin.x + gpui::px(1.), input.center().y);
     click_at(&mut cx, left);
     assert_eq!(root.read_with(&cx, |r, _| r.app.find.query.cursor), 0);
 }
@@ -5335,24 +5153,30 @@ fn gui_native_chrome_d_completion_box_is_placed_from_its_byte_anchor(cx: &mut Te
         (a, v.cell, v.content.rows.len(), gutter)
     });
     assert_eq!(cell.0, gutter, "the word's first cell, gutter included");
-    let (bounds, line) = root.read_with(&cx, |r, _| {
-        let f = r.frame.as_ref().expect("painted");
-        let bounds = gpui::Bounds::new(
-            f.origin,
-            gpui::size(
-                f.metrics.advance * f32::from(f.window_cells.0),
-                f.metrics.line_height * f32::from(f.window_cells.1),
-            ),
-        );
-        (bounds, f.metrics.line_height)
-    });
-    let height = gpui::px(crate::style::UI_ROW_H) * rows as f32 + gpui::px(2. * crate::style::BOX_PAD + 2.);
-    let below = anchor.y + line + height <= bounds.origin.y + bounds.size.height;
-    let top = if below { anchor.y + line } else { anchor.y - height };
-    let at = point(
-        (anchor.x + gpui::px(30.)).min(bounds.origin.x + bounds.size.width - gpui::px(10.)),
-        top + gpui::px(crate::style::BOX_PAD + crate::style::UI_ROW_H / 2.),
+    let line = root.read_with(&cx, |r, _| r.frame.as_ref().expect("painted").metrics.line_height);
+    // The painted box starts at the anchor's x, below its row or (flipped) ending above it.
+    let boxed = piece_bounds(&root, &cx, crate::overlay::Piece::Completion);
+    assert_eq!(boxed.origin.x, anchor.x);
+    assert!(
+        boxed.origin.y == anchor.y + line || boxed.origin.y + boxed.size.height == anchor.y,
+        "{boxed:?} at the anchor {anchor:?}"
     );
+    assert!(rows > 0);
+    // A press on the box's border is the popup's but no row: nothing is accepted.
+    let before = text(&root, &cx);
+    // Its top border, and its left border beside a row (the corners are rounded off).
+    for at in [
+        point(boxed.center().x, boxed.origin.y + gpui::px(0.5)),
+        point(boxed.origin.x + gpui::px(0.5), boxed.center().y),
+    ] {
+        click_at(&mut cx, at);
+        assert!(
+            root.read_with(&cx, |r, _| r.app.completion.popup.is_some()),
+            "a press at {at:?} on {boxed:?} keeps the list open"
+        );
+    }
+    assert_eq!(text(&root, &cx), before, "no row was accepted");
+    let at = piece_point(&root, &cx, crate::overlay::Piece::CompletionRow(0));
     // A right press on the box is the popup's: it does not open the editor's menu under it.
     right_click_at(&mut cx, at);
     assert!(root.read_with(&cx, |r, _| r.app.context_menu_view().is_none()));
@@ -5507,4 +5331,932 @@ fn gui_native_chrome_e_a_deleted_file_tab_says_so(cx: &mut TestAppContext) {
     });
     assert!(tab.deleted);
     assert!(tab.label.ends_with(" (deleted)"), "{:?}", tab.label);
+}
+
+// ---- Review fixes (groups, dividers, tab bars, tab dragging): real pointer events at the painted
+// pixels; the tab bar's sizes, its scroll bar thumb, the drop gap's midpoint rule, the drop shade's
+// easing, the terminal border's grab band and the drag's cancel paths. ----
+
+/// The focused group's laid-out geometry.
+fn focused_group(root: &Entity<Root>, cx: &VisualTestContext) -> crate::editor::GroupGeom {
+    root.read_with(cx, |r, _| {
+        r.frame
+            .as_ref()
+            .expect("the workspace painted")
+            .area
+            .groups
+            .iter()
+            .find(|g| g.model.active_group)
+            .expect("a focused group")
+            .clone()
+    })
+}
+
+/// A move with the left button held, as gpui delivers it during a drag.
+fn drag_to(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_mouse_move(at, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// A move with no button held.
+fn hover_at(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// A point inside the status bar (the window's last row), a non-target for a tab drop.
+fn status_point(root: &Entity<Root>, cx: &VisualTestContext) -> Point<Pixels> {
+    root.read_with(cx, |r, _| {
+        let s = r.status.as_ref().expect("the status bar painted");
+        s.origin + point(gpui::px(60.), s.metrics.line_height / 2.)
+    })
+}
+
+/// The tab bar's sizes come from the style table, whatever the editor font: its height, the close
+/// button's box and the padding right of it stay put when `font_size` changes the cell.
+#[gpui::test]
+fn gui_native_chrome_fix_tab_sizes_are_independent_of_the_editor_font(cx: &mut TestAppContext) {
+    use crate::style::{TAB_CLOSE, TAB_HEIGHT, TAB_PAD};
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    let mut cells = Vec::new();
+    for size in [10.0, 24.0] {
+        root.update_in(&mut cx, |r, _, cx| {
+            r.app.settings.font_size = size;
+            r.app.request_redraw();
+            r.turn(cx);
+        });
+        cx.run_until_parked();
+        let (g, line_height) = root.read_with(&cx, |r, _| {
+            let f = r.frame.as_ref().expect("the workspace painted");
+            (f.area.groups[0].clone(), f.metrics.line_height)
+        });
+        cells.push(line_height);
+        assert_eq!(g.bar.size.height, px(TAB_HEIGHT), "the bar's height at {size} pt");
+        assert_eq!(
+            g.rect.origin.y,
+            g.bar.origin.y + px(TAB_HEIGHT),
+            "the rows start below it"
+        );
+        let tab = g.tabs.iter().find(|t| t.active).expect("the active tab");
+        let close = tab.close.expect("the active, clean tab shows its close button");
+        assert_eq!(close.size, gpui::size(px(TAB_CLOSE), px(TAB_CLOSE)), "at {size} pt");
+        assert_eq!(
+            close.origin.x + close.size.width + px(TAB_PAD),
+            tab.bounds.origin.x + tab.bounds.size.width,
+            "the tab's right padding at {size} pt"
+        );
+        assert_eq!(
+            close.origin.y - g.bar.origin.y,
+            (px(TAB_HEIGHT) - px(TAB_CLOSE)) / 2.,
+            "the button is centred in the bar at {size} pt"
+        );
+    }
+    assert_ne!(cells[0], cells[1], "the editor's cell did change");
+}
+
+/// A dirty active tab shows its dot, not the close button, until the pointer is on it.
+#[gpui::test]
+fn gui_native_chrome_fix_a_dirty_active_tab_shows_its_dot_until_hovered(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    let clean = focused_group(&root, &cx);
+    assert!(
+        clean.tabs[0].close.is_some(),
+        "a clean active tab shows its close button"
+    );
+    type_in(&root, &mut cx, "x");
+    let g = focused_group(&root, &cx);
+    let tab = g.tabs[0].clone();
+    assert!(tab.active && tab.dirty, "the typed-in tab is active and dirty");
+    assert!(tab.close.is_none(), "its dot takes the close button's place");
+    hover_at(&mut cx, tab.button.origin + point(px(4.), px(4.)));
+    let hovered = focused_group(&root, &cx).tabs[0].clone();
+    assert_eq!(hovered.close, Some(tab.button), "hovered, it shows the close button");
+}
+
+/// Hovering a bar whose tabs overflow lays its scroll bar thumb out: the bar's share of the strip
+/// wide (not a sliver), as far along as the strip is scrolled.
+#[gpui::test]
+fn gui_native_chrome_fix_the_strip_thumb_follows_the_scroll(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    root.update_in(&mut cx, |r, _, cx| {
+        for _ in 0..40 {
+            r.app.run_command(Command::NewUntitledFile);
+        }
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let off_bar = editor_cell(&root, &cx, 2, 2);
+    hover_at(&mut cx, off_bar);
+    assert!(focused_group(&root, &cx).thumb.is_none(), "no thumb off the bar");
+    let bar = focused_group(&root, &cx).bar;
+    let over = bar.origin + point(px(4.), bar.size.height / 2.);
+    hover_at(&mut cx, over);
+    let check = |g: &crate::editor::GroupGeom| {
+        let thumb = g.thumb.expect("hovering an overflowing bar shows the thumb");
+        let bar_w = f32::from(g.bar.size.width);
+        let width = (bar_w * bar_w / (g.max_scroll + bar_w)).max(crate::style::TAB_SCROLLBAR_MIN_THUMB);
+        assert!(
+            (f32::from(thumb.size.width) - width).abs() < 0.01,
+            "the thumb is the bar's share of the strip: {thumb:?}"
+        );
+        assert!(width > 4. * crate::style::TAB_SCROLLBAR, "a real thumb, not a sliver");
+        let x = f32::from(g.bar.origin.x) + g.scroll / g.max_scroll * (bar_w - width);
+        assert!(
+            (f32::from(thumb.origin.x) - x).abs() < 0.01,
+            "the thumb sits as far along as the strip is scrolled: {thumb:?}, scroll {} of {}",
+            g.scroll,
+            g.max_scroll
+        );
+        assert_eq!(
+            thumb.origin.y + thumb.size.height,
+            g.bar.origin.y + g.bar.size.height - px(crate::style::TAB_SCROLLBAR_INSET),
+            "at the bar's bottom edge"
+        );
+        thumb.origin.x
+    };
+    let g = focused_group(&root, &cx);
+    assert!(g.max_scroll > 0., "the tabs overflow");
+    let at_first = check(&g);
+    // The wheel moves the strip; the thumb follows it.
+    cx.simulate_event(gpui::ScrollEvent {
+        position: over,
+        delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let g = focused_group(&root, &cx);
+    let moved = check(&g);
+    assert_ne!(moved, at_first, "the thumb moved with the strip");
+}
+
+/// Dragging a tab within its own bar: the gap is decided by each tab's midpoint (just left of one
+/// is before it, just right after it), the bar's empty end is after the last tab, and the release
+/// reorders the tab there.
+#[gpui::test]
+fn gui_native_chrome_fix_a_drag_within_its_bar_reorders_by_midpoints(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    run(&root, &mut cx, Command::NewUntitledFile);
+    let g = focused_group(&root, &cx);
+    let id = g.id;
+    let titles = tab_titles(&root, &cx, id);
+    assert_eq!(g.tabs.len(), 3);
+    let drop = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| r.frame.as_ref().unwrap().area.group(id).unwrap().model.drop)
+    };
+    let mid = |t: &crate::editor::TabGeom| (t.x0 + t.x1) / 2.;
+    let y = g.bar.origin.y + g.bar.size.height / 2.;
+
+    press(&mut cx, tab_centre(&g.tabs[0]), 1);
+    cx.run_until_parked();
+    let third = &g.tabs[2];
+    drag_to(&mut cx, point(mid(third) - px(1.), y));
+    assert_eq!(
+        drop(&root, &cx),
+        Some(2),
+        "just left of the third tab's midpoint: before it"
+    );
+    drag_to(&mut cx, point(mid(third) + px(1.), y));
+    assert_eq!(drop(&root, &cx), Some(3), "just right of it: after it");
+    let second = &g.tabs[1];
+    drag_to(&mut cx, point(mid(second) + px(1.), y));
+    assert_eq!(
+        drop(&root, &cx),
+        Some(2),
+        "just right of the second's midpoint: after it"
+    );
+    release(&mut cx, point(mid(second) + px(1.), y));
+    cx.run_until_parked();
+    assert_eq!(
+        tab_titles(&root, &cx, id),
+        vec![titles[1].clone(), titles[0].clone(), titles[2].clone()],
+        "the first tab moved past the second"
+    );
+
+    // Over the bar's empty end: after the last tab.
+    let g = focused_group(&root, &cx);
+    press(&mut cx, tab_centre(&g.tabs[0]), 1);
+    cx.run_until_parked();
+    let end = point(g.bar.origin.x + g.bar.size.width - px(8.), y);
+    assert!(end.x > g.tabs[2].x1, "the bar has an empty end");
+    drag_to(&mut cx, end);
+    assert_eq!(drop(&root, &cx), Some(3), "the empty end is after the last tab");
+    release(&mut cx, end);
+    cx.run_until_parked();
+    assert_eq!(
+        tab_titles(&root, &cx, id),
+        vec![titles[0].clone(), titles[2].clone(), titles[1].clone()],
+        "the dragged tab is now the last"
+    );
+}
+
+/// The content overlay eases between zones over `style::DROP_ANIM_MS`: it appears in place, and a
+/// move to another zone starts from where it was, is between the two halfway through, and lands
+/// on the new zone once the time is up.
+#[gpui::test]
+fn gui_native_chrome_fix_the_drop_shade_eases_between_zones(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    let g = focused_group(&root, &cx);
+    let (id, rect) = (g.id, g.rect);
+    let shade = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| r.frame.as_ref().unwrap().area.group(id).unwrap().shade)
+    };
+    let redraw = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    };
+    press(&mut cx, tab_centre(&g.tabs[1]), 1);
+    cx.run_until_parked();
+    let left = rect.origin + point(rect.size.width * 0.1, rect.size.height / 2.);
+    drag_to(&mut cx, left);
+    let half = crate::editor::drop_shade(rect, Some(jed::gui::DropSide::Left));
+    assert_eq!(shade(&root, &cx), Some(half), "the first zone appears in place");
+
+    let centre = rect.origin + point(rect.size.width / 2., rect.size.height / 2.);
+    drag_to(&mut cx, centre);
+    assert_eq!(shade(&root, &cx), Some(half), "the move starts from the old zone");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(crate::style::DROP_ANIM_MS / 2));
+    redraw(&root, &mut cx);
+    let mid = shade(&root, &cx).expect("still shaded");
+    assert!(
+        mid.size.width > half.size.width && mid.size.width < rect.size.width,
+        "halfway, the shade is between the half and the whole: {mid:?}"
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(crate::style::DROP_ANIM_MS));
+    redraw(&root, &mut cx);
+    assert_eq!(shade(&root, &cx), Some(rect), "then it covers the whole group");
+    release(&mut cx, centre);
+    cx.run_until_parked();
+    assert_eq!(shade(&root, &cx), None, "the drop clears it");
+}
+
+/// The terminal area's border drags from a 4 px band centred on its 1 px line: a press just above
+/// the line (in the element above it) starts the drag, and the area's height follows the pointer
+/// down to the status bar's row.
+#[gpui::test]
+fn gui_native_chrome_fix_the_terminal_border_drags_from_its_grab_band(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_terminal(cx);
+    let (bounds, border, line_height) = root.read_with(&cx, |r, _| {
+        let t = r.terminal.as_ref().expect("the terminal area painted");
+        (t.bounds, t.border, t.metrics.line_height)
+    });
+    assert_eq!(border.size.height, px(crate::style::SASH_GRAB), "a 4 px band");
+    assert!(
+        border.origin.y < bounds.origin.y && border.origin.y + border.size.height > bounds.origin.y + px(1.),
+        "centred on the 1 px line: {border:?} at {:?}",
+        bounds.origin.y
+    );
+    // Just above the line: the editor element's pixels, the border's band.
+    let at = point(bounds.origin.x + px(80.), bounds.origin.y - px(1.));
+    hover_at(&mut cx, at);
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.pointer),
+        jed::gui::Pointer::RowResize,
+        "the band shows the resize pointer"
+    );
+    let before = root.read_with(&cx, |r, _| r.app.ui.terminal_height);
+    press(&mut cx, at, 1);
+    cx.run_until_parked();
+    assert!(
+        root.read_with(&cx, |r, _| matches!(
+            r.app.dragging(),
+            Some(jed::gui::Drag::TerminalBorder)
+        )),
+        "the press started the border drag"
+    );
+    let to = point(at.x, at.y - line_height * 3.);
+    drag_to(&mut cx, to);
+    release(&mut cx, to);
+    cx.run_until_parked();
+    let (height, origin_y) = root.read_with(&cx, |r, _| {
+        (r.app.ui.terminal_height, r.frame.as_ref().unwrap().origin.y)
+    });
+    let rows = cx.update(|window, _| (window.viewport_size().height / line_height).floor() as u16);
+    let row = ((to.y - origin_y) / line_height).floor() as u16;
+    assert_eq!(
+        height,
+        rows - 1 - row,
+        "the rows from the pointer's down to the status bar's (the window's last row)"
+    );
+    assert!(height > before, "the area grew: {height} from {before}");
+}
+
+/// A tab drag whose release went unseen ends at the next move with no button, wherever it is: here
+/// over the status bar, outside the editor element.
+#[gpui::test]
+fn gui_native_chrome_fix_a_lost_release_ends_over_the_status_bar(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    let g = focused_group(&root, &cx);
+    let before = tab_titles(&root, &cx, g.id);
+    press(&mut cx, tab_centre(&g.tabs[0]), 1);
+    cx.run_until_parked();
+    drag_to(&mut cx, tab_centre(&g.tabs[1]) + point(px(30.), px(0.)));
+    assert!(
+        root.read_with(&cx, |r, _| r.tab_lifted()),
+        "the copy follows the pointer"
+    );
+    let status = status_point(&root, &cx);
+    hover_at(&mut cx, status);
+    assert!(!root.read_with(&cx, |r, _| r.tab_pressed()), "the copy is gone");
+    assert!(
+        root.read_with(&cx, |r, _| r.app.tab_drag_info().is_none()),
+        "and the core's drag ended"
+    );
+    assert_eq!(tab_titles(&root, &cx, g.id), before, "nothing moved");
+}
+
+/// A release over something that isn't a drop target (the status bar, the side panel) cancels the
+/// drag: the tab stays where it was, though the pointer had passed over a target.
+#[gpui::test]
+fn gui_native_chrome_fix_a_release_over_a_non_target_cancels(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "one");
+    run(&root, &mut cx, Command::NewUntitledFile);
+    run(&root, &mut cx, Command::SplitRight);
+    let (from, to, to_bar) = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace painted");
+        let from = f.area.groups.iter().find(|g| g.tabs.len() == 2).expect("both tabs");
+        let to = f.area.groups.iter().find(|g| g.id != from.id).expect("the other group");
+        (from.clone(), to.id, to.bar)
+    });
+    let before = (tab_titles(&root, &cx, from.id), tab_titles(&root, &cx, to));
+    let side = row_point(&root, &cx, 0);
+    for outside in [status_point(&root, &cx), side] {
+        press(&mut cx, tab_centre(&from.tabs[0]), 1);
+        cx.run_until_parked();
+        drag_to(&mut cx, bar_start(to_bar));
+        assert!(
+            root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.group(to).unwrap().model.drop)
+                .is_some(),
+            "the other bar was a target"
+        );
+        drag_to(&mut cx, outside);
+        release(&mut cx, outside);
+        cx.run_until_parked();
+        assert!(
+            root.read_with(&cx, |r, _| r.app.tab_drag_info().is_none()),
+            "the drag ended"
+        );
+        assert!(!root.read_with(&cx, |r, _| r.tab_pressed()), "and its copy");
+        assert_eq!(
+            (tab_titles(&root, &cx, from.id), tab_titles(&root, &cx, to)),
+            before,
+            "a release at {outside:?} moved nothing"
+        );
+    }
+}
+
+/// The hidden terminal area's strip is hit in the pixels its shade is painted at: the column's
+/// bottom band above the status bar. A shell tab dragged just inside its top edge targets it (and
+/// the release docks the shell there); just above it, it doesn't.
+#[gpui::test]
+fn gui_native_chrome_fix_the_hidden_terminal_strip_is_hit_in_pixels(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_shell(cx);
+    let (band, origin_x, status_y) = root.read_with(&cx, |r, _| {
+        (
+            r.terminal_strip.expect("the hidden area's strip"),
+            r.frame.as_ref().unwrap().origin.x,
+            r.status.as_ref().unwrap().origin.y,
+        )
+    });
+    assert_eq!(band.origin.x, origin_x, "across the editor's column");
+    assert_eq!(band.origin.y + band.size.height, status_y, "down to the status bar");
+    let g = focused_group(&root, &cx);
+    let shell = g
+        .tabs
+        .iter()
+        .find(|t| t.kind == jed::gui::TabKind::Shell)
+        .expect("the shell tab")
+        .clone();
+    press(&mut cx, tab_centre(&shell), 1);
+    cx.run_until_parked();
+    let x = band.origin.x + px(60.);
+    drag_to(&mut cx, point(x, band.origin.y - px(1.)));
+    assert!(
+        root.read_with(&cx, |r, _| r
+            .app
+            .terminal_strip_shade(r.app.screen.0, r.app.screen.1 - 1))
+            .is_none(),
+        "just above the band is not the strip"
+    );
+    let inside = point(x, band.origin.y + px(1.));
+    drag_to(&mut cx, inside);
+    assert!(
+        root.read_with(&cx, |r, _| r
+            .app
+            .terminal_strip_shade(r.app.screen.0, r.app.screen.1 - 1))
+            .is_some(),
+        "just inside its top edge is"
+    );
+    release(&mut cx, inside);
+    cx.run_until_parked();
+    assert!(root.read_with(&cx, |r, _| r.app.ui.terminal_visible), "the area shows");
+    assert!(
+        root.read_with(&cx, |r, _| r.app.terminals.active_group().active_shell().is_some()),
+        "with the shell in it"
+    );
+}
+
+// ---- review fixes (overlays): placement from the boxes' own sizes, real presses at painted
+// pieces, the hover wrapped in pixel rows ----
+
+/// The find widget pads the editor only while it is scrolled to the top (as the TUI's
+/// `find_rows::pad`): scrolled down, the rows start at the content's top and the widget floats
+/// over the text.
+#[gpui::test]
+fn gui_overlays_find_pads_only_at_the_top(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"word\n".repeat(200));
+    let rows_top = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            let f = r.frame.as_ref().expect("the workspace has painted");
+            let g = f.area.groups.iter().find(|g| g.model.active_group).expect("a group");
+            (g.editor_origin.y, g.rect.origin.y)
+        })
+    };
+    run(&root, &mut cx, Command::OpenFind);
+    cx.run_until_parked();
+    let (rows, content) = rows_top(&root, &cx);
+    assert!(rows > content, "at the top the rows start below the widget");
+    let at = editor_cell(&root, &cx, 10, 10);
+    for _ in 0..3 {
+        wheel_at(&mut cx, at, true);
+    }
+    assert!(
+        root.update(&mut cx, |r, _| r.app.active_mut().map_or(0, |(_, v)| v.top_line())) > 0,
+        "scrolled down"
+    );
+    let (rows, content) = rows_top(&root, &cx);
+    assert_eq!(rows, content, "scrolled down, the rows are not padded");
+    assert!(
+        root.read_with(&cx, |r, _| r.app.find_view().is_some()),
+        "the widget is still open"
+    );
+}
+
+/// The cheat sheet asks for as many columns as its own box holds (at most `CHEAT_W` wide), not
+/// as many as the editor area would: every column it lays out lies inside the painted box.
+#[gpui::test]
+fn gui_overlays_cheat_sheet_columns_fit_its_box(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    cx.simulate_resize(gpui::size(gpui::px(1800.), gpui::px(700.)));
+    cx.run_until_parked();
+    run(&root, &mut cx, Command::CheatSheet);
+    let editor = editor_area(&root, &cx);
+    let boxed = piece_bounds(&root, &cx, crate::overlay::Piece::Cheat);
+    assert!(
+        editor.size.width > boxed.size.width * 1.5,
+        "the editor is much wider than the box: {editor:?} {boxed:?}"
+    );
+    let columns = cheat_view(&root, &mut cx).columns.len();
+    let inner = boxed.size.width - gpui::px(2. * (crate::style::BOX_PAD + crate::style::BOX_BORDER));
+    let needed = gpui::px(crate::style::CHEAT_COL_W) * columns as f32
+        + gpui::px(crate::style::CHEAT_COL_GAP) * columns.saturating_sub(1) as f32;
+    assert!(columns >= 1);
+    assert!(
+        needed <= inner,
+        "{columns} columns need {needed:?}, the box holds {inner:?}"
+    );
+}
+
+/// The palette asks for as many rows as the window holds: in a short window its painted box ends
+/// inside the window.
+#[gpui::test]
+fn gui_overlays_palette_rows_fit_a_short_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(220.)));
+    cx.run_until_parked();
+    run(&root, &mut cx, Command::ShowCommands);
+    let v = palette_view(&root, &mut cx);
+    assert!(
+        !v.rows.is_empty() && v.rows.len() < usize::from(jed::gui::PALETTE_ROWS),
+        "fewer rows than a tall window shows: {}",
+        v.rows.len()
+    );
+    let size = cx.update(|window, _| window.viewport_size());
+    let boxed = piece_bounds(&root, &cx, crate::overlay::Piece::Palette);
+    assert!(
+        boxed.origin.y + boxed.size.height <= size.height,
+        "the box {boxed:?} ends inside the window {size:?}"
+    );
+    // Its last row is painted, and a real press on it runs it.
+    let last = v.rows.last().unwrap().index;
+    let row = piece_bounds(&root, &cx, crate::overlay::Piece::PaletteRow(last));
+    assert!(boxed.contains(&row.center()), "the last row is inside the box");
+}
+
+/// The popups' painted heights count their "…" rows and row gaps, so a box placed below or above
+/// its anchor ends where the placement expects.
+#[gpui::test]
+fn gui_overlays_popup_heights_count_their_marks(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = completing(cx);
+    // Scrolled, the list cuts rows above and below.
+    let at = piece_point(&root, &cx, crate::overlay::Piece::CompletionRow(0));
+    wheel_at(&mut cx, at, true);
+    let v = layout(&root, &cx).popups.completion.clone().expect("still open");
+    assert!(v.content.more_above && v.content.more_below, "both ends are cut");
+    let marks = 2;
+    let boxed = piece_bounds(&root, &cx, crate::overlay::Piece::Completion);
+    assert_eq!(
+        boxed.size.height,
+        crate::overlay::box_height(v.content.rows.len() + marks, crate::style::LIST_ROW_GAP),
+        "the painted box is the height placed"
+    );
+    // The last row's bottom is inside the box, above its padding.
+    let last = piece_bounds(
+        &root,
+        &cx,
+        crate::overlay::Piece::CompletionRow(v.content.top + v.content.rows.len() - 1),
+    );
+    assert!(last.origin.y + last.size.height <= boxed.origin.y + boxed.size.height);
+}
+
+/// A long hover paragraph wraps in pixels and the hover scrolls by the wrapped rows: one logical
+/// line shows `MAX_HEIGHT` rows, and the wheel reaches its last row.
+#[gpui::test]
+fn gui_overlays_hover_scrolls_by_wrapped_rows(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"word\n".repeat(40));
+    for _ in 0..20 {
+        run(
+            &root,
+            &mut cx,
+            Command::Move {
+                motion: Motion::Down,
+                select: false,
+            },
+        );
+    }
+    let paragraph = "lorem ipsum dolor sit amet consectetur ".repeat(60);
+    root.update(&mut cx, |r, cx| {
+        r.app.demo_hover_text(std::slice::from_ref(&paragraph));
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let v = layout(&root, &cx).popups.hover.clone().expect("the hover is laid out");
+    assert_eq!(v.content.lines.len(), 1, "one logical line");
+    assert_eq!(v.content.rows, 14, "wrapped into more rows than the hover shows");
+    assert!(v.content.more_below && !v.content.more_above);
+    let boxed = piece_bounds(&root, &cx, crate::overlay::Piece::Hover);
+    assert_eq!(boxed.size.height, crate::overlay::box_height(14 + 1, 0.));
+    // The wheel scrolls through the wrapped rows to the last.
+    for _ in 0..40 {
+        let v = layout(&root, &cx).popups.hover.clone().expect("still open");
+        if !v.content.more_below {
+            break;
+        }
+        wheel_at(&mut cx, boxed.center(), true);
+    }
+    let v = layout(&root, &cx).popups.hover.clone().expect("still open");
+    assert!(!v.content.more_below && v.content.more_above, "scrolled to the end");
+    assert!(
+        v.content.skip > 0,
+        "inside the paragraph: {} rows above",
+        v.content.skip
+    );
+    assert_eq!(v.content.lines.len(), 1);
+}
+
+/// A hover over the find widget takes the presses where they overlap: a press on a toggle's
+/// pixels under the hover leaves the option alone and the hover open.
+#[gpui::test]
+fn gui_overlays_a_hover_over_the_find_widget_takes_its_presses(cx: &mut TestAppContext) {
+    use crate::overlay::Piece;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"word word word\n".repeat(200));
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
+    cx.run_until_parked();
+    run(&root, &mut cx, Command::OpenFind);
+    cx.run_until_parked();
+    // Scrolled down, the widget floats over the first rows; the cursor goes to the top row.
+    let at = editor_cell(&root, &cx, 10, 10);
+    for _ in 0..3 {
+        wheel_at(&mut cx, at, true);
+    }
+    let gutter = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().unwrap();
+        let g = f.area.groups.iter().find(|g| g.model.active_group).unwrap();
+        f.layouts.get(g.id).unwrap().grid.gutter_cols as u16
+    });
+    let top_row = editor_cell(&root, &cx, gutter, 0);
+    click_at(&mut cx, top_row);
+    root.update(&mut cx, |r, cx| {
+        r.app.demo_hover(5);
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let toggle = piece_point(&root, &cx, Piece::FindToggle(0));
+    let hover = piece_bounds(&root, &cx, Piece::Hover);
+    assert!(
+        hover.contains(&toggle),
+        "the hover {hover:?} covers the toggle at {toggle:?}"
+    );
+    let before = root.read_with(&cx, |r, _| r.app.find_options.case_sensitive);
+    click_at(&mut cx, toggle);
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.app.find_options.case_sensitive),
+        before,
+        "the toggle under the hover was not pressed"
+    );
+    assert!(
+        root.read_with(&cx, |r, _| r.app.hover.popup.is_some()),
+        "the press went to the hover, which stays open"
+    );
+}
+
+/// A mouse-rest hover stays open while the pointer moves over it (the popup's own element is the
+/// target under it), and a move that changes nothing runs no turn; a move onto other text
+/// closes it.
+#[gpui::test]
+fn gui_overlays_a_mouse_hover_stays_open_under_the_pointer(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"word word word\n".repeat(40));
+    root.update(&mut cx, |r, cx| {
+        r.app.demo_hover(5);
+        r.app.hover.popup.as_mut().unwrap().mouse = true;
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let hover = piece_bounds(&root, &cx, crate::overlay::Piece::Hover);
+    cx.simulate_mouse_move(hover.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        root.read_with(&cx, |r, _| r.app.hover.popup.is_some()),
+        "open while the pointer is over it"
+    );
+    let turns = root.read_with(&cx, |r, _| r.turns);
+    cx.simulate_mouse_move(
+        hover.center() + point(gpui::px(1.), gpui::px(0.)),
+        None,
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(&cx, |r, _| r.turns),
+        turns,
+        "a move that changed nothing ran no turn"
+    );
+    assert!(root.read_with(&cx, |r, _| r.app.hover.popup.is_some()));
+    // Onto text away from the hover's anchor and its box: it closes.
+    let away = editor_cell(&root, &cx, 12, 30);
+    assert!(!hover.contains(&away));
+    cx.simulate_mouse_move(away, None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        root.read_with(&cx, |r, _| r.app.hover.popup.is_none()),
+        "moving onto other text closes a mouse hover"
+    );
+}
+
+/// The tab tooltip stays in the window: a long path under a tab near the right edge is moved
+/// left rather than cut off.
+#[gpui::test]
+fn gui_overlays_the_tab_tooltip_stays_in_the_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    let deep = dir.path().join("long_directory_one").join("long_directory_two");
+    std::fs::create_dir_all(&deep).unwrap();
+    let file = deep.join("file.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    let (root, mut cx) = open_dir(cx, dir.path(), &file);
+    cx.simulate_resize(gpui::size(gpui::px(560.), gpui::px(400.)));
+    cx.run_until_parked();
+    let tab = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().unwrap();
+        f.area.groups.iter().find(|g| g.model.active_group).unwrap().tabs[0].bounds
+    });
+    cx.simulate_mouse_move(tab.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    until(&root, &mut cx, |a| a.tab_tip.shown.is_some());
+    cx.run_until_parked();
+    let size = cx.update(|window, _| window.viewport_size());
+    let tip = piece_bounds(&root, &cx, crate::overlay::Piece::TabTip);
+    assert!(
+        tab.origin.x + tip.size.width > size.width,
+        "from the tab's left the tip {tip:?} would leave the window {size:?}"
+    );
+    assert!(
+        tip.origin.x >= gpui::px(0.) && tip.origin.x + tip.size.width <= size.width,
+        "the tip {tip:?} is inside the window {size:?}"
+    );
+}
+
+// ---- Review fixes (core): the Code Review panel's submit buttons flow in pixels ----
+
+/// In a panel at its narrowest the GUI flows PENDING's submit buttons onto as many rows as its
+/// pixels need and the core keeps those rows: all three are inside the panel and each takes its
+/// press (here every submit refuses, the local HEAD not being the merge request's).
+#[gpui::test]
+fn review_fixes_core_narrow_review_panel_keeps_every_submit_button_visible(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = reviewed(cx, 1, 0, 1);
+    root.update(&mut cx, |r, cx| {
+        r.app.ui.side_gui_width = Some(crate::style::SIDE_MIN_W as u16);
+        r.app.request_redraw();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let s = side_state(&root, &cx);
+    let (left, right) = (s.layout.left, s.layout.left + s.layout.width);
+    let flow = cx.update(|window, _| crate::side_review::button_flow(window, s.layout.width));
+    assert!(flow.len() > 1, "the narrowest panel needs more than one row: {flow:?}");
+    let review = root.update(&mut cx, |r, _| r.app.side_review(s.layout.rows, flow.len()));
+    let pending = review.pending.as_ref().expect("the PENDING section is shown");
+    assert_eq!(pending.buttons.len(), 3);
+    assert_eq!(
+        pending.button_rows,
+        flow.len(),
+        "the core keeps every row the GUI flowed"
+    );
+    // Under PENDING's divider and header, a row per flowed row.
+    let first = review.pending_first() + 2;
+    let mut bounds = Vec::new();
+    for (k, row) in flow.iter().enumerate() {
+        for b in row {
+            assert!(
+                left + b.x + b.width <= right,
+                "button {} is inside the panel: {b:?} in {left:?}..{right:?}",
+                b.index
+            );
+            let y = s.layout.body_top + gpui::px(ROW_H * ((first + k) as f32 + 0.5));
+            bounds.push((b.index, point(left + b.x + b.width / 2., y)));
+        }
+    }
+    bounds.sort_by_key(|(i, _)| *i);
+    assert_eq!(bounds.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1, 2]);
+    assert!(
+        bounds[2].1.y > bounds[0].1.y,
+        "the narrow panel wraps Request Changes onto a row of its own: {bounds:?}"
+    );
+    // Each painted where it was flowed: its press runs its own submit command.
+    for (_, at) in bounds {
+        root.update(&mut cx, |r, _| r.app.message = None);
+        click_at(&mut cx, at);
+        let message = root.read_with(&cx, |r, _| r.app.message.as_ref().map(|m| m.text.clone()));
+        assert!(
+            message.as_deref().is_some_and(|m| m.starts_with("Can't submit")),
+            "the press ran its submit command: {message:?}"
+        );
+    }
+}
+
+/// The terminal area's border row is the frontend's pixels: a press on its 1 px line arms the
+/// border drag, and dragging it up grows the area.
+#[gpui::test]
+fn review_fixes_core_the_terminal_border_drags_from_its_line(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_terminal(cx);
+    let (origin, line) = root.read_with(&cx, |r, _| {
+        let t = r.terminal.as_ref().expect("the terminal area painted");
+        (t.bounds.origin, t.metrics.line_height)
+    });
+    let before = root.read_with(&cx, |r, _| r.app.ui.terminal_height);
+    let at = origin + point(gpui::px(40.), gpui::px(0.5));
+    press(&mut cx, at, 1);
+    let to = at - point(gpui::px(0.), line * 3.);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    let after = root.read_with(&cx, |r, _| r.app.ui.terminal_height);
+    assert!(
+        after > before,
+        "the border followed the pointer up: {before} -> {after}"
+    );
+}
+
+/// Each find toggle's pixels flip its own option, and a press in the gap between two toggles
+/// flips none.
+#[gpui::test]
+fn review_fixes_core_each_find_toggle_and_the_gaps_take_their_own_presses(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "alpha beta alpha\n");
+    run(&root, &mut cx, Command::OpenFind);
+    cx.simulate_keystrokes("a l p h a");
+    cx.run_until_parked();
+    let (area, group_y, count, toggles) = root.read_with(&cx, |r, _| {
+        let g = r
+            .frame
+            .as_ref()
+            .expect("the workspace has painted")
+            .area
+            .groups
+            .iter()
+            .find(|g| g.model.active_group)
+            .expect("a focused group");
+        let v = r.app.find_view().expect("the widget is open");
+        (
+            gpui::Bounds::new(g.rect.origin, g.rect.size),
+            g.rect.origin.y,
+            v.count,
+            v.toggles.len(),
+        )
+    });
+    assert_eq!(toggles, 3);
+    // As `gui_h_the_find_widget_pads_the_editor_and_takes_toggle_and_input_presses`: from the
+    // right, padding, the count, then 22 px toggles 4 px apart.
+    let ui = cx.update(|window, _| crate::overlay::Ui::of(window));
+    let run = gpui::TextRun {
+        len: count.len(),
+        font: ui.font.clone(),
+        color: gpui::Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let count_w = cx
+        .update(|window, _| {
+            window
+                .text_system()
+                .shape_line(gpui::SharedString::from(count.clone()), ui.size, &[run], None)
+                .width()
+        })
+        .max(gpui::px(60.));
+    let first = area.origin.x + area.size.width
+        - gpui::px(crate::style::BOX_PAD + 4. - 11.)
+        - count_w
+        - gpui::px((toggles * 22 + (toggles - 1) * 4) as f32);
+    let y = group_y + gpui::px(crate::style::FIND_TOP + crate::style::BOX_PAD + crate::style::UI_ROW_H / 2.);
+    let opts = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            let o = r.app.find_options;
+            [o.case_sensitive, o.whole_word, o.regex]
+        })
+    };
+    for (i, want) in [[true, false, false], [true, true, false], [true, true, true]]
+        .iter()
+        .enumerate()
+    {
+        click_at(&mut cx, point(first + gpui::px(26. * i as f32), y));
+        assert_eq!(opts(&root, &cx), *want, "a press on toggle {i}");
+    }
+    // The 4 px gap after the first toggle (its centre is 11 px into its 22).
+    click_at(&mut cx, point(first + gpui::px(13.), y));
+    assert_eq!(opts(&root, &cx), [true, true, true], "the gap is no toggle's");
+}
+
+/// A press on the banner's message, beside its buttons, runs none of them.
+#[gpui::test]
+fn review_fixes_core_a_press_beside_the_banners_buttons_runs_nothing(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_conflict(cx);
+    let at = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().expect("the workspace has painted");
+        let g = f
+            .area
+            .groups
+            .iter()
+            .find(|g| g.banner_view.is_some())
+            .expect("the banner's group");
+        let row = g.banner_view.as_ref().unwrap().hit.row;
+        g.rect.origin
+            + point(
+                f.metrics.advance * (f32::from(row.x) + 4.5),
+                f.metrics.line_height * (f32::from(row.y) + 0.5),
+            )
+    });
+    click_at(&mut cx, at);
+    root.read_with(&cx, |r, _| {
+        assert!(r.app.group().active_diff().is_none(), "no diff opened");
+        assert!(
+            r.app.active_buffer().unwrap().disk_conflict.is_some(),
+            "still in conflict"
+        );
+    });
+    assert!(layout(&root, &cx).groups[0].banner.is_some());
 }

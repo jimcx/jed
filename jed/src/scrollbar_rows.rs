@@ -14,7 +14,7 @@ use crate::canvas::Canvas;
 use crate::diff_view::DiffTab;
 use crate::editor_rows::Run;
 use crate::git::HunkKind;
-use crate::layout::ScrollTarget;
+use crate::layout::{BarHit, CellPos, CellRect, ScrollTarget};
 use crate::mouse_target::BarPoint;
 use crate::scrollbar::Scroll;
 use crate::theme::Theme;
@@ -74,38 +74,37 @@ pub struct GroupBars {
 #[derive(Debug, Clone)]
 pub struct BarView {
     pub target: ScrollTarget,
-    pub area: Rect,
-    pub track: Rect,
+    pub area: CellRect,
+    pub track: CellRect,
     pub base: Style,
-    pub hit: ScrollBarHit,
+    pub hit: BarHit,
     pub rows: Vec<Vec<Run>>,
 }
 
 /// The marks column as drawn for this frame, as `BarView` is a bar.
 #[derive(Debug, Clone)]
 pub struct MarksView {
-    pub area: Rect,
+    pub area: CellRect,
     pub base: Style,
     pub rows: Vec<Vec<Run>>,
 }
 
 impl MarksView {
-    /// Whether cell (`x`, `y`) is in the marks column (frontend-neutral: the GUI does not name
-    /// ratatui's `Rect`).
+    /// Whether cell (`x`, `y`) is in the marks column.
     pub fn at(&self, x: u16, y: u16) -> bool {
-        self.area.contains(ratatui::layout::Position { x, y })
+        self.area.contains(CellPos { x, y })
     }
 }
 
 impl BarView {
     /// Whether cell (`x`, `y`) is on the bar's track (the part the thumb moves on).
     pub fn on_track(&self, x: u16, y: u16) -> bool {
-        self.hit.track.contains(ratatui::layout::Position { x, y })
+        self.hit.track.contains(CellPos { x, y })
     }
 
     /// Whether cell (`x`, `y`) is anywhere on the bar (a diff tab's header row included).
     pub fn in_area(&self, x: u16, y: u16) -> bool {
-        self.area.contains(ratatui::layout::Position { x, y })
+        self.area.contains(CellPos { x, y })
     }
 }
 

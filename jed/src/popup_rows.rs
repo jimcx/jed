@@ -248,27 +248,34 @@ pub struct ListView {
 }
 
 /// The runs of `parts` (text, key) with neighbours of one key joined.
-fn runs(parts: impl IntoIterator<Item = (String, Option<&'static str>)>) -> Vec<PopupRun> {
+fn runs<S: AsRef<str>>(parts: impl IntoIterator<Item = (S, Option<&'static str>)>) -> Vec<PopupRun> {
     let mut out: Vec<PopupRun> = Vec::new();
     for (text, key) in parts {
+        let text = text.as_ref();
         match out.last_mut() {
-            Some(last) if last.key == key => last.text.push_str(&text),
-            _ => out.push(PopupRun { text, key }),
+            Some(last) if last.key == key => last.text.push_str(text),
+            _ => out.push(PopupRun {
+                text: text.to_string(),
+                key,
+            }),
         }
     }
     out
 }
 
-/// One hover line's runs from `range`, control-free and stopped at `max` cells (the view's
-/// wrap width); `None` for the whole line (the GUI wraps to pixels).
+/// One hover line's parts from `range` as slices of its text, one per theme key, stopped at
+/// `max` cells (the view's wrap width); `None` for the whole line (the GUI wraps to pixels).
 fn hover_parts(
     line: &hover::Line,
     range: std::ops::Range<usize>,
     max: Option<usize>,
-) -> Vec<(String, Option<&'static str>)> {
+) -> Vec<(&str, Option<&'static str>)> {
     let mut used = 0;
     let mut spans = line.code.iter().peekable();
-    let mut parts = Vec::new();
+    let mut parts: Vec<(&str, Option<&'static str>)> = Vec::new();
+    // The part being gathered: its start and key.
+    let mut open: Option<(usize, Option<&'static str>)> = None;
+    let mut end = range.start;
     for (off, g) in line.text[range.clone()].grapheme_indices(true) {
         let at = range.start + off;
         let w = g.width();
@@ -288,7 +295,18 @@ fn hover_parts(
             _ => None,
         };
         used += w;
-        parts.push((g.to_string(), key));
+        match open {
+            Some((_, k)) if k == key => {}
+            Some((start, k)) => {
+                parts.push((&line.text[start..at], k));
+                open = Some((at, key));
+            }
+            None => open = Some((at, key)),
+        }
+        end = at + g.len();
+    }
+    if let Some((start, k)) = open {
+        parts.push((&line.text[start..end], k));
     }
     parts
 }
@@ -596,52 +614,67 @@ pub struct HoverLine {
     pub runs: Vec<PopupRun>,
 }
 
-/// The hover's content, unwrapped: the frontend wraps it to the width it gives the box.
+/// The hover's content in the rows it shows: the frontend wraps each line to the width it gives
+/// the box, and `hover_content` scrolls by those wrapped rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoverContent {
     pub chrome: Chrome,
+    /// The lines with a row in the shown rows, in order (the first may begin above them).
     pub lines: Vec<HoverLine>,
-    /// The link line's index.
-    pub link: Option<usize>,
-    /// The first line shown (the wheel scrolls a long one).
-    pub top: usize,
+    /// The first line's wrapped rows scrolled off above the shown rows.
+    pub skip: usize,
+    /// How many wrapped rows are shown (at most `hover::MAX_HEIGHT`).
+    pub rows: usize,
     pub more_above: bool,
     pub more_below: bool,
 }
 
-/// The hover's lines as unwrapped runs, the theme keys already chosen; fits the popup's scroll
-/// to the lines (one line a row, the GUI wraps at its pixel width).
-pub fn hover_content(popup: &mut hover::Popup) -> HoverContent {
+/// The hover's content in the rows shown, fitting the popup's scroll to the wrapped rows:
+/// `rows_of(text, heading)` is how many rows the frontend wraps a line's text into (a rule is
+/// one row). Runs are built only for the lines shown.
+pub fn hover_content(popup: &mut hover::Popup, mut rows_of: impl FnMut(&str, bool) -> usize) -> HoverContent {
+    let counts: Vec<usize> = popup
+        .lines
+        .iter()
+        .map(|l| match l.kind {
+            Kind::Rule => 1,
+            kind => rows_of(&l.text, kind == Kind::Heading).max(1),
+        })
+        .collect();
+    let total: usize = counts.iter().sum();
+    let shown = total.min(hover::MAX_HEIGHT);
+    popup.fit(total, shown);
+    let (top, end) = (popup.top, popup.top + shown);
     let mut lines = Vec::new();
-    let mut link = None;
-    for (i, line) in popup.lines.iter().enumerate() {
-        if line.kind == Kind::Rule {
+    let mut skip = 0;
+    let mut row = 0;
+    for (line, n) in popup.lines.iter().zip(&counts) {
+        if row >= end {
+            break;
+        }
+        if row + n > top {
+            if lines.is_empty() {
+                skip = top - row;
+            }
             lines.push(HoverLine {
-                rule: true,
-                link: false,
-                runs: Vec::new(),
+                rule: line.kind == Kind::Rule,
+                link: line.kind == Kind::Link,
+                runs: if line.kind == Kind::Rule {
+                    Vec::new()
+                } else {
+                    runs(hover_parts(line, 0..line.text.len(), None))
+                },
             });
-            continue;
         }
-        let is_link = line.kind == Kind::Link;
-        if is_link {
-            link = Some(i);
-        }
-        lines.push(HoverLine {
-            rule: false,
-            link: is_link,
-            runs: runs(hover_parts(line, 0..line.text.len(), None)),
-        });
+        row += n;
     }
-    let shown = lines.len().min(hover::MAX_HEIGHT);
-    popup.fit(lines.len(), shown);
     HoverContent {
         chrome: HOVER,
         lines,
-        link,
-        top: popup.top,
-        more_above: popup.top > 0,
-        more_below: popup.top + shown < popup.rows,
+        skip,
+        rows: shown,
+        more_above: top > 0,
+        more_below: end < total,
     }
 }
 

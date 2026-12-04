@@ -681,7 +681,7 @@ async fn drag_tabs_released_over_a_divider_side_panel_status_bar_or_banner_moves
             );
         }
         assert_eq!(
-            shaded_cells(&app, &term, banner.row),
+            shaded_cells(&app, &term, banner.row.into()),
             0,
             "({x}, {py}) does not shade the banner"
         );
@@ -1048,7 +1048,11 @@ async fn drag_tabs_the_shade_stops_at_the_banners_row() {
         whole_area_is_shaded(&app, &term, half(target, DropSide::Left)),
         "the editor's left half is shaded"
     );
-    assert_eq!(shaded_cells(&app, &term, banner.row), 0, "the banner's row is not");
+    assert_eq!(
+        shaded_cells(&app, &term, banner.row.into()),
+        0,
+        "the banner's row is not"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

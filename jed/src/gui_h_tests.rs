@@ -1,8 +1,9 @@
-//! gui-h1, jed's half: the editor popups jed-gui draws natively, as neutral views in window cells
-//! (`App::fill_popups`: the hover, the completion list, the code
-//! action list and the lightbulb, from `popup_rows`, placed with `popup_place` in the group's
-//! editor area) and the pointer on them as `MouseTarget`s through the test frame (`test_frame` +
-//! `workspace_mouse`. Covers the "done when" of the popups: the hover's rows (the diagnostic's
+//! gui-h1, jed's half: the editor popups jed-gui draws natively, as content with model anchors
+//! (`App::fill_popups`: the hover, the completion list, the code action list and the lightbulb,
+//! from `popup_rows`, each anchored at a cell local to its group's editor area, which jed-gui
+//! places in pixels) and the pointer on them as `MouseTarget`s: content cells resolve through the
+//! test frame (`test_frame` + `App::group_content_target`), the find widget's parts are sent as
+//! the `FindPart` the GUI hit-tests in pixels, both through `workspace_mouse`. Covers the "done when" of the popups: the hover's rows (the diagnostic's
 //! icon and source, the Quick Fix link, scrolling with the wheel), the completion list (kind
 //! icons, matched chars, the selected row's detail, scrolling, a click accepts) and code actions
 //! (the list, the lightbulb in the gutter and its click). jed-gui's `gui_h_*` tests cover the
@@ -18,47 +19,42 @@ use crate::gui_native_chrome_tests::{TestFrame, test_frame};
 use crate::hover::{Kind, Line};
 use crate::lsp::fake::FakeOptions;
 use crate::milestone9_tests::{lsp_project, put_cursor, show_hover};
-use crate::mouse_target::{MouseAction, MouseTarget, Special};
-
-/// A drawn workspace: the frame and the hit data its `group_*` calls gave.
-struct Drawn {
-    frame: TestFrame,
-}
-
-impl std::ops::Deref for Drawn {
-    type Target = TestFrame;
-    fn deref(&self) -> &TestFrame {
-        &self.frame
-    }
-}
-
-impl std::ops::DerefMut for Drawn {
-    fn deref_mut(&mut self) -> &mut TestFrame {
-        &mut self.frame
-    }
-}
+use crate::mouse_target::{DragPoint, MouseAction, MouseTarget, Special};
 
 /// The workspace laid out in 100 x 30 cells through the new seams, with the popups built.
-fn frame(app: &mut App) -> Drawn {
+fn frame(app: &mut App) -> TestFrame {
     let mut f = test_frame(app, 100, 30);
     f.fill_popups(app);
-    Drawn { frame: f }
+    f
 }
 
-fn mouse_field(app: &mut App, f: &TestFrame, kind: MouseEventKind, (x, y): (u16, u16), field_at: Option<usize>) {
-    let point = match kind {
-        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
-            if app.find_dragging().is_some() =>
-        {
-            crate::mouse_target::DragPoint::Field(field_at.unwrap_or(0))
-        }
-        _ => crate::mouse_target::DragPoint::None,
-    };
-    f.act_point(app, kind, i32::from(x), i32::from(y), point, field_at);
+/// A pointer event over the content at window cell `at`.
+fn mouse(app: &mut App, f: &TestFrame, kind: MouseEventKind, (x, y): (u16, u16)) {
+    f.act(app, kind, i32::from(x), i32::from(y));
 }
 
-fn mouse(app: &mut App, f: &TestFrame, kind: MouseEventKind, at: (u16, u16)) {
-    mouse_field(app, f, kind, at, None);
+/// A pointer event on chrome the frontend resolved to `target` (a tab, a find widget part) at
+/// window cell `at`, with the drag point it resolved.
+fn on(app: &mut App, f: &TestFrame, kind: MouseEventKind, (x, y): (u16, u16), target: MouseTarget, point: DragPoint) {
+    f.send(app, kind, (i32::from(x), i32::from(y)), target, point);
+}
+
+/// The find widget's `part` as its element presses it.
+fn find(part: FindPart) -> MouseTarget {
+    MouseTarget::Find {
+        part,
+        under: Box::new(MouseTarget::Nothing),
+    }
+}
+
+/// A press and release on a find widget part.
+fn press_find(app: &mut App, f: &TestFrame, part: FindPart, at: (u16, u16)) {
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        on(app, f, kind, at, find(part), DragPoint::None);
+    }
 }
 
 fn click(app: &mut App, f: &TestFrame, at: (u16, u16)) {
@@ -220,7 +216,7 @@ async fn gui_h_hover_rows_link_and_wheel() {
         "the source row"
     );
     assert_eq!(texts.last().unwrap(), "Quick Fix…");
-    assert!(v.content.link.is_some(), "the link line");
+    assert!(v.content.lines.last().is_some_and(|l| l.link), "the link line");
     app.mouse_on(
         MouseTarget::Hover { link: true },
         MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 1),
@@ -243,7 +239,8 @@ async fn gui_h_hover_rows_link_and_wheel() {
         .collect();
     let f = frame(&mut app);
     let v = f.popups.hover.clone().unwrap();
-    assert_eq!(v.content.lines.len(), 30);
+    // The rows shown (one a line here), not all 30.
+    assert_eq!((v.content.lines.len(), v.content.rows), (14, 14));
     assert!(!v.content.more_above && v.content.more_below);
     app.mouse_on(
         MouseTarget::Hover { link: false },
@@ -252,11 +249,8 @@ async fn gui_h_hover_rows_link_and_wheel() {
     let f = frame(&mut app);
     let v = f.popups.hover.clone().unwrap();
     assert!(v.content.more_above && app.hover.popup.as_ref().unwrap().top > 0);
-    let first: String = v.content.lines[v.content.top]
-        .runs
-        .iter()
-        .map(|r| r.text.as_str())
-        .collect();
+    assert_eq!(v.content.skip, 0, "one row a line: no line is cut");
+    let first: String = v.content.lines[0].runs.iter().map(|r| r.text.as_str()).collect();
     assert_eq!(first, format!("line number {}", app.hover.popup.as_ref().unwrap().top));
 }
 
@@ -281,14 +275,16 @@ async fn gui_h_code_actions_list_and_lightbulb() {
     let g = f.group(app.groups.active).unwrap();
     let (bg, rect) = f.popups.bulb.expect("the bulb");
     assert_eq!(bg, g.id);
-    assert_eq!((rect.x, rect.width, rect.height), (g.editor.x, 2, 1));
-    assert_eq!(rect.y, g.editor.y + 5, "on the cursor's line");
-    let target = f.target(&mut app, None, rect.x.into(), rect.y.into());
+    // Editor-local cells: the gutter's first two, on the cursor's line.
+    assert_eq!((rect.x, rect.width, rect.height), (0, 2, 1));
+    assert_eq!(rect.y, 5, "on the cursor's line");
+    let (x, y) = (g.editor.x + rect.x, g.editor.y + rect.y);
+    let target = f.content_target(&mut app, x.into(), y.into());
     let MouseTarget::Editor(hit) = target else {
         panic!("{target:?}")
     };
     assert_eq!(hit.special, Special::Bulb(g.id));
-    click(&mut app, &f, (rect.x, rect.y));
+    click(&mut app, &f, (x, y));
     assert!(app.settle(|a| a.code_actions.popup.is_some()).await, "the list opened");
 
     let f = frame(&mut app);
@@ -397,7 +393,14 @@ async fn gui_h_tab_tooltip_view_under_the_tab() {
     let g = f.group(app.groups.active).unwrap();
     let tab = g.tab_bar.hit.tabs[0];
     let (bar_y, editor_y) = (g.bar.y, g.editor.y);
-    mouse(&mut app, &f, MouseEventKind::Moved, (tab.x0 + 1, bar_y));
+    on(
+        &mut app,
+        &f,
+        MouseEventKind::Moved,
+        (tab.x0 + 1, bar_y),
+        MouseTarget::Tab(g.id, tab.index),
+        DragPoint::None,
+    );
     assert!(app.tab_tip.deadline().is_some());
     assert!(frame(&mut app).popups.tab_tip.is_none(), "not before the rest");
     app.test_tab_tip_tick(std::time::Instant::now() + std::time::Duration::from_secs(2));
@@ -457,7 +460,8 @@ async fn gui_h_find_widget_view_pad_and_presses() {
             "toggle {i}"
         );
     }
-    // A press on each toggle's cells flips its own option (and only it).
+    // A press on each toggle flips its own option (and only it); jed-gui's tests press the
+    // toggles' and the gaps' pixels.
     let opts = |a: &App| {
         let o = a.find_options;
         [o.case_sensitive, o.whole_word, o.regex]
@@ -467,17 +471,17 @@ async fn gui_h_find_widget_view_pad_and_presses() {
         .enumerate()
     {
         let t = v.toggles[i];
-        click(&mut app, &f, (t.x + 1, t.y));
-        assert_eq!(opts(&app), *want, "a press on toggle {i}'s last cell");
+        press_find(&mut app, &f, FindPart::Toggle(i), (t.x + 1, t.y));
+        assert_eq!(opts(&app), *want, "a press on toggle {i}");
     }
     for i in [2, 1] {
         let t = v.toggles[i];
-        click(&mut app, &f, (t.x, t.y));
+        press_find(&mut app, &f, FindPart::Toggle(i), (t.x, t.y));
     }
-    assert_eq!(opts(&app), [true, false, false], "the first cells turn them off again");
-    // The gaps between toggles are the row, not a toggle.
+    assert_eq!(opts(&app), [true, false, false], "a second press turns them off again");
+    // A press on the row between them is not a toggle's.
     let gap = v.toggles[0].x + 2;
-    click(&mut app, &f, (gap, v.rect.y));
+    press_find(&mut app, &f, FindPart::Row(Field::Find), (gap, v.rect.y));
     assert_eq!(opts(&app), [true, false, false]);
     let f = frame(&mut app);
     assert_eq!(f.find.as_ref().unwrap().view.toggles[0].key, "find.option.active");
@@ -485,32 +489,29 @@ async fn gui_h_find_widget_view_pad_and_presses() {
     // A press in the query puts the caret at the offset the frontend measured, a drag extends.
     let f = frame(&mut app);
     let q = f.find.as_ref().unwrap().query;
-    let MouseTarget::Find { part, .. } = f.target(&mut app, Some(2), (q.x + 1).into(), q.y.into()) else {
-        panic!("a find target")
-    };
-    assert_eq!(part, FindPart::Input(Field::Find, 2));
-    mouse_field(
+    on(
         &mut app,
         &f,
         MouseEventKind::Down(MouseButton::Left),
         (q.x + 1, q.y),
-        Some(2),
+        find(FindPart::Input(Field::Find, 2)),
+        DragPoint::None,
     );
     assert_eq!(app.find.query.cursor, 2);
-    mouse_field(
-        &mut app,
-        &f,
+    assert!(app.find_dragging().is_some(), "the press arms a field drag");
+    for kind in [
         MouseEventKind::Drag(MouseButton::Left),
-        (q.x + 3, q.y),
-        Some(4),
-    );
-    mouse_field(
-        &mut app,
-        &f,
         MouseEventKind::Up(MouseButton::Left),
-        (q.x + 3, q.y),
-        Some(4),
-    );
+    ] {
+        on(
+            &mut app,
+            &f,
+            kind,
+            (q.x + 3, q.y),
+            find(FindPart::Input(Field::Find, 4)),
+            DragPoint::Field(4),
+        );
+    }
     assert_eq!(app.find.query.selection(), Some(2..4), "a drag extends the selection");
 
     // The replace row adds a row of padding; an invalid regex a row with its message.
@@ -538,7 +539,7 @@ async fn gui_h_right_click_opens_the_editor_menu() {
         g.editor.x + f.layouts.get(g.id).expect("a laid-out text tab").grid.gutter_cols as u16 + 2,
         g.editor.y,
     );
-    let bar = (g.tab_bar.hit.tabs[0].x0 + 1, g.bar.y);
+    let (bar, tab) = ((g.tab_bar.hit.tabs[0].x0 + 1, g.bar.y), MouseTarget::Tab(g.id, 0));
     assert!(app.context_menu_view().is_none());
     mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Right), at);
     let menu = app.context_menu_view().expect("the menu");
@@ -546,35 +547,54 @@ async fn gui_h_right_click_opens_the_editor_menu() {
     assert!(!menu.rows.is_empty());
     app.press(KeyCode::Esc, KeyModifiers::NONE);
     assert!(app.context_menu_view().is_none());
-    mouse(&mut app, &f, MouseEventKind::Down(MouseButton::Right), bar);
+    on(
+        &mut app,
+        &f,
+        MouseEventKind::Down(MouseButton::Right),
+        bar,
+        tab,
+        DragPoint::None,
+    );
     assert!(app.context_menu_view().is_some());
 }
 
-/// A popup element over the find widget's cells takes the press (the GUI paints the popups'
-/// elements above it and they stop propagation); the core's own find target stays the widget's.
+/// The hover scrolls by the rows the frontend wraps its lines into (`hover_content`'s
+/// `rows_of`): the content is the lines with a row shown, the first one's rows above cut by
+/// `skip`, and the scroll clamps to the wrapped rows. (A hover painted over the find widget taking
+/// its presses is jed-gui's `gui_overlays_a_hover_over_the_find_widget_takes_its_presses`.)
 #[tokio::test(flavor = "multi_thread")]
-async fn gui_h_a_popup_over_the_find_widget_takes_its_presses() {
-    let (_d, mut app) = file_app("alpha beta alpha\n");
-    app.test_execute(Command::OpenFind);
-    let f = frame(&mut app);
-    let v = f.find.clone().expect("the widget");
-    let t = v.toggles[0];
-    assert!(
-        matches!(
-            f.target(&mut app, None, t.x.into(), t.y.into()),
-            MouseTarget::Find {
-                part: FindPart::Toggle(0),
-                ..
-            }
-        ),
-        "without a popup the widget is hit"
+async fn gui_h_hover_content_scrolls_by_wrapped_rows() {
+    let (_d, mut app) = file_app("one\n");
+    let text: Vec<String> = ["a", "long", "b", "c"].iter().map(|t| t.to_string()).collect();
+    app.demo_hover_text(&text);
+    let rows_of = |t: &str, _heading: bool| if t == "long" { 20 } else { 1 };
+    let p = app.hover.popup.as_mut().expect("the hover");
+    let texts = |c: &crate::popup_rows::HoverContent| -> Vec<String> {
+        c.lines
+            .iter()
+            .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect())
+            .collect()
+    };
+    // 23 rows: "a", then "long" in rows 1..21, then "b" and "c".
+    let c = crate::popup_rows::hover_content(p, rows_of);
+    assert_eq!((c.rows, c.skip, c.more_above, c.more_below), (14, 0, false, true));
+    assert_eq!(texts(&c), ["a", "long"], "runs for the lines shown only");
+    p.top = 5;
+    let c = crate::popup_rows::hover_content(p, rows_of);
+    assert_eq!(
+        (c.skip, texts(&c)),
+        (4, vec!["long".to_string()]),
+        "inside the paragraph"
     );
-    // A popup's own press target is the popup's, not the widget's: it never becomes a find part.
-    app.mouse_on(
-        MouseTarget::Hover { link: false },
-        MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 1),
+    assert!(c.more_above && c.more_below);
+    p.top = 100;
+    let c = crate::popup_rows::hover_content(p, rows_of);
+    assert_eq!(p.top, 23 - 14, "clamped to the wrapped rows");
+    assert_eq!(
+        (c.skip, texts(&c)),
+        (8, vec!["long".to_string(), "b".into(), "c".into()])
     );
-    assert!(!app.find_options.case_sensitive, "the toggle was not pressed");
+    assert!(c.more_above && !c.more_below);
 }
 
 /// gui-h3: the prompt as `dialog_rows::dialog_view` (lines, buttons with their keys, the field)
@@ -772,6 +792,11 @@ mod overlays {
     use crate::mouse_target::{OverlayPart, PalettePart};
     use crate::overlay_rows::CheatLine;
 
+    /// A Keyboard Shortcuts list of this many rows, this many cells wide (what a 90 x 20 box
+    /// holds inside its border, below the search and blank rows, left of the bar's column).
+    const KEYS_ROWS: usize = 16;
+    const KEYS_WIDTH: u16 = 87;
+
     fn point(app: &mut App, target: MouseTarget, kind: MouseEventKind) {
         app.overlay_pointer(target, SidePoint::default(), MouseAction::new(kind.into(), 0));
     }
@@ -892,9 +917,13 @@ mod overlays {
                 .iter()
                 .any(|c| c.lines.iter().any(|l| matches!(l, CheatLine::Header(_))))
         );
-        let rows = v.rows;
+        let rows = app.cheat_sheet.as_ref().unwrap().rows;
         let v = app.cheat_sheet_view(24, 8).unwrap();
-        assert_eq!(v.rows, rows, "the columns still hold every row");
+        assert_eq!(
+            app.cheat_sheet.as_ref().unwrap().rows,
+            rows,
+            "the columns still hold every row"
+        );
         let visible = v.columns.iter().map(|c| c.lines.len()).max().unwrap_or(0);
         assert!(visible <= 8, "fitted to the short area");
         let inside = MouseTarget::CheatSheet(OverlayPart::Inside);
@@ -923,12 +952,10 @@ mod overlays {
     async fn gui_h_keyboard_shortcuts_view_rows_and_targets() {
         let (_d, mut app) = file_app("one\n");
         app.test_execute(Command::KeyboardShortcuts);
-        let area = Rect::new(8, 0, 90, 20);
-        let (rows_rect, _track) = crate::overlay_rows::keys_areas(area);
-        let v = app.keys_pane(usize::from(rows_rect.height)).expect("open");
+        let v = app.keys_pane(KEYS_ROWS).expect("open");
         assert!(!v.record && v.query.is_empty());
-        assert_eq!(v.rows.len(), usize::from(rows_rect.height));
-        let columns = crate::overlay_rows::keys_columns(app.keys.as_ref().unwrap(), rows_rect.width);
+        assert_eq!(v.rows.len(), KEYS_ROWS);
+        let columns = crate::overlay_rows::keys_columns(app.keys.as_ref().unwrap(), KEYS_WIDTH);
         assert!(columns.title_w > 0 && columns.key_w > 0);
         assert_eq!(v.rows.iter().filter(|r| r.selected).count(), 1);
 
@@ -945,11 +972,11 @@ mod overlays {
             MouseEventKind::ScrollDown,
         );
         assert!(app.keys.as_ref().unwrap().top > 0);
-        let v2 = app.keys_pane(usize::from(rows_rect.height)).unwrap();
+        let v2 = app.keys_pane(KEYS_ROWS).unwrap();
         assert_eq!(v2.rows[0].index, app.keys.as_ref().unwrap().top);
 
         app.keys.as_mut().unwrap().record = true;
-        assert!(app.keys_pane(usize::from(rows_rect.height)).unwrap().record);
+        assert!(app.keys_pane(KEYS_ROWS).unwrap().record);
         app.keys.as_mut().unwrap().record = false;
 
         down(&mut app, MouseTarget::Keys(OverlayPart::Outside));
@@ -978,11 +1005,9 @@ mod overlays {
         let (_d, mut app) = file_app("one\n");
         app.test_execute(Command::KeyboardShortcuts);
         app.keys.as_mut().unwrap().all[0].key = "K".repeat(80);
-        let area = Rect::new(0, 0, 90, 20);
-        let (rows_rect, _track) = crate::overlay_rows::keys_areas(area);
-        let _v = app.keys_pane(usize::from(rows_rect.height)).unwrap();
-        let cols = crate::overlay_rows::keys_columns(app.keys.as_ref().unwrap(), rows_rect.width);
-        assert_eq!(cols.key_w, usize::from(rows_rect.width) / 3);
+        let _v = app.keys_pane(KEYS_ROWS).unwrap();
+        let cols = crate::overlay_rows::keys_columns(app.keys.as_ref().unwrap(), KEYS_WIDTH);
+        assert_eq!(cols.key_w, usize::from(KEYS_WIDTH) / 3);
         assert_eq!(usize::from(cols.title_x), 1 + cols.key_w + 2);
     }
 
@@ -991,10 +1016,8 @@ mod overlays {
     async fn gui_h_the_keys_thumb_drag_scrolls() {
         let (_d, mut app) = file_app("one\n");
         app.test_execute(Command::KeyboardShortcuts);
-        let area = Rect::new(0, 0, 90, 20);
-        let (rows_rect, _track) = crate::overlay_rows::keys_areas(area);
-        let _v = app.keys_pane(usize::from(rows_rect.height)).unwrap();
-        let len = rows_rect.height * 16;
+        let _v = app.keys_pane(KEYS_ROWS).unwrap();
+        let len = KEYS_ROWS as u16 * 16;
         let bar = app.side_bar(ScrollTarget::Keys, len).expect("a thumb");
         let at = app.side_bar_point(ScrollTarget::Keys, bar.start + 1, len).unwrap();
         assert_eq!(at.thumb, Some(true));

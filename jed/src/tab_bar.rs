@@ -39,15 +39,6 @@ impl Keys {
         Keys { base, over: Some(over) }
     }
 
-    /// The neutral style these keys give in `theme`.
-    pub fn neutral(&self, theme: &crate::theme::Theme) -> jtui::style::Style {
-        let base = theme.neutral(self.base);
-        match self.over {
-            Some(over) => base.patch(theme.neutral(over)),
-            None => base,
-        }
-    }
-
     /// The ratatui style these keys give in `theme`.
     pub fn ratatui(&self, theme: &crate::theme::Theme) -> ratatui::style::Style {
         let base = theme.get(self.base);

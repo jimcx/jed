@@ -146,7 +146,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // The dividers' lines, joined where they cross, and the side bar's border.
     let mut segments: Vec<Segment> = dividers
         .iter()
-        .map(|d| Segment::new(d.rect, d.dir, None, "editorGroup.border"))
+        .map(|d| Segment::new(d.rect, d.id.dir, None, "editorGroup.border"))
         .collect();
     if let Some(side) = side_area(area.height, area.width, &app.side, app.touch) {
         let edge = Rect::new(side.x + side.width, side.y, 1, side.height);

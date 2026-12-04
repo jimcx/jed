@@ -12,7 +12,7 @@ use gpui::{
 use jed::gui::{DialogLine, DialogTone, DialogView, Theme};
 
 use crate::field::{FieldColors, FieldElement, FieldKey, Fields};
-use crate::overlay::Ui;
+use crate::overlay::{Piece, Pieces, Ui, record, record_box};
 use crate::root::Root;
 use crate::side::{colors, painted};
 use crate::style;
@@ -34,6 +34,7 @@ pub fn dialog(
     v: &DialogView,
     ui: &Ui,
     fields: &Fields,
+    pieces: &Pieces,
     bounds: Bounds<Pixels>,
     cx: &mut Context<Root>,
 ) -> AnyElement {
@@ -48,11 +49,12 @@ pub fn dialog(
         placeholder: dim,
     };
     let pad = px(style::BOX_PAD);
-    let avail = (bounds.size.width - px(32.)).max(px(0.));
+    let margin = px(style::DIALOG_MARGIN);
+    let avail = (bounds.size.width - margin).max(px(0.));
     let width = px(style::DIALOG_MAX_W)
         .min(avail)
         .max(px(style::DIALOG_MIN_W).min(avail));
-    let height = (ui.row() * v.lines.len() as f32 + pad * 2.).min((bounds.size.height - px(32.)).max(px(0.)));
+    let height = crate::overlay::box_height(v.lines.len(), 0.).min((bounds.size.height - margin).max(px(0.)));
     let x = bounds.origin.x + (bounds.size.width - width) / 2.;
     let y = bounds.origin.y + (bounds.size.height - height) / 2.;
     let mut boxed = painted(
@@ -79,6 +81,7 @@ pub fn dialog(
     .font(ui.font.clone())
     .text_size(ui.size)
     .line_height(ui.line_height);
+    boxed = record_box(boxed, pieces, Piece::Dialog);
     if v.input.is_none() {
         fields.borrow_mut().retain(|g| g.input != FieldKey::Dialog);
     }
@@ -100,10 +103,11 @@ pub fn dialog(
                 .h_full()
                 .flex()
                 .items_center()
-                .px(px(4.))
+                .px(px(style::ROW_PAD))
                 .bg(input_colors
                     .1
                     .unwrap_or_else(|| colors(theme, &["dialog"]).1.unwrap_or_default()));
+            let field = record(field, pieces, Piece::DialogField);
             boxed = boxed.child(
                 row.child(
                     field
@@ -125,7 +129,7 @@ pub fn dialog(
                 ),
             );
         } else {
-            boxed = boxed.child(pieces(row, theme, line, ui, cx));
+            boxed = boxed.child(line_pieces(row, theme, line, i, pieces, cx));
         }
     }
     deferred(
@@ -141,19 +145,30 @@ pub fn dialog(
     .into_any_element()
 }
 
-/// `line`'s pieces in `row`; a piece that stands for a key presses it.
-fn pieces(mut row: gpui::Div, theme: &Theme, line: &DialogLine, ui: &Ui, cx: &mut Context<Root>) -> gpui::Div {
-    let _ = ui;
+/// Line `n`'s pieces in `row`; a piece that stands for a key presses it.
+fn line_pieces(
+    mut row: gpui::Div,
+    theme: &Theme,
+    line: &DialogLine,
+    n: usize,
+    painted_at: &Pieces,
+    cx: &mut Context<Root>,
+) -> gpui::Div {
     for (i, p) in line.pieces.iter().enumerate() {
         let el = painted(div().flex_none().whitespace_nowrap(), tone_colors(theme, p.tone)).child(p.text.clone());
         row = match p.press {
-            Some(key) => row.child(el.id(("dialog-button", i)).cursor_pointer().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |root, _ev: &gpui::MouseDownEvent, _w, cx| {
-                    root.dialog_press(key, cx);
-                    cx.stop_propagation();
-                }),
-            )),
+            Some(key) => row.child(
+                record(el, painted_at, Piece::DialogButton(n, i))
+                    .id(("dialog-button", i))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |root, _ev: &gpui::MouseDownEvent, _w, cx| {
+                            root.dialog_press(key, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            ),
             None => row.child(el),
         };
     }

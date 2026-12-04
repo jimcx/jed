@@ -850,6 +850,9 @@ fn moves(app: &App) -> Vec<(ratatui::layout::Rect, usize, bool)> {
         "no Stage / Revert in a compare"
     );
     hit.moves
+        .into_iter()
+        .map(|(r, k, right)| (r.into(), k, right))
+        .collect()
 }
 
 fn click(app: &mut App, r: ratatui::layout::Rect) {

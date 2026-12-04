@@ -35,7 +35,7 @@ use crate::theme::Theme;
 /// the hit data, all in the cells of `area`.
 #[derive(Debug, Clone)]
 pub struct HexRows {
-    pub area: Rect,
+    pub area: crate::layout::CellRect,
     /// The area's background and default colours.
     pub base: Style,
     /// One entry per row of the area; runs in increasing column order (`Run::col` from the
@@ -44,7 +44,7 @@ pub struct HexRows {
     /// The caret's cell (absolute, as `area`), when focused and in view.
     pub cursor: Option<(u16, u16)>,
     /// The byte rows' rect (`GroupHit::text`, for the mouse).
-    pub text: Rect,
+    pub text: crate::layout::CellRect,
     /// The data inspector's click targets, when drawn.
     pub hit: Option<HexHit>,
 }
@@ -164,7 +164,7 @@ fn render_panel(
     if c.width >= tag_w {
         let at = Rect::new(c.x + c.width - tag_w, c.y, tag_w, 1);
         out.set_stringn(at.x, at.y, &tag, tag_w as usize, header);
-        hit.toggle = at;
+        hit.toggle = at.into();
     }
     let Some(inspected) = inspected else { return hit };
     for (i, row) in inspected.rows.iter().enumerate() {
@@ -183,7 +183,7 @@ fn render_panel(
         if c.width > lw {
             out.set_stringn(c.x + lw, y, &row.value, (c.width - lw) as usize, v);
         }
-        hit.rows.push((r, row.kind));
+        hit.rows.push((r.into(), row.kind));
         // `→` at the row's right end follows an integer of a pointer's width as an offset.
         if row.kind.is_integer()
             && matches!(row.width, 4 | 8)
@@ -193,7 +193,7 @@ fn render_panel(
         {
             let at = Rect::new(c.x + c.width - 2, y, 2, 1);
             out.set_stringn(at.x, at.y, "→", 1, if marked { active } else { label });
-            hit.follow.push((at, row.kind));
+            hit.follow.push((at.into(), row.kind));
         }
     }
     hit
@@ -322,11 +322,11 @@ pub fn hex_rows(tab: &mut HexTab, theme: &Theme, max: usize, overlay: Overlay, f
         .zip(overlay.inspector)
         .map(|((rect, placement), order)| render_panel(out, rect, placement, order, inspected.as_ref(), theme));
     HexRows {
-        area: full,
+        area: full.into(),
         base,
         rows: canvas.runs(base),
         cursor: cursor_cell,
-        text: area,
+        text: area.into(),
         hit,
     }
 }

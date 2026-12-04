@@ -121,22 +121,17 @@ async fn gui_j_mouse_selects_the_shell() {
         i32::from(ed.y + 1),
     );
     let point = app.content_drag_point(id, f.layouts.get(id), 6, 1);
-    f.act_point(
-        &mut app,
-        MouseEventKind::Drag(MouseButton::Left),
-        i32::from(ed.x + 6),
-        i32::from(ed.y + 1),
-        point.clone(),
-        None,
-    );
-    f.act_point(
-        &mut app,
-        MouseEventKind::Up(MouseButton::Left),
-        i32::from(ed.x + 6),
-        i32::from(ed.y + 1),
+    assert_eq!(
         point,
-        None,
+        f.drag_point(&mut app, i32::from(ed.x + 6), i32::from(ed.y + 1)),
+        "the content cell is the editor-local one"
     );
+    for kind in [
+        MouseEventKind::Drag(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        f.act(&mut app, kind, i32::from(ed.x + 6), i32::from(ed.y + 1));
+    }
     let sel = app
         .group()
         .active_shell()
@@ -282,7 +277,7 @@ async fn gui_j_the_panel_paints_identically_from_the_model() {
                 }
             }
             if let Some(term) = &view.term {
-                out.set_style(term.area, term.base.to_ratatui(truecolor));
+                out.set_style(Rect::from(term.area), term.base.to_ratatui(truecolor));
                 for (i, row) in term.rows.iter().enumerate() {
                     let y = term.area.y + i as u16;
                     for run in row {
@@ -427,7 +422,7 @@ async fn gui_j_terminal_frame_lays_out_the_areas_groups() {
             .collect();
         assert!(label.contains(&["t", "y"][i]), "the key label {i}: {label:?}");
     }
-    assert!(frame.dividers.iter().all(|d| d.terminal));
+    assert!(frame.dividers.iter().all(|d| d.id.terminal));
 }
 
 /// `group_shell` fetches a terminal-area group's shell from `app.terminals` (its run, laid out,
@@ -455,8 +450,10 @@ async fn gui_j_group_shell_fetches_the_areas_shell() {
     assert!(term.cursor.is_some(), "focused: the terminal cursor");
 }
 
-/// The test terminal resolves the area's own cells: the border row, a tab, a divider and a
-/// shell's screen.
+/// A shell's screen in the terminal area resolves through `group_content_target`: the cell
+/// counts from the shell's own top left, and the bar's column is not the terminal's (the border,
+/// tabs and dividers are the frontend's pixels: jed-gui's `gui_native_chrome_e_*` and
+/// `review_fixes_core_*` tests press them).
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_j_terminal_target_resolves_its_hits() {
     let (_d, root, state) = dirs();
@@ -464,28 +461,17 @@ async fn gui_j_terminal_target_resolves_its_hits() {
     app.test_execute(Command::SplitRight);
     app.test_execute(Command::NewShell);
     let frame = test_terminal(&mut app, 40, 12);
-    assert_eq!(frame.target(&mut app, 5, 0), MouseTarget::TerminalBorder);
-    let (gid, gy, t) = {
-        let g = &frame.groups[0];
-        (g.id, g.bar.y, g.tab_bar.hit.tabs[0])
-    };
+    let gid = frame.groups[0].id;
     assert_eq!(
-        frame.target(&mut app, i32::from(t.x0 + 1), i32::from(gy)),
-        MouseTarget::Tab(gid, t.index)
-    );
-    let d = frame.dividers[0].rect;
-    assert!(
-        matches!(
-            frame.target(&mut app, i32::from(d.x), i32::from(d.y)),
-            MouseTarget::Divider(_)
-        ),
-        "the divider"
+        frame.content_target(&mut app, 5, 0),
+        MouseTarget::Nothing,
+        "the border row"
     );
     let (ex, ey) = {
         let g = &frame.groups[0];
         (g.editor.x, g.editor.y)
     };
-    let hit = frame.target(&mut app, i32::from(ex + 2), i32::from(ey + 1));
+    let hit = frame.content_target(&mut app, i32::from(ex + 2), i32::from(ey + 1));
     let MouseTarget::Editor(EditorHit {
         group,
         view: ViewPoint::Terminal(tp),
@@ -570,9 +556,8 @@ async fn gui_j_the_terminal_border_drag_uses_the_windows_bottom() {
     );
 }
 
-/// A press over the terminal area resolves through `test_terminal`'s own cells: the
-/// shell's second row, third column selects that screen cell (a shift off by one selects another
-/// row).
+/// A press over the terminal area resolves through `group_content_target`: the shell's second
+/// row, third column selects that screen cell (a shift off by one selects another row).
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_j_a_press_over_the_area_selects_the_right_screen_cell() {
     let (_d, root, state) = dirs();
@@ -581,7 +566,7 @@ async fn gui_j_a_press_over_the_area_selects_the_right_screen_cell() {
     let g = &tf.groups[0];
     let id = g.id;
     let (x, y) = (i32::from(g.editor.x + 2), i32::from(g.editor.y + 1));
-    let target = tf.target(&mut app, x, y);
+    let target = tf.content_target(&mut app, x, y);
     app.workspace_mouse(
         target,
         DragPoint::None,
@@ -824,11 +809,12 @@ async fn gui_j_the_strip_shades_only_while_a_shell_drag_targets_it() {
     let f = test_frame(&mut app, 40, 20);
     let tab = f.groups[0].tab_bar.hit.tabs[0];
     let (tx, ty) = (tab.x0 + 1, f.groups[0].bar.y);
-    f.act(
+    f.send(
         &mut app,
         MouseEventKind::Down(MouseButton::Left),
-        i32::from(tx),
-        i32::from(ty),
+        (i32::from(tx), i32::from(ty)),
+        MouseTarget::Tab(f.groups[0].id, tab.index),
+        DragPoint::None,
     );
     assert!(app.dragging_tab(), "the press on the tab arms the drag");
     assert_eq!(

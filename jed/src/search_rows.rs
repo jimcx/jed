@@ -187,15 +187,14 @@ pub fn field_text(f: &TextField) -> FieldText {
     }
 }
 
-/// The result rows from `top` (`height` of them), a line's text laid out for `text_cols` cells
-/// and, with `replace`, shown struck with its replacement (computed for these rows only).
+/// The result rows from `top` (`height` of them), a line's text whole (the GUI clips it in its
+/// UI font) and, with `replace`, shown struck with its replacement (computed for these rows only).
 pub fn result_rows(
     results: &Results,
     top: usize,
     height: usize,
     selected: Option<usize>,
     hover: Option<&RowKey>,
-    text_cols: usize,
     replace: Option<(&Matcher, &Replacement)>,
 ) -> Vec<SearchRow> {
     search_view::rows(results, top, height)
@@ -214,7 +213,7 @@ pub fn result_rows(
                     }
                 }
                 Row::Line(m) => {
-                    let p = search_view::preview(m, text_cols);
+                    let p = search_view::preview(m, usize::MAX);
                     let reps = replace.map(|(matcher, with)| search_view::replacements(m, &p, matcher, with));
                     let pieces = pieces(&p, reps.as_deref())
                         .into_iter()

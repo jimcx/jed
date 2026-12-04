@@ -28,18 +28,18 @@ use crate::workspace::trust::Trust;
 /// base style, and each clickable item's rect in the bar's cells.
 #[derive(Debug, Clone)]
 pub struct StatusView {
-    pub area: Rect,
+    pub area: crate::layout::CellRect,
     /// The bar's background (`statusBar.<colour>`, or the `auto` colour's).
     pub base: Style,
     pub rows: Vec<Vec<Run>>,
     /// The problem counts (a click toggles the Problems list).
-    pub problems: Option<Rect>,
+    pub problems: Option<crate::layout::CellRect>,
     /// A text tab's `Spaces: N` / `Tab Size: N` (a click opens the indentation picker).
-    pub indentation: Option<Rect>,
+    pub indentation: Option<crate::layout::CellRect>,
     /// The language name (a click opens Change Language Mode).
-    pub language: Option<Rect>,
+    pub language: Option<crate::layout::CellRect>,
     /// The task environment item at the bar's right end (a click opens "Tasks: Select Environment").
-    pub environment: Option<Rect>,
+    pub environment: Option<crate::layout::CellRect>,
 }
 
 /// The bar's neutral style: `[window] status_bar`'s colour, or for `auto` one picked from a
@@ -304,13 +304,13 @@ pub fn status_view(app: &App, area: Rect) -> StatusView {
         rect
     });
     StatusView {
-        area: full,
+        area: full.into(),
         base,
         rows: out.runs(base),
-        problems: counts,
-        indentation,
-        language,
-        environment,
+        problems: counts.map(Into::into),
+        indentation: indentation.map(Into::into),
+        language: language.map(Into::into),
+        environment: environment.map(Into::into),
     }
 }
 

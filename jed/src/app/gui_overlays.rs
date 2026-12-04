@@ -41,9 +41,8 @@ impl App {
         let sheet = self.cheat_sheet.as_mut()?;
         sheet.fit(visible_rows, rows);
         Some(CheatView {
+            title: overlay_rows::CHEAT_TITLE,
             columns: overlay_rows::cheat_columns(&cols, sheet.top, visible_rows),
-            top: sheet.top,
-            rows,
         })
     }
 

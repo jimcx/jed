@@ -186,7 +186,7 @@ async fn gui_c_a_divider_drag_sets_the_splits_ratio() {
     let before = widths(&app);
     assert_eq!(before.len(), 2);
     let divider = app.hits.dividers[0].clone();
-    app.mouse_on(MouseTarget::Divider(divider.id()), action(DOWN));
+    app.mouse_on(MouseTarget::Divider(divider.id.clone()), action(DOWN));
     let over = MouseTarget::Nothing;
     app.drag_move(&over, DragPoint::Divider(0.25), action(DRAG));
     app.drag_end(&over, DragPoint::None, action(UP));

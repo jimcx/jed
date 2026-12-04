@@ -1399,7 +1399,7 @@ impl App {
     /// I-beam unless the program takes the mouse itself; elsewhere the default. A view scrolled back
     /// is jmux's selection, so the program's shape doesn't show there.
     fn desired_pointer(&self) -> Pointer {
-        let resize = |d: &Divider| match d.dir {
+        let resize = |d: &Divider| match d.id.dir {
             SplitDir::Right => Pointer::ColResize,
             SplitDir::Down => Pointer::RowResize,
         };

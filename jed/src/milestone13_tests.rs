@@ -1288,7 +1288,7 @@ async fn milestone_13_done_when_quit_and_reopen_gives_back_the_same_screen() {
     // Both dividers dragged off the middle (the ratios are the session's).
     for dir in [SplitDir::Right, SplitDir::Down] {
         draw(&mut app, &mut term);
-        let r = app.hits.dividers.iter().find(|d| d.dir == dir).unwrap().rect;
+        let r = app.hits.dividers.iter().find(|d| d.id.dir == dir).unwrap().rect;
         let ((x, y), to) = match dir {
             SplitDir::Right => ((r.x, r.y + 3), (r.x + 9, r.y + 3)),
             SplitDir::Down => ((r.x + r.width / 2, r.y), (r.x + r.width / 2, r.y + 6)),

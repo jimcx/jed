@@ -165,7 +165,7 @@ pub fn banner_view(row: ratatui::layout::Rect, name: &str, edits: bool) -> Banne
     let end = row.x + 3 + (message.width().min(room) as u16);
     let mut x = end + 1;
     let mut hit = crate::layout::BannerHit {
-        row,
+        row: row.into(),
         actions: Vec::new(),
     };
     for (label, action) in labels {
@@ -173,7 +173,7 @@ pub fn banner_view(row: ratatui::layout::Rect, name: &str, edits: bool) -> Banne
         if x + w > right {
             break;
         }
-        hit.actions.push((ratatui::layout::Rect::new(x, row.y, w, 1), action));
+        hit.actions.push((crate::layout::CellRect::new(x, row.y, w, 1), action));
         x += w + 1;
     }
     BannerView { hit, message, room }

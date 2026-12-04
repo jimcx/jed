@@ -1,9 +1,11 @@
 //! gui-f, jed's half ("tabs and groups"): what the `jed::gui` facade gives jed-gui to draw and
 //! drive every group. The split tree's layout in cells (`test_frame`: each group's tab bar
 //! model and editor area, the dividers), the tab bar's content (dirty marks, group numbers,
-//! overflow arrows), the pointer resolved to tabs, `×`, dividers and editors (`workspace_mouse`),
-//! a divider drag changing the ratio, a tab dropped on an editor's edge splitting its group, and
-//! the splash an empty group shows.
+//! overflow arrows), the core handling the targets a frontend resolves (tabs, `×`, arrows,
+//! dividers, through `workspace_mouse`) and the editors' content (`group_content_target`), a
+//! divider drag changing the ratio, a tab dropped on an editor's edge splitting its group, and
+//! the splash an empty group shows. jed-gui's `gui_f_*` / `gui_native_chrome_*` tests press the
+//! chrome's pixels.
 
 use crossterm::event::{MouseButton, MouseEventKind};
 
@@ -12,7 +14,7 @@ use crate::buffer::pos::ByteIdx;
 use crate::command::Command;
 use crate::gui_native_chrome_tests::{TestFrame, test_frame};
 use crate::layout::DropSide;
-use crate::mouse_target::DragPoint;
+use crate::mouse_target::{DragPoint, MouseTarget};
 use crate::tab_bar::Op;
 use crate::{Loaded, splash};
 
@@ -48,16 +50,25 @@ fn bar_texts(frame: &TestFrame, group: usize) -> Vec<String> {
         .collect()
 }
 
-fn act(app: &mut App, frame: &TestFrame, kind: MouseEventKind, x: u16, y: u16) {
-    frame.act(app, kind, i32::from(x), i32::from(y));
+/// A press and release over the content at window cell (`x`, `y`).
+fn click(app: &mut App, frame: &TestFrame, x: u16, y: u16) {
+    frame.click(app, i32::from(x), i32::from(y));
 }
 
-fn click(app: &mut App, frame: &TestFrame, x: u16, y: u16) {
+/// A drag event at window cell (`x`, `y`) carrying `point` (what the frontend resolved the drag
+/// to), over the content target there.
+fn drag_event(app: &mut App, frame: &TestFrame, kind: MouseEventKind, (x, y): (i32, i32), point: DragPoint) {
+    let target = frame.content_target(app, x, y);
+    frame.send(app, kind, (x, y), target, point);
+}
+
+/// A press and release on chrome the frontend resolved to `target` at window cell (`x`, `y`).
+fn press(app: &mut App, frame: &TestFrame, target: MouseTarget, (x, y): (i32, i32)) {
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
     ] {
-        act(app, frame, kind, x, y);
+        frame.send(app, kind, (x, y), target.clone(), DragPoint::None);
     }
 }
 
@@ -138,8 +149,16 @@ async fn gui_f_clicking_the_arrows_scrolls_the_tabs() {
     let before = shown(&frame);
     let scroll = app.groups.active_group().scroll;
     assert!(scroll > 0, "the last tab is revealed, so the bar starts scrolled");
-    let back = frame.groups[0].tab_bar.hit.arrows.clone().unwrap().back;
-    click(&mut app, &frame, back.start, 0);
+    let (id, back) = (
+        frame.groups[0].id,
+        frame.groups[0].tab_bar.hit.arrows.clone().unwrap().back,
+    );
+    press(
+        &mut app,
+        &frame,
+        MouseTarget::TabArrow(id, false),
+        (i32::from(back.start), 0),
+    );
     assert_eq!(app.groups.active_group().scroll, scroll - 1, "‹ scrolled back one tab");
     let frame = test_frame(&mut app, 50, 10);
     let after_back = shown(&frame);
@@ -149,7 +168,12 @@ async fn gui_f_clicking_the_arrows_scrolls_the_tabs() {
         "earlier ones: {after_back:?}"
     );
     let forward = frame.groups[0].tab_bar.hit.arrows.clone().unwrap().forward;
-    click(&mut app, &frame, forward.start, 0);
+    press(
+        &mut app,
+        &frame,
+        MouseTarget::TabArrow(id, true),
+        (i32::from(forward.start), 0),
+    );
     assert_eq!(app.groups.active_group().scroll, scroll, "› scrolled forward again");
     assert_eq!(shown(&test_frame(&mut app, 50, 10)), before);
 }
@@ -161,12 +185,22 @@ async fn gui_f_clicking_a_tab_activates_it_and_its_x_closes_it() {
     let (_dir, mut app) = app_with_tabs(&["a.txt", "b.txt", "c.txt"]).await;
     let frame = test_frame(&mut app, 60, 10);
     assert_eq!(app.groups.active_group().active, 2);
-    let first = frame.groups[0].tab_bar.hit.tabs[0];
-    click(&mut app, &frame, first.x0 + 1, 0);
+    let (id, first) = (frame.groups[0].id, frame.groups[0].tab_bar.hit.tabs[0]);
+    press(
+        &mut app,
+        &frame,
+        MouseTarget::Tab(id, first.index),
+        (i32::from(first.x0 + 1), 0),
+    );
     assert_eq!(app.groups.active_group().active, 0, "the press activated the first tab");
     let frame = test_frame(&mut app, 60, 10);
     let second = frame.groups[0].tab_bar.hit.tabs[1];
-    click(&mut app, &frame, second.close_x0, 0);
+    press(
+        &mut app,
+        &frame,
+        MouseTarget::TabClose(id, second.index),
+        (i32::from(second.close_x0), 0),
+    );
     assert_eq!(app.groups.active_group().tabs.len(), 2, "the × closed b.txt");
 }
 
@@ -237,23 +271,29 @@ async fn gui_f_dragging_a_divider_moves_it() {
     app.test_execute(Command::SplitRight);
     let frame = test_frame(&mut app, 81, 20);
     let d = frame.dividers[0].rect;
+    let divider = MouseTarget::Divider(frame.dividers[0].id.clone());
     let ratio = frame.dividers[0].ratio_at(20, 5);
-    frame.act(&mut app, MouseEventKind::Down(MouseButton::Left), i32::from(d.x), 5);
-    frame.act_point(
+    frame.send(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        (i32::from(d.x), 5),
+        divider,
+        DragPoint::None,
+    );
+    let over = frame.content_target(&mut app, 20, 5);
+    frame.send(
         &mut app,
         MouseEventKind::Drag(MouseButton::Left),
-        20,
-        5,
+        (20, 5),
+        over.clone(),
         DragPoint::Divider(ratio),
-        None,
     );
-    frame.act_point(
+    frame.send(
         &mut app,
         MouseEventKind::Up(MouseButton::Left),
-        20,
-        5,
+        (20, 5),
+        over,
         DragPoint::Divider(ratio),
-        None,
     );
     let after = test_frame(&mut app, 81, 20);
     let moved = after.dividers[0].rect;
@@ -273,32 +313,31 @@ async fn gui_f_a_tab_dropped_on_an_editor_edge_splits() {
         group: id,
         side: Some(DropSide::Right),
     };
-    frame.act(
+    frame.send(
         &mut app,
         MouseEventKind::Down(MouseButton::Left),
-        i32::from(tab.x0 + 1),
-        0,
+        (i32::from(tab.x0 + 1), 0),
+        MouseTarget::Tab(frame.groups[0].id, tab.index),
+        DragPoint::None,
     );
-    frame.act_point(
+    drag_event(
         &mut app,
+        &frame,
         MouseEventKind::Drag(MouseButton::Left),
-        i32::from(editor.x + editor.width - 2),
-        10,
+        (i32::from(editor.x + editor.width - 2), 10),
         DragPoint::Tab(Some(drop)),
-        None,
     );
     assert_eq!(
         app.tab_drop_zone(id),
         Some(Some(DropSide::Right)),
         "the right half is shaded"
     );
-    frame.act_point(
+    drag_event(
         &mut app,
+        &frame,
         MouseEventKind::Up(MouseButton::Left),
-        i32::from(editor.x + editor.width - 2),
-        10,
+        (i32::from(editor.x + editor.width - 2), 10),
         DragPoint::Tab(Some(drop)),
-        None,
     );
     let after = test_frame(&mut app, 81, 20);
     assert_eq!(after.groups.len(), 2, "the drop split the group");
@@ -316,27 +355,26 @@ async fn gui_f_a_tab_dropped_on_another_bar_moves() {
     let tab = frame.groups[0].tab_bar.hit.tabs[0];
     let target = frame.groups[1].bar;
     let drop = TabDrop::TabBar { group: to, index: 0 };
-    frame.act(
+    frame.send(
         &mut app,
         MouseEventKind::Down(MouseButton::Left),
-        i32::from(tab.x0 + 1),
-        0,
+        (i32::from(tab.x0 + 1), 0),
+        MouseTarget::Tab(frame.groups[0].id, tab.index),
+        DragPoint::None,
     );
-    frame.act_point(
+    drag_event(
         &mut app,
+        &frame,
         MouseEventKind::Drag(MouseButton::Left),
-        i32::from(target.x + 1),
-        0,
+        (i32::from(target.x + 1), 0),
         DragPoint::Tab(Some(drop)),
-        None,
     );
-    frame.act_point(
+    drag_event(
         &mut app,
+        &frame,
         MouseEventKind::Up(MouseButton::Left),
-        i32::from(target.x + 1),
-        0,
+        (i32::from(target.x + 1), 0),
         DragPoint::Tab(Some(drop)),
-        None,
     );
     let n = |id| app.groups.get(id).map_or(0, |g| g.tabs.len());
     assert_eq!(n(from) + n(to), 3, "split copies the active tab; the drop moved one");
@@ -409,22 +447,26 @@ async fn gui_f_a_tab_released_outside_the_window_stays() {
     for (x, y) in [(2, -3), (-3, 10)] {
         let frame = test_frame(&mut app, 80, 20);
         let tab = frame.groups[0].tab_bar.hit.tabs[1];
-        act(&mut app, &frame, MouseEventKind::Down(MouseButton::Left), tab.x0 + 1, 0);
-        frame.act_point(
+        frame.send(
             &mut app,
-            MouseEventKind::Drag(MouseButton::Left),
-            x,
-            y,
-            DragPoint::Tab(None),
-            None,
+            MouseEventKind::Down(MouseButton::Left),
+            (i32::from(tab.x0 + 1), 0),
+            MouseTarget::Tab(frame.groups[0].id, tab.index),
+            DragPoint::None,
         );
-        frame.act_point(
+        drag_event(
             &mut app,
-            MouseEventKind::Up(MouseButton::Left),
-            x,
-            y,
+            &frame,
+            MouseEventKind::Drag(MouseButton::Left),
+            (x, y),
             DragPoint::Tab(None),
-            None,
+        );
+        drag_event(
+            &mut app,
+            &frame,
+            MouseEventKind::Up(MouseButton::Left),
+            (x, y),
+            DragPoint::Tab(None),
         );
         let after = test_frame(&mut app, 80, 20);
         assert_eq!(after.groups.len(), 1, "released at ({x}, {y}): no split");

@@ -25,7 +25,7 @@ use jterm::draw::cursor_in;
 /// how far the view is scrolled back.
 #[derive(Debug, Clone)]
 pub struct TermRows {
-    pub area: Rect,
+    pub area: crate::layout::CellRect,
     /// The area's background and default colours (`editor` over `terminal.background`, as
     /// `render_shell` fills it).
     pub base: Style,
@@ -107,7 +107,7 @@ pub fn term_rows(run: &TermRun, theme: &Theme, focused: bool, search: Option<&Te
         }
     }
     TermRows {
-        area,
+        area: area.into(),
         base,
         rows: canvas.runs(base),
         cursor,
@@ -276,7 +276,7 @@ mod tests {
 
     /// `term` painted as `ui::task::paint_term` does (a copy, for the byte-identical comparison).
     fn paint_new(term: &TermRows, truecolor: bool) -> (ratatui::buffer::Buffer, Position) {
-        let area = term.area;
+        let area = Rect::from(term.area);
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(area.width, area.height)).unwrap();
         terminal
             .draw(|f| {

@@ -615,7 +615,7 @@ async fn diff_end_under_buttons(pair: Pair, w: u16) -> (Vec<(u16, u16)>, Vec<Rec
         .flat_map(|y| (rows.x..rows.x + rows.width).map(move |x| (x, y)))
         .filter(|&p| term.backend().buffer()[p].symbol() == "Z")
         .collect();
-    let rects = |v: &[(Rect, usize)]| v.iter().map(|(r, _)| *r).collect::<Vec<_>>();
+    let rects = |v: &[(crate::layout::CellRect, usize)]| v.iter().map(|(r, _)| Rect::from(*r)).collect::<Vec<_>>();
     (z, rects(&hit.buttons), rects(&hit.reverts))
 }
 

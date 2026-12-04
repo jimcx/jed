@@ -35,9 +35,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> StatusHit {
         }
     }
     StatusHit {
-        problems: view.problems,
-        indentation: view.indentation,
-        language: view.language,
-        environment: view.environment,
+        problems: view.problems.map(Into::into),
+        indentation: view.indentation.map(Into::into),
+        language: view.language.map(Into::into),
+        environment: view.environment.map(Into::into),
     }
 }

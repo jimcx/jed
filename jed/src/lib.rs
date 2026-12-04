@@ -805,7 +805,7 @@ pub mod gui {
         GroupContentFrame, GroupHits, GroupLayout, GroupLayouts, GroupRows, HoverPop, ListPop, Mode, PanelPoint,
         PeekPop, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TabTipPop, Wake,
     };
-    pub use crate::app::{TabDrop, bar_target, can_dock};
+    pub use crate::app::{TabDrop, can_dock};
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
     pub use crate::code_action::BULB;
@@ -826,9 +826,9 @@ pub mod gui {
     pub use crate::history_rows::{CommitParts, CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
     pub use crate::layout::{
         ACTIVITY_WIDTH, CellPos, CellRect, DiffHit, HexHit, ListHit, MIN_EDITOR_HEIGHT, MIN_EDITOR_WIDTH,
-        MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, PanelTab, ScrollBarHit, ScrollTarget, SidePanel,
+        MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, PanelTab, ScrollTarget, SidePanel,
     };
-    pub use crate::layout::{Divider, DividerId, DropSide, GroupId, NodeView, SplitDir};
+    pub use crate::layout::{BarHit, DividerId, DropSide, GroupId, NodeView, SplitDir};
     pub use crate::mouse_target::*;
     pub use crate::overlay_rows::{
         CheatColumn, CheatLine, CheatView, KeysPane, KeysRowView, LabelRun, PALETTE_ROWS, PaletteRowView, PaletteView,
@@ -841,14 +841,14 @@ pub mod gui {
     pub use crate::review_rows::*;
     pub use crate::scm::RowKey as ScmRowKey;
     pub use crate::scm_rows::{ScmRow, ScmRowKind};
-    pub use crate::scrollbar_rows::{BarPlace, BarView, GroupBarViews, GroupBars, MarksView};
+    pub use crate::scrollbar_rows::{BarView, GroupBarViews, MarksView};
     pub use crate::search_rows::{
         LINE_INDENT, PieceKind, REPLACE_ALL, REPLACE_ROW, SearchRow, SearchRowKind, SideSearch, TOGGLES,
     };
     pub use crate::search_view::Input as SearchInput;
     pub use crate::splash::{Item as SplashItem, items as splash_items};
     pub use crate::status_rows::StatusView;
-    pub use crate::tab_bar::{Keys, Op as TabOp, TERMINAL_KEYS, TabBar, TabBarModel, TabItem, TabKind};
+    pub use crate::tab_bar::{TabBarModel, TabItem, TabKind};
     pub use crate::term_rows::TermRows;
     /// The neutral mouse pointer shape (`OSC 22`'s vocabulary): a GUI maps it to its own cursor.
     pub use crate::terminal::Pointer;

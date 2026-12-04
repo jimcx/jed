@@ -11,14 +11,14 @@ The native window: the same `App`, keymap and neutral row models as the terminal
 - `field.rs` — the one-line text field element (`FieldGeom` maps an x to a byte offset).
 - `side.rs` — the activity bar and side panel (`SideLayout`, the pixel geometry, `ROW_H` rows) with `side_search.rs`, `side_tools.rs`, `side_review.rs`.
 - `panel.rs`, `terminal.rs`, `status.rs` — the bottom panel, the terminal area (its own pixel split layout, border and tab bars) and the status bar (their `*State` geometry feeds the mouse).
-- `popups.rs`, `find.rs`, `dialog.rs`, `overlay.rs`, `menu.rs` — the editor popups, find widget, modal prompt, palette / cheat sheet / Keyboard Shortcuts view and context menu: the core's content, sized and placed in pixels here; their parts are own elements sending the shared `MouseTarget`s.
+- `popups.rs`, `find.rs`, `dialog.rs`, `overlay.rs`, `menu.rs` — the editor popups, find widget, modal prompt, palette / cheat sheet / Keyboard Shortcuts view and context menu: the core's content, sized and placed in pixels here; their parts are own elements sending the shared `MouseTarget`s (under test each records its painted bounds, `overlay::Piece`, which tests press).
 - `markdown.rs` — a Markdown preview typeset with gpui text (layout cached per width, pointer selection).
 - `font.rs` — which installed family `font_family` means, ligatures off, the fixed-width check.
 - `gui_tests.rs` — every `#[gpui::test]`, `gui_<subtask>_*` (see `docs/dev/testing.md#the-gpui-window-harness-jed-gui`).
 
 ## Rules
 
-- **The model is jed's.** Ask an `App::*_view` / `*_rows` / `group_content` / `tab_bar_model` method for the content and only turn cells or runs into pixels; never re-implement layout here. No ratatui type is named: `CellRect` / `CellPos` are the geometry, and model rects are hit-tested through their own methods (`docs/dev/gui.md`).
+- **The model is jed's.** Ask an `App::*_view` / `*_rows` / `group_content` / `tab_bar_model` method for the content and only turn cells or runs into pixels; never re-implement layout here. No ratatui type is named: `CellRect` / `CellPos` are the geometry of every model field (`docs/dev/gui.md`).
 - **A tab drag is native** (`root.rs`): a press arms the core's `Drag::Tab` and the 4 px gate; past `style::DRAG_THRESHOLD` the `Root` sends a `TabDrop`, paints the copy and sets `ClosedHand`. Esc and a lost release clear it; the core moves the tab.
 - **Each element reports what it drew** and the `Root` resolves the next event against it (`Frame`, `SideState`, `PanelState`, `TerminalState`, `StatusState`); mouse handling stays in `App` (`workspace_mouse`, `side_mouse`, `panel_mouse`, `status_mouse`, `mouse_on`).
 - **A turn** is `App::before_frame`, a `cx.notify()` for a redraw / title, then `App::end_turn`; the editor element calls `App::after_frame` once it has painted. Don't run app work outside a turn.

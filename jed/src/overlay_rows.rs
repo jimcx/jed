@@ -16,6 +16,27 @@ use crate::search_rows::field_text;
 /// Palette list rows shown at once.
 pub const PALETTE_ROWS: u16 = 14;
 
+/// The cheat sheet's and the Keyboard Shortcuts view's titles (each frontend frames them its
+/// own way), the latter's search prompt and its fixed texts.
+pub const CHEAT_TITLE: &str = "Keyboard Cheat Sheet";
+pub const KEYS_TITLE: &str = "Keyboard Shortcuts";
+pub const KEYS_PROMPT: &str = "Search keybindings: ";
+pub const KEYS_EMPTY: &str = "No matching keybindings";
+const KEYS_RECORD_HINT: &str = "Press key combination…";
+const KEYS_PLACEHOLDER: &str = "type to filter by name or key";
+
+/// The Keyboard Shortcuts view's search text after the prompt: the record hint, the placeholder
+/// or the query, and whether it is a hint (drawn dim) rather than the query.
+pub fn keys_search(query: &str, record: bool) -> (&str, bool) {
+    if record {
+        (KEYS_RECORD_HINT, true)
+    } else if query.is_empty() {
+        (KEYS_PLACEHOLDER, true)
+    } else {
+        (query, false)
+    }
+}
+
 /// A run of a label: the chars at the palette's match hits are `hit`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelRun {
@@ -105,8 +126,6 @@ pub struct PaletteView {
     pub placeholder: &'static str,
     pub hint: Option<String>,
     pub rows: Vec<PaletteRowView>,
-    /// The first row shown (the list's scroll).
-    pub top: usize,
 }
 
 /// The palette's content with room for `max_rows` list rows, its list fitted (the scroll clamped,
@@ -132,7 +151,6 @@ pub fn palette_view(p: &mut Palette, max_rows: u16) -> PaletteView {
         placeholder: palette_placeholder(p),
         hint: p.hint.clone(),
         rows,
-        top: p.scroll,
     }
 }
 
@@ -171,33 +189,13 @@ pub struct CheatColumn {
     pub lines: Vec<CheatLine>,
 }
 
-/// The open cheat sheet as content: its columns' visible lines (from `top`, as many as the box's
-/// inner height allows) and the scroll. The frontend draws the box and its bar.
+/// The open cheat sheet as content: its columns' visible lines (from the scroll, as many as the
+/// box's inner height allows). The frontend draws the box and its bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheatView {
+    /// `CHEAT_TITLE`, for the frontend's frame.
+    pub title: &'static str,
     pub columns: Vec<CheatColumn>,
-    /// The first line shown (the scroll).
-    pub top: usize,
-    /// Lines in all (the tallest column).
-    pub rows: usize,
-}
-
-/// A bordered `rect`'s inner rect and its right column as a scroll bar's track. The TUI's
-/// geometry, kept for the cell-frame tests.
-#[cfg(test)]
-pub fn bordered_track(rect: Rect) -> (Rect, Rect) {
-    let inner = Rect {
-        x: rect.x + 1,
-        y: rect.y + 1,
-        width: rect.width.saturating_sub(2),
-        height: rect.height.saturating_sub(2),
-    };
-    let track = Rect {
-        x: inner.x + inner.width.saturating_sub(1),
-        width: inner.width.min(1),
-        ..inner
-    };
-    (inner, track)
 }
 
 /// The visible lines of `cols` for a view `height` rows tall from `top`.
@@ -296,37 +294,24 @@ pub struct KeysRowView {
     pub selected: bool,
 }
 
-/// The open Keyboard Shortcuts view as content: the search line's text, the visible rows and the
-/// scroll. The frontend lays out the box, its columns and its bar.
+/// The open Keyboard Shortcuts view as content: the search line's text and the visible rows. The
+/// frontend lays out the box, its columns and its bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeysPane {
+    /// `KEYS_TITLE`, `KEYS_PROMPT` and `KEYS_EMPTY`, for the frontend's box.
+    pub title: &'static str,
+    pub prompt: &'static str,
+    pub empty: &'static str,
     pub query: String,
     pub record: bool,
     pub rows: Vec<KeysRowView>,
-    /// The first row shown (the scroll).
-    pub top: usize,
 }
 
-/// The rows area (the list minus the bar's column) and the bar's track, for the box `rect`: the
-/// search row and a blank row come first. The TUI's layout, kept for the cell-frame tests.
-#[cfg(test)]
-pub fn keys_areas(rect: Rect) -> (Rect, Rect) {
-    let (inner, _) = bordered_track(rect);
-    let list = Rect {
-        y: inner.y + 2,
-        height: inner.height.saturating_sub(2),
-        ..inner
-    };
-    let track = Rect {
-        x: list.x + list.width.saturating_sub(1),
-        width: list.width.min(1),
-        ..list
-    };
-    let rows = Rect {
-        width: list.width.saturating_sub(1),
-        ..list
-    };
-    (rows, track)
+impl KeysPane {
+    /// The text after the prompt and whether it is a hint (`keys_search`).
+    pub fn search(&self) -> (&str, bool) {
+        keys_search(&self.query, self.record)
+    }
 }
 
 /// The view's content with room for `max_rows` rows, fitted (the scroll clamped, the page size
@@ -349,10 +334,12 @@ pub fn keys_pane(view: &mut KeysView, max_rows: usize) -> KeysPane {
         })
         .collect();
     KeysPane {
+        title: KEYS_TITLE,
+        prompt: KEYS_PROMPT,
+        empty: KEYS_EMPTY,
         query: view.query.clone(),
         record: view.record,
         rows,
-        top: view.top,
     }
 }
 

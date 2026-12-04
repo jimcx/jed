@@ -67,28 +67,17 @@ pub struct DividerId {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Divider {
     pub rect: Rect,
-    pub dir: SplitDir,
     /// The whole split's area, for turning a mouse position into a ratio.
     pub parent: Rect,
-    /// Path from the root to the split: false = first half, true = second.
-    path: Vec<bool>,
-    /// Set by the app after `layout`: whether it belongs to the app's secondary tree rather than the main one.
-    pub terminal: bool,
+    /// The split's identity: its tree path, its direction and (set by the app after `layout`)
+    /// whether it belongs to the app's secondary tree rather than the main one.
+    pub id: DividerId,
 }
 
 impl Divider {
-    /// This divider's identity: its tree path, the tree it belongs to and its direction.
-    pub fn id(&self) -> DividerId {
-        DividerId {
-            path: self.path.clone(),
-            terminal: self.terminal,
-            dir: self.dir,
-        }
-    }
-
     /// The ratio that puts this divider at the mouse position.
     pub fn ratio_at(&self, x: u16, y: u16) -> f32 {
-        let (pos, start, len) = match self.dir {
+        let (pos, start, len) = match self.id.dir {
             SplitDir::Right => (x, self.parent.x, self.parent.width),
             SplitDir::Down => (y, self.parent.y, self.parent.height),
         };
@@ -224,11 +213,13 @@ impl SplitTree {
                 Node::Split { dir, ratio, a, b } => {
                     let (ra, rd, rb) = split_rect(area, *dir, *ratio);
                     divs.push(Divider {
-                        terminal: false,
                         rect: rd,
-                        dir: *dir,
                         parent: area,
-                        path: path.clone(),
+                        id: DividerId {
+                            path: path.clone(),
+                            terminal: false,
+                            dir: *dir,
+                        },
                     });
                     path.push(false);
                     walk(a, ra, path, cells, divs);
@@ -465,11 +456,11 @@ mod tests {
         t.split(0, SplitDir::Right, 1);
         let area = Rect::new(0, 0, 101, 20);
         let div = t.layout(area).1[0].clone();
-        t.set_ratio(&div.id(), div.ratio_at(30, 5));
+        t.set_ratio(&div.id, div.ratio_at(30, 5));
         assert_eq!(t.layout(area).0[0].1.width, 30);
-        t.set_ratio(&div.id(), div.ratio_at(1, 5));
+        t.set_ratio(&div.id, div.ratio_at(1, 5));
         assert_eq!(t.layout(area).0[0].1.width, MIN_GROUP_WIDTH);
-        t.set_ratio(&div.id(), div.ratio_at(100, 5));
+        t.set_ratio(&div.id, div.ratio_at(100, 5));
         assert_eq!(t.layout(area).0[1].1.width, MIN_GROUP_WIDTH);
     }
 

@@ -2,16 +2,17 @@
 //! action list, the quick diff peek and the tab tooltip as content (`popup_rows`' rows, runs and
 //! fields) with the anchor the frontend maps to pixels: a `ByteIdx` in a group, a diff row, a
 //! peek's line, a tab index. The cells are the core's mapping of that model position, in the
-//! group's editor area. The frontend sizes and places each pixel box itself; presses on them go
-//! through `App::mouse_on` from the frontend's own elements. The lightbulb stays a cell in the
-//! gutter (`bulb_at` tests the pointer on it).
+//! group's editor area. The frontend sizes and places each pixel box itself (it tells
+//! `fill_popups` how many rows it wraps each hover line into, so the hover scrolls by them);
+//! presses on them go through `App::mouse_on` from the frontend's own elements. The lightbulb
+//! stays two cells in the gutter, editor-local, which the frontend hit-tests at their pixels.
 
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 
 use super::App;
 use super::gui::{GroupContent, GroupLayouts, PopupArea};
 use crate::buffer::pos::ByteIdx;
-use crate::layout::GroupId;
+use crate::layout::{CellRect, GroupId};
 use crate::popup_place::{BulbSpot, bulb_rect, cell_of};
 use crate::popup_rows::{self, HoverContent, ListContent, PeekContent};
 
@@ -21,8 +22,9 @@ pub struct EditorPopups {
     pub hover: Option<HoverPop>,
     pub completion: Option<ListPop>,
     pub code_actions: Option<ListPop>,
-    /// The lightbulb: its group and the two window cells over the gutter.
-    pub bulb: Option<(GroupId, Rect)>,
+    /// The lightbulb: its group and its two cells over the gutter, local to the group's editor
+    /// area (the rows `group_content` laid out).
+    pub bulb: Option<(GroupId, CellRect)>,
     /// The gutter's quick diff peek.
     pub peek: Option<PeekPop>,
     /// The tab tooltip: the group and tab it belongs to, and its text.
@@ -67,16 +69,20 @@ pub struct TabTipPop {
 }
 
 impl App {
-    /// Builds the editor popups from the groups the frontend laid out (`areas`, whose content
-    /// areas are in window cells for the anchor mapping; `layouts` has each group's hit data),
-    /// fitting each popup to what it shows (scroll, selection) as drawing does.
-    pub fn fill_popups(&mut self, areas: &[PopupArea], layouts: &GroupLayouts) -> EditorPopups {
+    /// Builds the editor popups from the groups the frontend laid out (`areas`; `layouts` has
+    /// each group's hit data, whose grids the anchors are mapped in), fitting each popup to what
+    /// it shows (scroll, selection) as drawing does. `hover_rows(group, text, heading)` is how
+    /// many rows the frontend wraps a hover line into in that group's box.
+    pub fn fill_popups(
+        &mut self,
+        areas: &[PopupArea],
+        layouts: &GroupLayouts,
+        hover_rows: &mut dyn FnMut(GroupId, &str, bool) -> usize,
+    ) -> EditorPopups {
         let mut popups = EditorPopups::default();
-        self.code_actions.bulb_hit = None;
         let bulb = self.bulb_line();
         let wrapping = self.word_wrap() == crate::edit::WordWrap::On;
         for g in areas {
-            let editor = Rect::from(g.editor);
             let Some(hit) = layouts.get(g.group) else {
                 continue;
             };
@@ -100,7 +106,7 @@ impl App {
                         group: g.group,
                         at: p.anchor,
                         cell,
-                        content: popup_rows::hover_content(p),
+                        content: popup_rows::hover_content(p, |text, heading| hover_rows(g.group, text, heading)),
                     });
                 }
                 continue;
@@ -108,12 +114,12 @@ impl App {
             if g.content != GroupContent::Text {
                 continue;
             }
-            // The text area: window cells (the lightbulb's test) and editor-local cells (the
-            // anchor mapping the frontend turns into pixels).
-            let text_window = Rect::new(
-                editor.x + hit.grid.gutter_cols as u16,
-                editor.y,
-                hit.grid.text_cols as u16,
+            // The text area in editor-local cells (the anchor mapping the frontend turns into
+            // pixels, and the lightbulb's gutter cells).
+            let editor = Rect::new(
+                0,
+                0,
+                (hit.grid.gutter_cols + hit.grid.text_cols) as u16,
                 hit.grid.rows as u16,
             );
             let text = Rect::new(
@@ -140,7 +146,7 @@ impl App {
                     group: g.group,
                     at: p.anchor,
                     cell,
-                    content: popup_rows::hover_content(p),
+                    content: popup_rows::hover_content(p, |text, heading| hover_rows(g.group, text, heading)),
                 });
             }
             if let Some(p) = self
@@ -209,14 +215,13 @@ impl App {
                     tab_width,
                     BulbSpot {
                         editor,
-                        text: text_window,
+                        text,
                         wrapping,
                         line,
                     },
                 )
             {
-                popups.bulb = Some((g.group, at));
-                self.code_actions.bulb_hit = Some((g.group, at));
+                popups.bulb = Some((g.group, at.into()));
             }
         }
         if let Some(shown) = &self.tab_tip.shown {
@@ -229,11 +234,13 @@ impl App {
         popups
     }
 
-    /// Where the lightbulb's group has it, as `Special::Bulb`'s hit test.
-    pub fn bulb_at(&self, popups: &EditorPopups, x: u16, y: u16) -> Option<GroupId> {
+    /// The lightbulb's group when editor-local cell (`x`, `y`) of `group` is on it: the cell
+    /// frame tests' stand-in for the frontend's pixel test.
+    #[cfg(test)]
+    pub fn bulb_at(&self, popups: &EditorPopups, group: GroupId, x: u16, y: u16) -> Option<GroupId> {
         popups
             .bulb
-            .filter(|(_, r)| r.contains(Position { x, y }))
+            .filter(|(g, r)| *g == group && r.contains(crate::layout::CellPos { x, y }))
             .map(|(g, _)| g)
     }
 
@@ -242,6 +249,15 @@ impl App {
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn demo_hover(&mut self, rows: usize) {
+        let lines: Vec<String> = (0..rows).map(|i| format!("hover row {i}")).collect();
+        self.demo_hover_text(&lines);
+    }
+
+    /// A hover of these plain lines at the active tab's cursor, for frontend tests (jed-gui's):
+    /// a long line is a paragraph the frontend wraps.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn demo_hover_text(&mut self, text: &[String]) {
         use crate::hover::{Kind, Line, Popup};
         let group = self.groups.active;
         // A text tab's cursor, or the start of a review diff's file.
@@ -270,9 +286,10 @@ impl App {
             scroll,
             anchor,
             range: (anchor, anchor),
-            lines: (0..rows)
-                .map(|i| Line {
-                    text: format!("hover row {i}"),
+            lines: text
+                .iter()
+                .map(|t| Line {
+                    text: t.clone(),
                     kind: Kind::Text,
                     code: Vec::new(),
                 })

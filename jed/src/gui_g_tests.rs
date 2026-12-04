@@ -46,7 +46,7 @@ fn names(app: &mut App, height: usize) -> Vec<String> {
 }
 
 fn mouse(app: &mut App, kind: MouseEventKind, target: MouseTarget, width: u16) {
-    app.side_mouse(target, SidePoint::width(width), MouseAction::new(kind.into(), 0));
+    app.side_mouse(target, SidePoint::width_px(width), MouseAction::new(kind.into(), 0));
 }
 
 fn click(app: &mut App, target: MouseTarget) {
@@ -177,7 +177,7 @@ async fn gui_g_activity_icons_toggle_views_and_greyed_ones_do_nothing() {
     assert_eq!((app.ui.side_visible, app.ui.side_panel), before);
 }
 
-/// Dragging the panel's border sets `side_width` from the pointer's column.
+/// Dragging the panel's border sets the GUI's panel width from the pointer's offset.
 #[tokio::test(flavor = "multi_thread")]
 async fn gui_g_dragging_the_border_sets_the_width() {
     let (_dir, mut app) = explorer_app().await;
@@ -194,7 +194,7 @@ async fn gui_g_dragging_the_border_sets_the_width() {
         MouseTarget::Nothing,
         44,
     );
-    assert_eq!(app.ui.side_width, 44);
+    assert_eq!(app.ui.side_gui_width, Some(44));
     mouse(
         &mut app,
         MouseEventKind::Up(MouseButton::Left),
@@ -202,7 +202,8 @@ async fn gui_g_dragging_the_border_sets_the_width() {
         50,
     );
     assert_eq!(
-        app.ui.side_width, 44,
+        app.ui.side_gui_width,
+        Some(44),
         "a release off the drag point keeps the last width"
     );
     assert!(!app.side_dragging());
@@ -314,7 +315,6 @@ async fn repo_app() -> (tempfile::TempDir, App) {
 
 fn at(to_bottom: u16, body: u16) -> SidePoint {
     SidePoint {
-        width: 0,
         to_bottom,
         body,
         ..SidePoint::default()
@@ -605,7 +605,7 @@ mod search_and_tools {
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_g_search_rows_are_a_neutral_model() {
         let (_dir, mut app) = search_app().await;
-        let s = app.side_search(20, Some(40));
+        let s = app.side_search(20);
         assert_eq!(s.query.text, "foo");
         assert_eq!(s.summary.as_deref(), Some("3 results in 2 files"));
         assert_eq!(s.toggles, [false; 4]);
@@ -651,17 +651,17 @@ mod search_and_tools {
     async fn gui_g_search_toggles_details_and_replace() {
         let (_dir, mut app) = search_app().await;
         part(&mut app, SearchPart::Toggle(SearchCommand::ToggleCase));
-        let s = app.side_search(20, Some(40));
+        let s = app.side_search(20);
         assert!(s.toggles[0] && app.search_view.options.case_sensitive);
         part(&mut app, SearchPart::Toggle(SearchCommand::ToggleRegex));
-        assert!(app.side_search(20, Some(40)).toggles[2]);
+        assert!(app.side_search(20).toggles[2]);
         part(&mut app, SearchPart::Details);
-        let s = app.side_search(20, Some(40));
+        let s = app.side_search(20);
         assert!(s.details && s.details_lit);
         // Query, include, exclude, summary.
         assert_eq!(s.list_rows, 20 - 4);
         part(&mut app, SearchPart::ReplaceToggle);
-        let s = app.side_search(20, Some(40));
+        let s = app.side_search(20);
         assert!(s.replacing);
         assert_eq!(s.list_rows, 20 - 5);
         assert_eq!(app.ui.focus, Focus::SidePanel);
@@ -675,7 +675,7 @@ mod search_and_tools {
         part(&mut app, SearchPart::ReplaceToggle);
         part(&mut app, SearchPart::Input(Input::Replace, 0));
         app.type_text("bar");
-        let s = app.side_search(20, Some(40));
+        let s = app.side_search(20);
         assert_eq!(s.replace.text, "bar");
         let SearchRowKind::Line { pieces, .. } = &s.rows[1].kind else {
             panic!("a line row");
@@ -702,7 +702,7 @@ mod search_and_tools {
         let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0);
         app.side_mouse(MouseTarget::Nothing, at(3), drag);
         assert_eq!(app.search_view.query.selection(), Some(1..3));
-        let s = app.side_search(20, Some(40));
+        let s = app.side_search(20);
         assert_eq!(s.query.selection, Some(1..3));
         assert!(s.focused && s.input == Input::Query);
         let up = MouseAction::new(MouseEventKind::Up(MouseButton::Left).into(), 0);
@@ -715,25 +715,20 @@ mod search_and_tools {
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_g_search_rows_collapse_open_hover_and_dismiss() {
         let (_dir, mut app) = search_app().await;
-        let keys: Vec<_> = app
-            .side_search(20, Some(40))
-            .rows
-            .iter()
-            .map(|r| r.key.clone())
-            .collect();
+        let keys: Vec<_> = app.side_search(20).rows.iter().map(|r| r.key.clone()).collect();
         // Collapse a.txt: its two lines go.
         click(
             &mut app,
             target(SearchPart::Chevron(keys[0].0.clone()), Some(0), Some(keys[0].clone())),
         );
-        let s = app.side_search(20, Some(40));
+        let s = app.side_search(20);
         assert_eq!(s.count, 3);
         assert!(matches!(s.rows[0].kind, SearchRowKind::File { collapsed: true, .. }));
         // The pointer over the second file's row.
         let b = s.rows[1].key.clone();
         let over = target(SearchPart::Row(b.clone()), Some(1), Some(b.clone()));
         mouse(&mut app, MouseEventKind::Moved, over, 0);
-        let s = app.side_search(20, Some(40));
+        let s = app.side_search(20);
         assert!(s.rows[1].hovered && !s.rows[0].hovered);
         assert_eq!(app.search_hovered(), Some(&b));
         // A line row opens the match.
@@ -745,7 +740,7 @@ mod search_and_tools {
         );
         // Dismissing the file removes its rows.
         click(&mut app, target(SearchPart::Dismiss(b.clone()), Some(1), Some(b)));
-        assert_eq!(app.side_search(20, Some(40)).count, 1);
+        assert_eq!(app.side_search(20).count, 1);
     }
 
     /// An invalid regex shows its message in the header (no results under it), and the header
@@ -757,7 +752,7 @@ mod search_and_tools {
         part(&mut app, SearchPart::Input(Input::Query, 3));
         app.type_text("(");
         assert!(app.settle(|a| a.search_view.error.is_some()).await);
-        let s = app.side_search(20, Some(40));
+        let s = app.side_search(20);
         assert!(s.error.as_deref().is_some_and(|e| !e.is_empty()));
         assert!(s.rows.is_empty() && s.count == 0);
         // Query and the message: no summary under an error.
@@ -770,10 +765,10 @@ mod search_and_tools {
     async fn gui_g_search_wheel_scrolls_the_list() {
         let (_dir, mut app) = search_app().await;
         // Three rows of room: the five rows scroll.
-        assert_eq!(app.side_search(5, Some(40)).rows.len(), 3);
+        assert_eq!(app.side_search(5).rows.len(), 3);
         let t = target(SearchPart::Elsewhere, Some(0), None);
         mouse(&mut app, MouseEventKind::ScrollDown, t, 0);
-        let s = app.side_search(5, Some(40));
+        let s = app.side_search(5);
         assert_eq!(s.scroll, 2);
         assert!(s.rows[0].hovered);
     }
@@ -831,7 +826,7 @@ mod review_menus_and_bars {
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_g_review_rows_are_a_neutral_model() {
         let (_dir, mut app) = review_app(3, 2, 1).await;
-        let m = app.side_review(30, Some(40));
+        let m = app.side_review(30, 1);
         let titles: Vec<_> = m.top.iter().map(|l| (l.kind, l.text.as_str())).collect();
         assert_eq!(titles[0], (TopKind::Title, "!7 Add a thing"), "{titles:?}");
         assert_eq!(titles[1], (TopKind::Dim, "feature → main"));
@@ -860,11 +855,8 @@ mod review_menus_and_bars {
             "{}",
             pending.rows[0].status
         );
-        assert_eq!(
-            pending.buttons.iter().flatten().count(),
-            3,
-            "all three submit buttons fit"
-        );
+        assert_eq!(pending.buttons.len(), 3, "all three submit buttons");
+        assert_eq!(pending.button_rows, 1, "on the row the frontend asked for");
         // The sections add up to the body.
         assert_eq!(m.top.len() + m.files_h + conv.height + pending.height, 30);
         assert_eq!(m.conv_first(), m.top.len() + m.files_h);
@@ -875,30 +867,28 @@ mod review_menus_and_bars {
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_g_review_rows_fit_a_short_body() {
         let (_dir, mut app) = review_app(20, 0, 0).await;
-        let m = app.side_review(8, Some(40));
+        let m = app.side_review(8, 1);
         let files = m.files.as_ref().unwrap();
         assert_eq!(files.count, 20);
         assert!(files.rows.len() <= files.list_rows && files.list_rows < 8);
-        let tiny = app.side_review(2, Some(40));
+        let tiny = app.side_review(2, 1);
         assert_eq!(tiny.top.len(), 2);
         assert!(tiny.files.is_none(), "no room for FILES");
     }
 
-    /// The empty state is the reason (wrapped to the width), an error line comes first.
+    /// The empty state is the reason (one whole line: the GUI truncates it), an error line comes
+    /// first.
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_g_review_empty_state_and_errors() {
         let (_dir, mut app) = explorer_app().await;
         app.test_execute(Command::ShowReview);
         app.review.content = crate::review::Content::Empty(crate::review::Empty::NoMr("topic".into()));
         app.review.error = Some("The forge refused the token".into());
-        let m = app.side_review(10, Some(14));
+        let m = app.side_review(10, 1);
         assert_eq!(m.top[0].kind, TopKind::Error);
         let message: Vec<_> = m.top.iter().filter(|l| l.kind == TopKind::Message).collect();
-        assert!(message.len() >= 2, "wrapped: {:?}", m.top);
-        assert_eq!(
-            message.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "),
-            "No open merge request for topic."
-        );
+        assert_eq!(message.len(), 1, "whole: {:?}", m.top);
+        assert_eq!(message[0].text, "No open merge request for topic.");
         assert!(m.files.is_none());
     }
 
@@ -907,15 +897,15 @@ mod review_menus_and_bars {
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_g_review_parts_take_clicks_and_divider_drags() {
         let (_dir, mut app) = review_app(3, 2, 1).await;
-        app.side_review(30, Some(40));
+        app.side_review(30, 1);
         click(&mut app, part(ReviewPart::File("dir/f2.rs".into())));
         assert_eq!(app.ui.focus, Focus::SidePanel);
-        let files = app.side_review(30, Some(40)).files.unwrap();
+        let files = app.side_review(30, 1).files.unwrap();
         assert!(files.rows[2].selected);
         assert_eq!(files.sel, Sel::Active, "the panel has the keys");
         app.ui.focus = Focus::Editor;
         assert_eq!(
-            app.side_review(30, Some(40)).files.unwrap().sel,
+            app.side_review(30, 1).files.unwrap().sel,
             Sel::Inactive,
             "the selection dims once focus leaves"
         );
@@ -934,7 +924,7 @@ mod review_menus_and_bars {
         );
         assert!(app.side_dragging(), "a review divider drag is a side drag");
         let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0);
-        let m = app.side_review(30, Some(40));
+        let m = app.side_review(30, 1);
         let (body, below) = (30 - m.top.len() as u16, m.pending.as_ref().unwrap().height as u16);
         app.side_mouse(
             MouseTarget::Nothing,
@@ -954,17 +944,14 @@ mod review_menus_and_bars {
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_g_review_wheel_scrolls_the_list_it_is_over() {
         let (_dir, mut app) = review_app(60, 40, 0).await;
-        app.side_review(24, Some(40));
+        app.side_review(24, 1);
         let wheel = MouseAction::new(MouseEventKind::ScrollDown.into(), 0);
         app.side_mouse(part(ReviewPart::ConvList(Some((0, 41)))), SidePoint::default(), wheel);
-        let m = app.side_review(24, Some(40));
+        let m = app.side_review(24, 1);
         assert!(m.conv.as_ref().unwrap().top > 0, "the conversations scrolled");
         assert_eq!(m.files.as_ref().unwrap().scroll, 0);
         app.side_mouse(part(ReviewPart::Elsewhere), SidePoint::default(), wheel);
-        assert!(
-            app.side_review(24, Some(40)).files.unwrap().scroll > 0,
-            "the files scrolled"
-        );
+        assert!(app.side_review(24, 1).files.unwrap().scroll > 0, "the files scrolled");
     }
 
     /// The scroll bar API: a thumb in the caller's units (none while the list fits), the pointer

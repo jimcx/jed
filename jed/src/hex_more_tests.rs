@@ -465,7 +465,7 @@ mod inspector {
         assert!(h.rows[0].0.x >= rows.x + rows.width, "beside");
         assert_eq!(h.rows.len(), 14);
         assert_eq!(h.rows[0].0.y, rows.y + 1, "the header is above the first row");
-        assert!(line_has(&term, h.toggle, "LE"));
+        assert!(line_has(&term, h.toggle.into(), "LE"));
         assert_eq!(rows.height, g.editor.height, "the rows keep the whole height");
 
         // At 80 columns 8-byte rows and the panel don't fit side by side: it goes under them.
@@ -543,7 +543,7 @@ mod inspector {
         assert_eq!(shown(&app, &term, "u32"), "16909060");
         assert_eq!(shown(&app, &term, "u64"), "72623859790382856");
         let toggle = hit(&app).toggle;
-        assert!(line_has(&term, toggle, "BE"));
+        assert!(line_has(&term, toggle.into(), "BE"));
 
         // Alt+E (bound on a hex tab) and a click on the header flip it back and forth.
         app.test_execute(Command::HexToggleByteOrder);

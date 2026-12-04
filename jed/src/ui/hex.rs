@@ -36,5 +36,5 @@ pub fn render(
     if let Some((x, y)) = rows.cursor {
         f.set_cursor_position(Position { x, y });
     }
-    (rows.text, rows.hit)
+    (rows.text.into(), rows.hit)
 }

@@ -42,9 +42,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> PanelHits {
         super::task::paint_term(f, term, truecolor);
     }
     PanelHits {
-        tabs: view.tabs,
-        closes: view.closes,
+        tabs: view.tabs.into_iter().map(|(r, t)| (r.into(), t)).collect(),
+        closes: view.closes.into_iter().map(|(r, id)| (r.into(), id)).collect(),
         list: view.list,
-        scrollbar: view.scrollbar,
+        scrollbar: view.scrollbar.map(|(t, b)| (t, b.into())),
     }
 }

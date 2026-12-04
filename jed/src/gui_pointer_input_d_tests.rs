@@ -49,7 +49,7 @@ async fn gui_pointer_input_d_a_programs_wheel_accumulates_whole_notches() {
     let ed = frame.groups[0].editor;
     let (x, y) = (i32::from(ed.x) + 2, i32::from(ed.y) + 2);
     let send = |app: &mut App, dy: f32| {
-        let target = frame.target(app, None, x, y);
+        let target = frame.content_target(app, x, y);
         app.workspace_mouse(target, crate::mouse_target::DragPoint::None, wheel(dy), Some(gid));
     };
     // SGR wheel-up is button 64; `cat` echoes each report the program receives.

@@ -24,7 +24,7 @@ use crate::canvas::Canvas;
 use crate::diagnostics::Severity;
 use crate::editor_rows::Run;
 use crate::grouped::{self, ListState};
-use crate::layout::{self, ListHit, PanelTab, ScrollBarHit, ScrollTarget};
+use crate::layout::{self, BarHit, CellRect, ListHit, PanelTab, ScrollBarHit, ScrollTarget};
 use crate::locations::Locations;
 use crate::problems::{self, FileProblems, Problem};
 use crate::scrollbar::{Scroll, Scrollable};
@@ -56,7 +56,7 @@ pub fn task_mark(status: &Status) -> (String, &'static str) {
 /// and the shown tab's scroll bar. All rects in the panel's own cells.
 #[derive(Debug, Clone)]
 pub struct PanelView {
-    pub area: Rect,
+    pub area: CellRect,
     /// The area's background (`panel`).
     pub base: Style,
     /// One entry per row of the area; runs in increasing column order (`Run::col` from the
@@ -64,18 +64,18 @@ pub struct PanelView {
     /// (below-tabs fill and scroll bar), not the terminal.
     pub rows: Vec<Vec<Run>>,
     /// Each tab's rect and which tab.
-    pub tabs: Vec<(Rect, PanelTab)>,
+    pub tabs: Vec<(CellRect, PanelTab)>,
     /// Task tabs' close buttons (`×`).
-    pub closes: Vec<(Rect, RunId)>,
+    pub closes: Vec<(CellRect, RunId)>,
     /// The shown list (Problems or Locations), when a list tab is shown.
     pub list: Option<ListHit>,
     /// A task tab's terminal grid, when one is shown.
     pub term: Option<TermRows>,
     /// A task tab's info line (the scrolled-back note, else its command and cwd) and the rect it
     /// was drawn in.
-    pub info: Option<(String, Rect)>,
+    pub info: Option<(String, CellRect)>,
     /// The shown tab's scroll bar (the list's last column, or the task's).
-    pub scrollbar: Option<(ScrollTarget, ScrollBarHit)>,
+    pub scrollbar: Option<(ScrollTarget, BarHit)>,
 }
 
 /// Everything `panel_view` needs from the app, borrowed.
@@ -141,7 +141,7 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
     let mut out = Canvas::new(area);
     out.set_style(area, base);
     let mut view = PanelView {
-        area,
+        area: area.into(),
         base,
         rows: Vec::new(),
         tabs: Vec::new(),
@@ -194,7 +194,7 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
                 .0;
         }
         view.tabs.push((
-            Rect {
+            CellRect {
                 x: start,
                 y: tabs_y,
                 width: x - start,
@@ -226,7 +226,7 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
                 .0;
         }
         view.tabs.push((
-            Rect {
+            CellRect {
                 x: start,
                 y: tabs_y,
                 width: x - start,
@@ -236,7 +236,7 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
         ));
         if x + 1 < end {
             out.set_stringn(x + 1, tabs_y, "×", 1, dim);
-            view.closes.push((Rect::new(x + 1, tabs_y, 1, 1), run.id));
+            view.closes.push((CellRect::new(x + 1, tabs_y, 1, 1), run.id));
             x += 2;
         }
         x += 2;
@@ -309,10 +309,10 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
                 let w = (note.width() as u16).min(info.width - 4);
                 let nx = info.x + info.width - w - 1;
                 out.set_stringn(nx, info.y, &note, w as usize, base.patch(theme.neutral("panel.dim")));
-                view.info = Some((note, Rect::new(nx, info.y, w, 1)));
+                view.info = Some((note, CellRect::new(nx, info.y, w, 1)));
             }
             view.term = Some(term);
-            view.scrollbar = Some((ScrollTarget::Panel(PanelTab::Task(id)), bar));
+            view.scrollbar = Some((ScrollTarget::Panel(PanelTab::Task(id)), bar.into()));
             view.rows = out.runs(base);
             return view;
         }
@@ -328,7 +328,7 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
                 root,
             );
             view.list = Some(list);
-            view.scrollbar = bar.map(|b| (ScrollTarget::Panel(PanelTab::Locations), b));
+            view.scrollbar = bar.map(|b| (ScrollTarget::Panel(PanelTab::Locations), b.into()));
             view.rows = out.runs(base);
             return view;
         }
@@ -342,7 +342,10 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
             list.width.saturating_sub(3) as usize,
             dim,
         );
-        view.list = Some(ListHit { list, rows: Vec::new() });
+        view.list = Some(ListHit {
+            list: list.into(),
+            rows: Vec::new(),
+        });
         view.rows = out.runs(base);
         return view;
     }
@@ -362,7 +365,7 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
             base,
             theme,
         );
-        view.scrollbar = Some((ScrollTarget::Panel(PanelTab::Problems), bar));
+        view.scrollbar = Some((ScrollTarget::Panel(PanelTab::Problems), bar.into()));
     }
     let selection = if focused {
         theme.neutral("list.active")
@@ -431,7 +434,10 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
         .iter()
         .map(|&(i, offset)| (files[i].path.to_path_buf(), offset))
         .collect();
-    view.list = Some(ListHit { list, rows });
+    view.list = Some(ListHit {
+        list: list.into(),
+        rows,
+    });
     view.rows = out.runs(base);
     view
 }
@@ -458,7 +464,13 @@ fn locations_list(
             list.width.saturating_sub(3) as usize,
             dim,
         );
-        return (ListHit { list, rows: Vec::new() }, None);
+        return (
+            ListHit {
+                list: list.into(),
+                rows: Vec::new(),
+            },
+            None,
+        );
     };
     let mut list = list;
     let bar = take_column(&mut list);
@@ -520,7 +532,13 @@ fn locations_list(
         .iter()
         .map(|&(i, offset)| (files[i].path.clone(), offset))
         .collect();
-    (ListHit { list, rows }, bar)
+    (
+        ListHit {
+            list: list.into(),
+            rows,
+        },
+        bar,
+    )
 }
 
 struct Styles {

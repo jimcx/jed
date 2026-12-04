@@ -1,15 +1,19 @@
 //! The editor's popups (hover, completion list, code actions, the quick diff peek and the tab
 //! tooltip) as native gpui elements: the app's content (`jed::gui::HoverContent`, `ListContent`,
 //! `PeekContent`) laid out in the UI font and sized/placed here from its model anchor (a
-//! `ByteIdx`'s cell in a group's editor area, a peek's line, a tab's pixel bounds). Each element
-//! resolves its own presses to the `MouseTarget` the TUI's hit map gives (`Hover`, `Completion`,
-//! `CodeActions`, `QuickDiff`) and sends it through `App::mouse_on`; a move over it sends the
-//! popup's target (so a mouse-rest hover stays open while the pointer is on it) and the wheel
-//! scrolls it. The lightbulb stays a painted glyph in the editor (its gutter cell is the core's).
+//! `ByteIdx`'s cell in a group's editor area, a peek's line, a tab's pixel bounds), sizes from
+//! `style.rs`. Each element resolves its own presses to the `MouseTarget` the TUI's hit map
+//! gives (`Hover`, `Completion`, `CodeActions`, `QuickDiff`) and sends it through
+//! `App::mouse_on`, its release too (unless it ends a drag, so the text under it doesn't take
+//! it); a move over it sends the popup's target (so a mouse-rest hover stays open while the
+//! pointer is on it) and the wheel scrolls it. The hover's lines wrap at its box's width:
+//! `hover_rows` tells `App::fill_popups` how many rows each takes, and the hover scrolls by those
+//! rows, each `UI_ROW_H` tall. The lightbulb stays a painted glyph in the editor (its gutter
+//! cells are the core's, hit-tested by `Frame`).
 
 use gpui::{
     AnyElement, Bounds, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    Styled, StyledText, TextRun, div, px,
+    SharedString, Styled, StyledText, TextRun, anchored, div, point, px,
 };
 use jed::gui::{
     Chrome, EditorPopups, HoverContent, HoverLine, ListContent, MouseTarget, PEEK_CLOSE, PEEK_STAGE, PeekContent,
@@ -17,13 +21,55 @@ use jed::gui::{
 };
 
 use crate::editor::{GroupGeom, Metrics, scroll_lines};
-use crate::overlay::Ui;
+use crate::overlay::{Piece, Pieces, Ui, box_height, record, record_box};
 use crate::root::Root;
 use crate::side::{colors, painted};
 use crate::style;
 
-/// How many hover lines the GUI shows at once.
-pub(crate) const HOVER_ROWS: usize = 14;
+/// A popup's width: `max` at most, else the group's `area_w` less `POPUP_EDGE`, at least `min`.
+fn popup_width(max: f32, min: f32, area_w: Pixels) -> Pixels {
+    px(max).min((area_w - px(style::POPUP_EDGE)).max(px(min)))
+}
+
+/// The hover's width in a group `area_w` wide.
+fn hover_width(area_w: Pixels) -> Pixels {
+    popup_width(style::HOVER_MAX_W, style::POPUP_MIN_W, area_w)
+}
+
+/// The width the hover's lines wrap to in a group `area_w` wide (inside its padding and border).
+pub fn hover_text_width(area_w: Pixels) -> Pixels {
+    hover_width(area_w) - px(2. * (style::BOX_PAD + style::BOX_BORDER))
+}
+
+/// How many rows a hover line's `text` wraps into at `width` in the UI font (bold for a
+/// heading), as the hover's `StyledText` wraps it: what `App::fill_popups` scrolls the hover by.
+pub fn hover_rows(system: &gpui::WindowTextSystem, ui: &Ui, text: &str, heading: bool, width: Pixels) -> usize {
+    if text.is_empty() {
+        return 1;
+    }
+    let font = if heading {
+        ui.font.clone().bold()
+    } else {
+        ui.font.clone()
+    };
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    system
+        .shape_text(SharedString::from(text.to_string()), ui.size, &[run], Some(width), None)
+        .map_or(1, |lines| {
+            lines
+                .iter()
+                .map(|l| l.wrap_boundaries().len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+}
 
 /// A run's colour: its theme key patched over the popup's chrome, else the chrome's text.
 fn key_color(theme: &Theme, chrome: &Chrome, key: Option<&str>, fallback: Hsla) -> Hsla {
@@ -54,9 +100,23 @@ fn press(root: Entity<Root>, target: MouseTarget) -> impl Fn(&gpui::MouseDownEve
         let root = root.clone();
         let target = target.clone();
         root.update(cx, |root, cx| {
-            root.popup_press(target, ev.position, ev.click_count as u8, cx);
+            root.popup_press(target, ev.click_count as u8, cx);
         });
         cx.stop_propagation();
+    }
+}
+
+/// A release over `target` from the popup element: the popup's, unless it ends a drag.
+fn released(
+    root: Entity<Root>,
+    target: MouseTarget,
+) -> impl Fn(&gpui::MouseUpEvent, &mut gpui::Window, &mut gpui::App) {
+    move |_ev, _w, cx| {
+        let root = root.clone();
+        let target = target.clone();
+        if root.update(cx, |root, cx| root.popup_release(target, cx)) {
+            cx.stop_propagation();
+        }
     }
 }
 
@@ -126,6 +186,33 @@ fn placed(
     }
 }
 
+/// A popup box in the UI font: `width` wide, its fill, border and padding, a column of rows
+/// `gap` apart, opaque to the pointer. It does not clip (its rows clip themselves and it is as
+/// tall as they are): gpui hit-tests a clipping box inside its border, and a press on the border
+/// must be the popup's too.
+fn popup_box(ui: &Ui, colors: (Hsla, Option<Hsla>), border: Hsla, width: Pixels, gap: f32) -> gpui::Div {
+    opaque(painted(
+        div()
+            .w(width)
+            .rounded(px(style::BOX_RADIUS))
+            .border_1()
+            .border_color(border)
+            .flex()
+            .flex_col()
+            .p(px(style::BOX_PAD))
+            .gap(px(gap)),
+        colors,
+    ))
+    .font(ui.font.clone())
+    .text_size(ui.size)
+    .line_height(ui.line_height)
+}
+
+/// The "…" row marking rows cut above or below.
+fn ellipsis(row_h: Pixels, color: Hsla) -> gpui::Div {
+    div().h(row_h).flex().items_center().text_color(color).child("…")
+}
+
 /// The popup elements over the editor element whose top left is `origin` and whose bounds is
 /// `bounds`; `metrics` maps the anchor cells to pixels.
 #[allow(clippy::too_many_arguments)]
@@ -137,6 +224,7 @@ pub fn elements(
     ui: &Ui,
     metrics: &Metrics,
     root: Entity<Root>,
+    pieces: &Pieces,
     origin: Point<Pixels>,
     bounds: Bounds<Pixels>,
     tabs_at_bottom: bool,
@@ -150,87 +238,72 @@ pub fn elements(
             )
             - origin
     };
+    let area_of = |g: &GroupGeom| Bounds::new(g.rect.origin - origin, g.rect.size);
     let row_h = ui.row();
     if let Some(h) = &popups.hover
         && let Some(g) = groups.iter().find(|g| g.id == h.group)
     {
         let at = anchor(g, h.cell);
-        let area = Bounds::new(g.rect.origin - origin, g.rect.size);
-        let width = px(style::HOVER_MAX_W)
-            .min((g.rect.size.width - px(16.)).max(px(160.)))
-            .min(px(style::HOVER_MAX_W));
-        let (fg, bg, border) = box_colors(theme, &h.content.chrome);
-        let shown = h.content.lines.len().saturating_sub(h.content.top).min(HOVER_ROWS);
-        let height = row_h * shown as f32 + px(2. * style::BOX_PAD) + px(2. * style::BOX_BORDER);
+        let area = area_of(g);
+        let content = &h.content;
+        let width = hover_width(g.rect.size.width);
+        let (fg, bg, border) = box_colors(theme, &content.chrome);
+        let marks = usize::from(content.more_above) + usize::from(content.more_below);
+        let height = box_height(content.rows + marks, 0.);
         let (top, above) = place_vertical(at.y, metrics.line_height, height, area);
-        let mut b = opaque(painted(
-            div()
-                .w(width)
-                .rounded(px(style::BOX_RADIUS))
-                .border_1()
-                .border_color(border)
-                .flex()
-                .flex_col()
-                .p(px(style::BOX_PAD))
-                .gap(px(2.))
-                .overflow_hidden(),
-            (fg, bg),
-        ))
-        .font(ui.font.clone())
-        .text_size(ui.size)
-        .line_height(ui.line_height);
+        // Every wrapped row is a box row tall, so the rows scroll by whole rows.
+        let mut b = popup_box(ui, (fg, bg), border, width, 0.).line_height(row_h);
+        b = record_box(b, pieces, Piece::Hover);
         let target = MouseTarget::Hover { link: false };
         b = b.on_mouse_down(MouseButton::Left, press(root.clone(), target.clone()));
+        b = b.on_mouse_up(MouseButton::Left, released(root.clone(), target.clone()));
         b = b.on_mouse_move(moved(root.clone(), target.clone()));
-        b = b.on_scroll(wheel(root.clone(), target, ui.size, ui.line_height));
-        if h.content.more_above {
-            b = b.child(div().text_color(border).child("…"));
+        b = b.on_scroll(wheel(root.clone(), target, ui.size, row_h));
+        if content.more_above {
+            b = b.child(ellipsis(row_h, border));
         }
-        for line in h.content.lines.iter().skip(h.content.top).take(HOVER_ROWS) {
-            let mut row = hover_line(theme, ui, &h.content, line, fg);
+        // The shown rows: the lines from the first one's `skip`th row, clipped to `rows`.
+        let mut lines = div().relative().top(-(row_h * content.skip as f32)).flex().flex_col();
+        for line in &content.lines {
+            let mut row = hover_line(theme, ui, content, line, fg, row_h);
             if line.link {
                 let link = MouseTarget::Hover { link: true };
-                row = row
+                row = record(row, pieces, Piece::HoverLink)
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, press(root.clone(), link.clone()))
                     .on_mouse_move(moved(root.clone(), link));
             }
-            b = b.child(row);
+            lines = lines.child(row);
         }
-        if h.content.more_below {
-            b = b.child(div().text_color(border).child("…"));
+        b = b.child(
+            div()
+                .flex_none()
+                .h(row_h * content.rows as f32)
+                .overflow_hidden()
+                .child(lines),
+        );
+        if content.more_below {
+            b = b.child(ellipsis(row_h, border));
         }
         out.push(placed(b, at.x, top, above, width, area, bounds.size.height).into_any_element());
     }
-    if let Some(c) = &popups.completion
-        && let Some(g) = groups.iter().find(|g| g.id == c.group)
-    {
-        out.push(list(
-            theme,
-            ui,
-            &c.content,
-            anchor(g, c.cell),
-            metrics,
-            Bounds::new(g.rect.origin - origin, g.rect.size),
-            root.clone(),
-            bounds.size.height,
-            true,
-        ));
-    }
-    if let Some(c) = &popups.code_actions
-        && let Some(g) = groups.iter().find(|g| g.id == c.group)
-    {
-        out.push(list(
-            theme,
-            ui,
-            &c.content,
-            anchor(g, c.cell),
-            metrics,
-            Bounds::new(g.rect.origin - origin, g.rect.size),
-            root.clone(),
-            bounds.size.height,
-            false,
-        ));
+    for (pop, completion) in [(&popups.completion, true), (&popups.code_actions, false)] {
+        if let Some(c) = pop
+            && let Some(g) = groups.iter().find(|g| g.id == c.group)
+        {
+            out.push(list(
+                theme,
+                ui,
+                &c.content,
+                anchor(g, c.cell),
+                metrics,
+                area_of(g),
+                root.clone(),
+                pieces,
+                bounds.size.height,
+                completion,
+            ));
+        }
     }
     if let Some(p) = &popups.peek
         && let Some(g) = groups.iter().find(|g| g.id == p.group)
@@ -241,8 +314,9 @@ pub fn elements(
             &p.content,
             anchor(g, p.cell),
             metrics,
-            Bounds::new(g.rect.origin - origin, g.rect.size),
+            area_of(g),
             root.clone(),
+            pieces,
             bounds.size.height,
         ));
     }
@@ -251,18 +325,16 @@ pub fn elements(
         && let Some(tab) = g.tabs.iter().find(|tab| tab.index == t.index)
     {
         let (fg, bg, _) = box_colors(theme, &jed::gui::HOVER);
+        // Under the bar (above a bar at the bottom), from the tab's left, moved left to stay in
+        // the window (in window pixels: `anchored` places it there).
         let y = if tabs_at_bottom {
-            g.bar.origin.y - origin.y - row_h
+            g.bar.origin.y - row_h
         } else {
-            g.bar.origin.y + g.bar.size.height - origin.y
+            g.bar.origin.y + g.bar.size.height
         };
-        let x = (tab.bounds.origin.x - origin.x).max(px(0.));
-        let b = painted(
+        let tip = painted(
             div()
-                .absolute()
-                .left(x)
-                .top(y)
-                .px(px(6.))
+                .px(px(style::BUTTON_PAD))
                 .h(row_h)
                 .flex()
                 .items_center()
@@ -275,16 +347,28 @@ pub fn elements(
         .font(ui.font.clone())
         .text_size(ui.size)
         .line_height(ui.line_height);
-        out.push(b.into_any_element());
+        let tip = record(tip, pieces, Piece::TabTip);
+        out.push(
+            anchored()
+                .position(point(tab.bounds.origin.x, y))
+                .snap_to_window()
+                .child(tip)
+                .into_any_element(),
+        );
     }
     out
 }
 
-/// One hover line: a 1 px rule, or its runs shaped (wrapping to the box's width).
-fn hover_line(theme: &Theme, ui: &Ui, content: &HoverContent, line: &HoverLine, fg: Hsla) -> gpui::Div {
+/// One hover line: a 1 px rule centred in its row, or its runs shaped, wrapping to the box's
+/// width in `row_h` rows.
+fn hover_line(theme: &Theme, ui: &Ui, content: &HoverContent, line: &HoverLine, fg: Hsla, row_h: Pixels) -> gpui::Div {
     if line.rule {
         let (_, _, border) = box_colors(theme, &content.chrome);
-        return div().h(px(1.)).w_full().bg(border);
+        return div()
+            .h(row_h)
+            .flex()
+            .items_center()
+            .child(div().h(px(1.)).w_full().bg(border));
     }
     let mut text = String::new();
     let mut runs = Vec::new();
@@ -317,62 +401,58 @@ fn list(
     metrics: &Metrics,
     area: Bounds<Pixels>,
     root: Entity<Root>,
+    pieces: &Pieces,
     parent_height: Pixels,
     completion: bool,
 ) -> AnyElement {
-    let width = px(style::POPUP_MAX_W)
-        .min((area.size.width - px(16.)).max(px(120.)))
-        .min(px(style::POPUP_MAX_W));
+    let width = popup_width(style::POPUP_MAX_W, style::LIST_MIN_W, area.size.width);
     let (fg, bg, border) = box_colors(theme, &content.chrome);
     let row_h = ui.row();
-    let height = row_h * content.rows.len() as f32 + px(2. * style::BOX_PAD) + px(2. * style::BOX_BORDER);
+    let marks = usize::from(content.more_above) + usize::from(content.more_below);
+    let height = box_height(content.rows.len() + marks, style::LIST_ROW_GAP);
     let (top, above) = place_vertical(at.y, metrics.line_height, height, area);
     let target = if completion {
         MouseTarget::Completion { row: None }
     } else {
         MouseTarget::CodeActions { row: None }
     };
-    let mut b = opaque(painted(
-        div()
-            .w(width)
-            .rounded(px(style::BOX_RADIUS))
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .p(px(style::BOX_PAD))
-            .gap(px(1.))
-            .overflow_hidden(),
-        (fg, bg),
-    ))
-    .font(ui.font.clone())
-    .text_size(ui.size)
-    .line_height(ui.line_height)
-    .on_mouse_down(MouseButton::Left, press(root.clone(), target.clone()))
-    .on_mouse_move(moved(root.clone(), target.clone()))
-    .on_scroll(wheel(root.clone(), target, ui.size, ui.line_height));
+    let mut b = popup_box(ui, (fg, bg), border, width, style::LIST_ROW_GAP)
+        .on_mouse_down(MouseButton::Left, press(root.clone(), target.clone()))
+        .on_mouse_up(MouseButton::Left, released(root.clone(), target.clone()))
+        .on_mouse_move(moved(root.clone(), target.clone()))
+        .on_scroll(wheel(root.clone(), target, ui.size, ui.line_height));
+    b = record_box(
+        b,
+        pieces,
+        if completion {
+            Piece::Completion
+        } else {
+            Piece::CodeActions
+        },
+    );
     if content.more_above {
-        b = b.child(div().h(row_h).flex().items_center().text_color(border).child("…"));
+        b = b.child(ellipsis(row_h, border));
     }
+    let sel_bg = content
+        .chrome
+        .selected
+        .and_then(|k| colors(theme, &[content.chrome.background, content.chrome.foreground, k]).1);
     for (r, row) in content.rows.iter().enumerate() {
-        let selected = row.selected;
-        let sel_bg = content
-            .chrome
-            .selected
-            .and_then(|k| colors(theme, &[content.chrome.background, content.chrome.foreground, k]).1);
         let mut line = div()
             .id(("popup-row", r))
             .h(row_h)
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.))
-            .px(px(4.))
-            .rounded(px(2.))
+            .gap(px(style::PIECE_GAP))
+            .px(px(style::ROW_PAD))
+            .rounded(px(style::ROW_RADIUS))
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer();
-        if selected && let Some(sel_bg) = sel_bg {
+        if row.selected
+            && let Some(sel_bg) = sel_bg
+        {
             line = line.bg(sel_bg);
         }
         if let Some(mark) = &row.mark {
@@ -387,18 +467,24 @@ fn list(
             line = line.child(run_el(theme, &content.chrome, detail, fg));
         }
         let index = content.top + r;
-        let target = if completion {
-            MouseTarget::Completion { row: Some(index) }
+        let (target, piece) = if completion {
+            (
+                MouseTarget::Completion { row: Some(index) },
+                Piece::CompletionRow(index),
+            )
         } else {
-            MouseTarget::CodeActions { row: Some(index) }
+            (
+                MouseTarget::CodeActions { row: Some(index) },
+                Piece::CodeActionRow(index),
+            )
         };
-        line = line
+        line = record(line, pieces, piece)
             .on_mouse_down(MouseButton::Left, press(root.clone(), target.clone()))
             .on_mouse_move(moved(root.clone(), target));
         b = b.child(line);
     }
     if content.more_below {
-        b = b.child(div().h(row_h).flex().items_center().text_color(border).child("…"));
+        b = b.child(ellipsis(row_h, border));
     }
     // Below, the box starts under the anchor's row; above, its bottom ends at the row's top.
     placed(b, at.x, top, above, width, area, parent_height).into_any_element()
@@ -414,6 +500,24 @@ fn run_el(theme: &Theme, chrome: &Chrome, run: &PopupRun, fg: Hsla) -> gpui::Div
         .child(run.text.clone())
 }
 
+/// A peek title button: its label, pressing `part`.
+fn peek_button(
+    root: &Entity<Root>,
+    id: &'static str,
+    label: &'static str,
+    part: PeekPart,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(px(style::BUTTON_PAD))
+        .rounded(px(style::ROW_RADIUS))
+        .cursor_pointer()
+        .child(label)
+        .on_mouse_down(MouseButton::Left, press(root.clone(), MouseTarget::QuickDiff(part)))
+        .on_mouse_move(moved(root.clone(), MouseTarget::QuickDiff(part)))
+}
+
 /// The gutter's quick diff peek element.
 #[allow(clippy::too_many_arguments)]
 fn peek(
@@ -424,39 +528,30 @@ fn peek(
     metrics: &Metrics,
     area: Bounds<Pixels>,
     root: Entity<Root>,
+    pieces: &Pieces,
     parent_height: Pixels,
 ) -> AnyElement {
-    let width = px(style::PEEK_MAX_W)
-        .min((area.size.width - px(16.)).max(px(160.)))
-        .min(px(style::PEEK_MAX_W));
+    let width = popup_width(style::PEEK_MAX_W, style::POPUP_MIN_W, area.size.width);
     let (fg, bg, border) = box_colors(theme, &content.chrome);
     let row_h = ui.row();
-    let height = row_h * content.rows.len() as f32 + px(2. * style::BOX_PAD) + px(2. * style::BOX_BORDER) + row_h;
+    let height = box_height(1 + content.rows.len() + usize::from(content.more), style::LIST_ROW_GAP);
     let (top, above) = place_vertical(at.y, metrics.line_height, height, area);
     let body = MouseTarget::QuickDiff(PeekPart::Body);
-    let mut b = opaque(painted(
-        div()
-            .w(width)
-            .rounded(px(style::BOX_RADIUS))
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .p(px(style::BOX_PAD))
-            .gap(px(1.))
-            .overflow_hidden(),
-        (fg, bg),
-    ))
-    .font(ui.font.clone())
-    .text_size(ui.size)
-    .line_height(ui.line_height)
-    .on_mouse_down(MouseButton::Left, press(root.clone(), body.clone()))
-    .on_mouse_move(moved(root.clone(), body.clone()))
-    .on_scroll(wheel(root.clone(), body, ui.size, ui.line_height));
+    let mut b = popup_box(ui, (fg, bg), border, width, style::LIST_ROW_GAP)
+        .on_mouse_down(MouseButton::Left, press(root.clone(), body.clone()))
+        .on_mouse_up(MouseButton::Left, released(root.clone(), body.clone()))
+        .on_mouse_move(moved(root.clone(), body.clone()))
+        .on_scroll(wheel(root.clone(), body, ui.size, ui.line_height));
+    b = record_box(b, pieces, Piece::Peek);
     // The title row: what changed, the Stage button and the close button.
     let title = key_color(theme, &content.chrome, Some("quickDiff.title"), fg);
     let action = key_color(theme, &content.chrome, Some("quickDiff.action"), fg);
-    let mut head = div().h(row_h).flex().flex_row().items_center().gap(px(6.));
+    let mut head = div()
+        .h(row_h)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(style::PIECE_GAP));
     head = head.child(
         div()
             .flex_1()
@@ -465,35 +560,10 @@ fn peek(
             .text_color(title)
             .child(content.title.clone()),
     );
-    head = head.child(
-        div()
-            .id("peek-stage")
-            .flex_none()
-            .px(px(6.))
-            .rounded(px(2.))
-            .text_color(action)
-            .cursor_pointer()
-            .child(PEEK_STAGE)
-            .on_mouse_down(
-                MouseButton::Left,
-                press(root.clone(), MouseTarget::QuickDiff(PeekPart::Stage)),
-            )
-            .on_mouse_move(moved(root.clone(), MouseTarget::QuickDiff(PeekPart::Stage))),
-    );
-    head = head.child(
-        div()
-            .id("peek-close")
-            .flex_none()
-            .px(px(6.))
-            .rounded(px(2.))
-            .cursor_pointer()
-            .child(PEEK_CLOSE)
-            .on_mouse_down(
-                MouseButton::Left,
-                press(root.clone(), MouseTarget::QuickDiff(PeekPart::Close)),
-            )
-            .on_mouse_move(moved(root.clone(), MouseTarget::QuickDiff(PeekPart::Close))),
-    );
+    let stage = peek_button(&root, "peek-stage", PEEK_STAGE, PeekPart::Stage).text_color(action);
+    head = head.child(record(stage, pieces, Piece::PeekStage));
+    let close = peek_button(&root, "peek-close", PEEK_CLOSE, PeekPart::Close);
+    head = head.child(record(close, pieces, Piece::PeekClose));
     b = b.child(head);
     for (i, row) in content.rows.iter().enumerate() {
         let key = if row.added {
@@ -510,7 +580,7 @@ fn peek(
             .w_full()
             .flex()
             .items_center()
-            .px(px(4.))
+            .px(px(style::ROW_PAD))
             .whitespace_nowrap()
             .overflow_hidden()
             .bg(bgc)
@@ -523,7 +593,7 @@ fn peek(
         b = b.child(line);
     }
     if content.more {
-        b = b.child(div().h(row_h).flex().items_center().text_color(border).child("…"));
+        b = b.child(ellipsis(row_h, border));
     }
     placed(b, at.x, top, above, width, area, parent_height).into_any_element()
 }

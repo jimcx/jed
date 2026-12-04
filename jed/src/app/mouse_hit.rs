@@ -152,7 +152,7 @@ impl App {
                 .hits
                 .dividers
                 .get(i)
-                .map_or(MouseTarget::Nothing, |d| MouseTarget::Divider(d.id())),
+                .map_or(MouseTarget::Nothing, |d| MouseTarget::Divider(d.id.clone())),
             Hit::Tab(g, i) => MouseTarget::Tab(g, i),
             Hit::TabClose(g, i) => MouseTarget::TabClose(g, i),
             Hit::TabBar(g) => MouseTarget::TabBar(g),
@@ -434,7 +434,11 @@ impl App {
                 Hit::PanelBorder | Hit::TerminalBorder | Hit::HistoryDivider | Hit::FileHistoryDivider => {
                     Pointer::RowResize
                 }
-                Hit::Divider(i) => self.hits.dividers.get(i).map_or(Pointer::Default, |d| divider(d.dir)),
+                Hit::Divider(i) => self
+                    .hits
+                    .dividers
+                    .get(i)
+                    .map_or(Pointer::Default, |d| divider(d.id.dir)),
                 Hit::Editor(g) => self.text_pointer_if(self.editor_text_at(g, p)),
                 Hit::SidePanel if self.review_divider_at(p) => Pointer::RowResize,
                 Hit::SidePanel => {
@@ -634,7 +638,7 @@ impl App {
                 .hits
                 .dividers
                 .iter()
-                .find(|d| d.id() == id)
+                .find(|d| d.id == id)
                 .map_or(DragPoint::None, |d| DragPoint::Divider(d.ratio_at(x, y))),
             Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column => {
                 DragPoint::Text(self.text_point(self.groups.active, x, y, true))

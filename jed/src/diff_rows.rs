@@ -32,7 +32,7 @@ use crate::canvas::Canvas;
 use crate::diff_view::{self, DiffTab, Kind, Lines, Row};
 use crate::editor_rows::Run;
 use crate::git::stage::Side;
-use crate::layout::{BlockHit, DiffHit};
+use crate::layout::{BlockHit, CellRect, DiffHit};
 use crate::review_blocks::{self, BlockLine, Kind as BlockKind, Spot};
 use crate::search::Matcher;
 use crate::syntax::Span;
@@ -55,7 +55,7 @@ const COMMENT: &str = " + Comment ";
 /// What `diff_rows` lays out: the rows of the area (the header first), the caret and the hit data.
 #[derive(Debug, Clone)]
 pub struct DiffRows {
-    pub area: Rect,
+    pub area: crate::layout::CellRect,
     /// The area's background and default colours.
     pub base: Style,
     /// One entry per row of the area, its runs in increasing column order (`Run::col` from the
@@ -83,7 +83,7 @@ pub fn diff_rows(
     let (hit, cursor) = lay_out(&mut canvas, area, d, theme, tab_width, focused, find, now, blame);
     let base = theme.neutral("editor");
     DiffRows {
-        area,
+        area: area.into(),
         base,
         rows: canvas.runs(base),
         cursor: cursor.map(|p| (p.x, p.y)),
@@ -242,7 +242,7 @@ fn lay_out(
         height: area.height - 1,
         ..area
     };
-    hit.rows = body;
+    hit.rows = body.into();
 
     // The header: the sides' titles over their columns, the number of changes at the right.
     let header = theme.neutral("diffEditor.header");
@@ -290,7 +290,7 @@ fn lay_out(
             ow as usize,
             header.patch(theme.neutral("quickDiff.action")),
         );
-        hit.open_file = Some(rect);
+        hit.open_file = Some(rect.into());
         let rw = RESTORE.width() as u16;
         if d.pair.snapshot().is_some() && rect.x >= area.x + rw + 20 {
             let r = Rect::new(rect.x - rw, area.y, rw, 1);
@@ -301,7 +301,7 @@ fn lay_out(
                 rw as usize,
                 header.patch(theme.neutral("diffEditor.revertAction")),
             );
-            hit.restore = Some(r);
+            hit.restore = Some(r.into());
         }
         let vw = OPEN_VERSION.width() as u16;
         if matches!(d.pair.right, crate::diff_view::Text::Commit(_)) && rect.x >= area.x + vw + 20 {
@@ -313,7 +313,7 @@ fn lay_out(
                 vw as usize,
                 header.patch(theme.neutral("quickDiff.action")),
             );
-            hit.open_version = Some(r);
+            hit.open_version = Some(r.into());
         }
     }
 
@@ -426,7 +426,7 @@ fn lay_out(
                     Some(b) if b.thread == t && b.rect.y + b.rect.height == y => b.rect.height += 1,
                     _ => hit.blocks.push(BlockHit {
                         thread: t,
-                        rect: Rect::new(x, y, w, 1),
+                        rect: CellRect::new(x, y, w, 1),
                         toggle: None,
                         first: offset,
                     }),
@@ -435,7 +435,7 @@ fn lay_out(
                     let cols = review_blocks::toggle_cols(block_width);
                     let tw = (cols.end.min(w as usize)).saturating_sub(cols.start) as u16;
                     if let Some(b) = hit.blocks.last_mut() {
-                        b.toggle = Some(Rect::new(x + cols.start as u16, y, tw, 1));
+                        b.toggle = Some(CellRect::new(x + cols.start as u16, y, tw, 1));
                     }
                 }
                 continue;
@@ -563,7 +563,7 @@ fn lay_out(
                     for dx in 0..cells {
                         out.style_cell(x + dx, y, hash);
                     }
-                    hit.blame_hash = Some((Rect::new(x, y, cells, 1), id.to_string()));
+                    hit.blame_hash = Some((CellRect::new(x, y, cells, 1), id.to_string()));
                 }
             }
         }
@@ -597,7 +597,7 @@ fn lay_out(
             if end - start > w + 12 {
                 let rect = Rect::new(end - w, y, w, 1);
                 out.set_stringn(rect.x, y, COMMENT, w as usize, theme.neutral("review.composer.button"));
-                hit.comment = Some(rect);
+                hit.comment = Some(rect.into());
             }
         }
         // The change's buttons on its first row: Stage / Unstage at the row's right end; Revert
@@ -612,7 +612,7 @@ fn lay_out(
             if body.width > w + 24 {
                 let rect = Rect::new(body.x + body.width - w, y, w, 1);
                 out.set_stringn(rect.x, y, label, w as usize, theme.neutral("quickDiff.action"));
-                hit.buttons.push((rect, k));
+                hit.buttons.push((rect.into(), k));
                 // The button covers the line's last columns (the right side's): scrolling
                 // reaches past them.
                 widest = widest.max(under.0 + w as usize);
@@ -625,7 +625,7 @@ fn lay_out(
             };
             if let Some(rect) = revert {
                 out.set_stringn(rect.x, y, REVERT, rw as usize, theme.neutral("diffEditor.revertAction"));
-                hit.reverts.push((rect, k));
+                hit.reverts.push((rect.into(), k));
                 // Side by side over the left side's end; inline left of Stage, over both.
                 let over = if inline { w + rw + 1 } else { rw };
                 widest = widest.max(under.1 + over as usize);
@@ -652,7 +652,7 @@ fn lay_out(
                 for (x, label, to_right) in [(right_x, TO_RIGHT, true), (left_x, TO_LEFT, false)] {
                     let rect = Rect::new(x, y, aw, 1);
                     out.set_stringn(x, y, label, aw as usize, key);
-                    hit.moves.push((rect, k, to_right));
+                    hit.moves.push((rect.into(), k, to_right));
                 }
                 // Over the end of the line under them: inline both lines', else the left side's.
                 let over = if inline { 2 * aw + 1 } else { 2 * aw };

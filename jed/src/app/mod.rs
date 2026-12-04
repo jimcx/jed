@@ -80,7 +80,6 @@ mod tools;
 mod touch;
 mod workspace_search;
 
-pub use gui::bar_target;
 pub use gui::{
     ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupContentFrame, GroupHits, GroupLayout,
     GroupLayouts, GroupRows, MarkdownView, PanelPoint, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools,

@@ -14,12 +14,13 @@ use jterm::draw::program_cursor;
 /// Paints `term` into the frame: its base fill, each run converted to ratatui, the cursor.
 pub(super) fn paint_term(f: &mut Frame, term: &TermRows, truecolor: bool) {
     let out = f.buffer_mut();
-    out.set_style(term.area, term.base.to_ratatui(truecolor));
+    let area = Rect::from(term.area);
+    out.set_style(area, term.base.to_ratatui(truecolor));
     for (i, row) in term.rows.iter().enumerate() {
-        let y = term.area.y + i as u16;
+        let y = area.y + i as u16;
         for run in row {
-            let x = term.area.x + run.col as u16;
-            let room = term.area.right().saturating_sub(x) as usize;
+            let x = area.x + run.col as u16;
+            let room = area.right().saturating_sub(x) as usize;
             out.set_stringn(x, y, &run.text, room, run.style.to_ratatui(truecolor));
         }
     }

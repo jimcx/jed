@@ -11,12 +11,11 @@ use gpui::{
 use jed::gui::jtui::style::Style;
 use jed::gui::{
     Button, CellRect, CursorStyle, GroupContent, GroupLayout, GroupLayouts, GroupRows, MouseTarget, PointerKind,
-    bar_target,
 };
 
 use crate::editor::{
-    AreaGeom, GroupGeom, LaidMarkdown, Metrics, TabFont, bar_target_at, cell_bounds, drop_shade, hsla, layout_tabs,
-    layout_tree, paint_cells_with, paint_tab_bar, paint_text, scroll_lines, splash_rows, split_bar,
+    AreaGeom, ChromeColors, GroupGeom, LaidMarkdown, Metrics, TabFont, bar_target_at, cell_bounds, hsla,
+    lay_group_chrome, layout_tree, paint_cells_with, paint_tab_bar, paint_text, scroll_lines, splash_rows,
 };
 use crate::root::Root;
 use crate::style;
@@ -26,15 +25,13 @@ use crate::style;
 pub struct TerminalState {
     /// The area's groups (their tab bars, content areas and hit data) and dividers.
     pub view: AreaGeom,
-    /// The area's size in cells (its border row included; the GUI tests read it).
-    #[allow(dead_code)]
-    pub size: (u16, u16),
-    /// The element's whole bounds (its top row is the border).
+    /// The element's whole bounds (its top 1 px line is the border).
     pub bounds: Bounds<Pixels>,
+    /// The border's grab band: `style::SASH_GRAB` tall, centred on the 1 px line, so it reaches
+    /// into the element above (the editor or the bottom panel) as a divider's band does.
+    pub border: Bounds<Pixels>,
     pub layouts: GroupLayouts,
     pub metrics: Metrics,
-    /// The area's top left, in window pixels.
-    pub origin: Point<Pixels>,
 }
 
 /// What the pointer is over in the terminal area: the border, a divider, a tab's close / the tab
@@ -43,7 +40,7 @@ pub(crate) fn target(app: &mut jed::gui::App, state: &TerminalState, p: Point<Pi
     if app.prompt.is_some() {
         return MouseTarget::Nothing;
     }
-    if p.y < state.origin.y + px(style::SASH_WIDTH) {
+    if state.border.contains(&p) {
         return MouseTarget::TerminalBorder;
     }
     if let Some(d) = state.view.divider_at(p) {
@@ -56,18 +53,7 @@ pub(crate) fn target(app: &mut jed::gui::App, state: &TerminalState, p: Point<Pi
         return MouseTarget::Nothing;
     };
     let (col, row) = g.content_cell(&state.metrics, p);
-    let hit = state.layouts.get(g.id);
-    if let Some((x, y)) = (col >= 0 && row >= 0).then_some((col as u16, row as u16))
-        && let Some(bars) = hit.and_then(|h| h.bars.as_ref())
-    {
-        if let Some(v) = bars.vertical.as_ref().filter(|v| v.on_track(x, y)) {
-            return bar_target(v.target, v.hit, x, y);
-        }
-        if bars.marks.as_ref().is_some_and(|m| m.at(x, y)) {
-            return MouseTarget::Nothing;
-        }
-    }
-    app.group_content_target(g.id, hit, col, row)
+    app.group_content_target(g.id, state.layouts.get(g.id), col, row)
 }
 
 /// One group as `prepaint` resolved it for `paint`.
@@ -194,22 +180,10 @@ impl Element for TerminalElement {
             .update(cx, |root, _| (root.editor_font(&system), root.app.settings.font_size));
         let metrics = Metrics::measure(window, font, font_size);
         let origin = bounds.origin;
+        let (now, reduce_motion) = (cx.background_executor().now(), cx.reduce_motion());
         let state = self.root.update(cx, |root, _| {
             let editor = root.app.theme.neutral("editor");
-            let cursor_color = root
-                .app
-                .theme
-                .neutral("editorCursor.foreground")
-                .fg
-                .or(editor.fg)
-                .map_or_else(Hsla::default, hsla);
-            let divider = root.app.theme.neutral("editorGroup.border");
-            let divider_color = divider.fg.or(divider.bg).map_or_else(Hsla::default, hsla);
-            let shade = root.app.theme.neutral("editorGroup.dropBackground");
-            let shade_color = shade
-                .bg
-                .or(shade.fg)
-                .map_or_else(Hsla::default, |c| hsla(c).opacity(0.4));
+            let colors = ChromeColors::of(&root.app.theme);
             let cursor_style = root.app.settings.cursor_style;
             let show_cursor = root.cursor_visible();
             // The top row is the border; the groups lay out below it.
@@ -227,20 +201,11 @@ impl Element for TerminalElement {
             let mut laid_groups = Vec::new();
             let mut geoms = Vec::new();
             let mut layouts = GroupLayouts::default();
-            for (id, content) in cells {
-                let (bar, content) = split_bar(content, root.app.settings.tabs_at_bottom);
-                let (cols, rows) = metrics.cells(content);
-                let (cols, rows) = (
-                    cols.min(usize::from(u16::MAX)) as u16,
-                    rows.min(usize::from(u16::MAX)) as u16,
-                );
-                let model = root.app.tab_bar_model(id).unwrap_or_default();
-                let hovered = root.tab_hover.filter(|(g, _)| *g == id).map(|(_, i)| i);
-                let reveal = root.tab_reveal.remove(&id);
-                let scroll = root.tab_scroll.get(&id).copied().unwrap_or(0.);
-                let (tabs, scroll, max_scroll, drop_x) =
-                    layout_tabs(&model, bar, &tab_font, &system, hovered, scroll, reveal);
-                root.tab_scroll.insert(id, scroll);
+            let mut animating = false;
+            for (id, area) in cells {
+                let chrome = lay_group_chrome(root, id, area, &tab_font, &system, &metrics, now, reduce_motion);
+                animating |= chrome.animating;
+                let (content, cols, rows) = (chrome.content, chrome.cols, chrome.rows);
                 let kind = root.app.group_content_kind(id).unwrap_or(GroupContent::Splash);
                 let frame = root.app.group_content(id, cols, rows, 0);
                 let mut shell = None;
@@ -264,75 +229,48 @@ impl Element for TerminalElement {
                 } else {
                     Vec::new()
                 };
-                let shade = root.app.tab_drop_zone(id).map(|side| drop_shade(content, side));
-                let (x, y) = metrics.cell_offset(origin, content.origin);
-                geoms.push(GroupGeom {
-                    id,
-                    bar,
-                    rect: content,
-                    content: kind,
-                    editor: CellRect::new(
-                        x.saturating_add(editor_cells.x),
-                        y.saturating_add(editor_cells.y),
-                        editor_cells.width,
-                        editor_cells.height,
-                    ),
-                    editor_origin: content.origin
-                        + point(
-                            metrics.advance * f32::from(editor_cells.x),
-                            metrics.line_height * f32::from(editor_cells.y),
-                        ),
-                    model,
-                    tabs,
-                    scroll,
-                    max_scroll,
-                    drop_x,
-                    shade,
-                    shell: shell.clone(),
-                    banner: None,
-                    banner_view: None,
-                });
+                let mut geom = GroupGeom::new(id, chrome, kind, editor_cells, &metrics, origin);
+                geom.shell = shell;
+                geoms.push(geom);
                 laid_groups.push(LaidGroup { id, splash, md });
             }
+            let grab = (style::SASH_GRAB - style::SASH_WIDTH) / 2.;
             let state = TerminalState {
                 view: AreaGeom {
                     groups: geoms,
                     dividers,
                 },
-                size: (
-                    (bounds.size.width / metrics.advance).floor() as u16,
-                    (bounds.size.height / metrics.line_height).floor() as u16,
-                ),
                 bounds,
+                border: Bounds::new(
+                    point(origin.x, origin.y - px(grab)),
+                    size(bounds.size.width, px(style::SASH_GRAB)),
+                ),
                 layouts,
                 metrics: metrics.clone(),
-                origin,
             };
             (
-                state,
-                laid_groups,
-                cursor_color,
-                cursor_style,
-                show_cursor,
-                divider_color,
-                shade_color,
-                editor,
+                LaidTerminal {
+                    metrics: metrics.clone(),
+                    origin,
+                    groups: laid_groups,
+                    state: Some(state),
+                    divider_color: colors.divider,
+                    shade_color: colors.shade,
+                    cursor_color: colors.cursor,
+                    cursor_style,
+                    show_cursor,
+                    editor,
+                    tab_font,
+                },
+                animating,
             )
         });
-        let (state, groups, cursor_color, cursor_style, show_cursor, divider_color, shade_color, editor) = state;
-        LaidTerminal {
-            metrics,
-            origin,
-            groups,
-            state: Some(state),
-            divider_color,
-            shade_color,
-            cursor_color,
-            cursor_style,
-            show_cursor,
-            editor,
-            tab_font,
+        let (laid, animating) = state;
+        if animating {
+            // A drop shade is easing to a new zone: draw the next frame too.
+            window.request_animation_frame();
         }
+        laid
     }
 
     fn paint(
@@ -403,14 +341,7 @@ impl Element for TerminalElement {
         }
         self.root.update(cx, |root, cx| {
             for geom in &state.view.groups {
-                paint_tab_bar(
-                    geom,
-                    &root.app.theme,
-                    &laid.tab_font,
-                    root.tab_bar_hover == Some(geom.id),
-                    window,
-                    cx,
-                );
+                paint_tab_bar(geom, &root.app.theme, &laid.tab_font, window, cx);
             }
         });
         // The state is last paint's truth for the mouse: move it into the root (no clone).

@@ -32,7 +32,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<CheatSheetHit>
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(base.patch(theme.get("dialog.border")))
-        .title(" Keyboard Cheat Sheet ")
+        .title(format!(" {} ", crate::overlay_rows::CHEAT_TITLE))
         .style(base);
     let mut inner = block.inner(rect);
     f.render_widget(block, rect);

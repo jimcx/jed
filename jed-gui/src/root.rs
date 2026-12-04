@@ -16,14 +16,14 @@ use gpui::{
 use jed::gui::crossterm::event::Event;
 use jed::gui::pos::ByteIdx;
 use jed::gui::{
-    App, Button, CellPos, CellRect, Drag, DragPoint, DropSide, EventSource, FindPart, GroupId, MouseAction,
-    MouseTarget, Pointer as MousePointer, PointerKind, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit,
-    SidePoint, TabDrop, can_dock,
+    App, Button, Drag, DragPoint, DropSide, EventSource, FindPart, GroupId, MouseAction, MouseTarget,
+    Pointer as MousePointer, PointerKind, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint,
+    TabDrop, can_dock,
 };
 use tokio::sync::Notify;
 
 use crate::dialog;
-use crate::editor::{EditorElement, Frame, GroupGeom, Metrics, TabGeom};
+use crate::editor::{EditorElement, Frame, GroupGeom, Metrics, ShadeAnim, TabGeom};
 use crate::field::{FieldKey, Fields};
 use crate::menu;
 use crate::overlay;
@@ -85,10 +85,9 @@ pub struct Root {
     pub terminal: Option<TerminalState>,
     /// What the status bar showed last, for its mouse.
     pub status: Option<StatusState>,
-    /// The terminal area's top row in the editor column's cells (its bottom band's start).
-    terminal_y: u16,
-    /// The strip the hidden terminal area would take (its own cells), for a shell drag.
-    terminal_strip: Option<CellRect>,
+    /// The band the hidden terminal area would take at the editor column's bottom, in window
+    /// pixels (where its drop shade is painted), for a shell tab's drag.
+    pub(crate) terminal_strip: Option<Bounds<Pixels>>,
     /// A drag that started in the bottom panel is in progress (its moves and release belong to it).
     pub(crate) panel_drag: bool,
     /// Where the side panel's input fields painted their text (cleared as each frame starts).
@@ -100,9 +99,11 @@ pub struct Root {
     /// A press on a tab, until it becomes a drag or is released (`gui_native_chrome-c`).
     tab_press: Option<TabPress>,
     /// The scroll bar track of the open cheat sheet / Keyboard Shortcuts view (a drag of its
-    /// thumb is resolved against it), and the box itself (tests check it against the editor).
+    /// thumb is resolved against it).
     pub(crate) overlay_bar: Option<side::BarGeom>,
-    pub(crate) overlay_box: Option<Bounds<Pixels>>,
+    /// Where the overlays, the dialog, the find widget and the popups painted their pieces
+    /// (cleared as each render starts; recorded only under test, which presses them there).
+    pub(crate) pieces: overlay::Pieces,
     /// Where the open context menu was asked for, in window pixels (`None`: place it from its
     /// cell, as a key-opened one is).
     pub menu_at: Option<Point<Pixels>>,
@@ -125,6 +126,8 @@ pub struct Root {
     pub(crate) tab_bar_hover: Option<GroupId>,
     /// Groups whose tab strip must reveal their active tab at the next frame.
     pub(crate) tab_reveal: std::collections::HashSet<GroupId>,
+    /// Each group's drop shade as it eases between zones (`ease_shade`).
+    pub(crate) shade_anim: HashMap<GroupId, ShadeAnim>,
     /// Each group's active tab and bar width at the last turn, so a change reveals the tab.
     tab_active: HashMap<GroupId, usize>,
     tab_widths: HashMap<GroupId, Option<f32>>,
@@ -174,7 +177,6 @@ impl Root {
             panel: None,
             terminal: None,
             status: None,
-            terminal_y: 0,
             terminal_strip: None,
             panel_drag: false,
             fields: Fields::default(),
@@ -182,7 +184,7 @@ impl Root {
             dialog_drag: false,
             tab_press: None,
             overlay_bar: None,
-            overlay_box: None,
+            pieces: overlay::Pieces::default(),
             menu_at: None,
             #[cfg(test)]
             turns: 0,
@@ -195,6 +197,7 @@ impl Root {
             tab_hover: None,
             tab_bar_hover: None,
             tab_reveal: std::collections::HashSet::new(),
+            shade_anim: HashMap::new(),
             tab_active: HashMap::new(),
             tab_widths: HashMap::new(),
             system_mono: None,
@@ -291,6 +294,39 @@ impl Root {
         self.tab_active = active;
         self.tab_widths = widths;
         self.tab_scroll.retain(|id, _| ids.contains(id));
+        self.shade_anim.retain(|id, _| ids.contains(id));
+    }
+
+    /// The drop shade group `id` paints at `now` for the core's zone `target`: a new zone eases
+    /// from where the shade is towards it over `style::DROP_ANIM_MS` (the first one appears in
+    /// place, as does every one under the platform's reduced motion); `true` while it is moving.
+    pub(crate) fn ease_shade(
+        &mut self,
+        id: GroupId,
+        target: Option<Bounds<Pixels>>,
+        now: std::time::Instant,
+        reduce_motion: bool,
+    ) -> (Option<Bounds<Pixels>>, bool) {
+        let Some(to) = target else {
+            self.shade_anim.remove(&id);
+            return (None, false);
+        };
+        let anim = match self.shade_anim.get(&id) {
+            Some(a) if a.to == to => *a,
+            Some(a) if !reduce_motion => ShadeAnim {
+                from: a.at(now).0,
+                to,
+                start: now,
+            },
+            _ => ShadeAnim {
+                from: to,
+                to,
+                start: now,
+            },
+        };
+        self.shade_anim.insert(id, anim);
+        let (shade, moving) = anim.at(now);
+        (Some(shade), moving)
     }
 
     /// Shuts the app down (language servers, terminals) and ends the program. Blocks the UI
@@ -501,7 +537,7 @@ impl Root {
         if what == Pointer::Down && self.app.tab_drag_info().is_some() {
             // The tab activated and armed the core's drag on the press; remember where, so only a
             // move past the threshold lets it start.
-            if let Some(tab) = self.tab_under(&frame, position) {
+            if let Some(tab) = self.tab_under(position) {
                 self.arm_tab_press(position, tab);
             }
         }
@@ -512,7 +548,7 @@ impl Root {
         }
         if what == Pointer::Right {
             // A tab's menu opens just below the tab; the others at the pointer.
-            let tab = self.tab_under(&frame, position);
+            let tab = self.tab_under(position);
             self.menu_at = self.app.context_menu.is_some().then(|| match tab {
                 Some(t) => point(t.bounds.origin.x, t.bounds.origin.y + t.bounds.size.height),
                 None => position,
@@ -762,6 +798,12 @@ impl Root {
         let Some(state) = self.panel.clone() else {
             return;
         };
+        // The terminal area's border band reaches into the panel's bottom edge: it is the
+        // terminal area's (its press starts the border drag).
+        if !self.panel_drag && self.terminal.as_ref().is_some_and(|t| t.border.contains(&position)) {
+            self.terminal_event(kind, clicks, position, modifiers, window, cx);
+            return;
+        }
         if matches!(kind, PointerKind::Down(_)) {
             window.focus(&self.focus, cx);
         }
@@ -899,7 +941,7 @@ impl Root {
         self.app.workspace_mouse(target, DragPoint::None, action, fallback);
         if kind == PointerKind::Down(Button::Left)
             && self.app.tab_drag_info().is_some()
-            && let Some(tab) = self.terminal_tab_under(position)
+            && let Some(tab) = self.tab_under(position)
         {
             // A terminal-area tab press arms the same 4 px gate as the editor's: without this a
             // pixel of shake would send a real drop, with no copy and no Esc / lost-release path.
@@ -912,8 +954,7 @@ impl Root {
 
     /// A press on an editor popup part, resolved by the popup's own element: it goes through
     /// `mouse_on`, which closes the other popups and applies the row / link / peek button.
-    pub fn popup_press(&mut self, target: MouseTarget, position: Point<Pixels>, clicks: u8, cx: &mut Context<Self>) {
-        let _ = position;
+    pub fn popup_press(&mut self, target: MouseTarget, clicks: u8, cx: &mut Context<Self>) {
         self.note_input();
         self.app.request_redraw();
         let action = MouseAction::new(PointerKind::Down(Button::Left), clicks);
@@ -921,14 +962,32 @@ impl Root {
         self.turn(cx);
     }
 
+    /// A release over an editor popup with no drag in progress: the popup's (a release that
+    /// reached the text under it would close it). A drag's release (a selection that began in
+    /// the text) is left to the editor: `false`.
+    pub fn popup_release(&mut self, target: MouseTarget, cx: &mut Context<Self>) -> bool {
+        if self.app.dragging().is_some() {
+            return false;
+        }
+        let action = MouseAction::new(PointerKind::Up(Button::Left), 0);
+        self.app.mouse_on(target, action);
+        if self.app.redraw_pending() {
+            self.turn(cx);
+        }
+        true
+    }
+
     /// The pointer moving over an editor popup: the popup is the target under it (the TUI's hit
-    /// map), so a mouse-rest hover stays open while the pointer is on it.
+    /// map), so a mouse-rest hover stays open while the pointer is on it. A move that changed
+    /// nothing (the same row under it) needs no turn.
     pub fn popup_move(&mut self, target: MouseTarget, cx: &mut Context<Self>) {
         self.note_input();
         let action = MouseAction::new(PointerKind::Move { button: None }, 0);
         self.app.mouse_on(target.clone(), action);
         self.set_pointer_shape(self.app.pointer_for(&target), cx);
-        self.turn(cx);
+        if self.app.redraw_pending() {
+            self.turn(cx);
+        }
     }
 
     /// The wheel over an editor popup.
@@ -941,15 +1000,7 @@ impl Root {
     }
 
     /// A press on a find widget part, resolved by the widget's own element.
-    pub fn find_press(
-        &mut self,
-        part: FindPart,
-        position: Point<Pixels>,
-        shift: bool,
-        clicks: u8,
-        cx: &mut Context<Self>,
-    ) {
-        let _ = position;
+    pub fn find_press(&mut self, part: FindPart, shift: bool, clicks: u8, cx: &mut Context<Self>) {
         let mut action = MouseAction::new(PointerKind::Down(Button::Left), clicks);
         if shift {
             action.modifiers |= jed::gui::crossterm::event::KeyModifiers::SHIFT;
@@ -978,14 +1029,7 @@ impl Root {
         let Some(state) = self.terminal.clone() else {
             return;
         };
-        if let Some(g) = state.view.groups.iter().find(|g| g.bar.contains(&position)) {
-            // A positive delta is the content moving down / right: the strip follows it towards
-            // the earlier tabs (VS Code's direction), so subtract.
-            let step = -(dx + dy) * style::TAB_WHEEL_STEP;
-            let scroll = self.tab_scroll.entry(g.id).or_insert(0.);
-            *scroll = (*scroll + step).clamp(0., g.max_scroll);
-            cx.notify();
-            self.turn(cx);
+        if self.wheel_strip(dx, dy, position, cx) {
             return;
         }
         let target = crate::terminal::target(&mut self.app, &state, position);
@@ -996,8 +1040,9 @@ impl Root {
 
     /// What the pointer at `position` is over: the terminal area's hit, else the editor's.
     fn target_at(&mut self, frame: &Frame, position: Point<Pixels>) -> MouseTarget {
+        // The terminal area's border band reaches into the element above it, as a divider's does.
         if let Some(t) = &self.terminal
-            && t.bounds.contains(&position)
+            && (t.bounds.contains(&position) || t.border.contains(&position))
         {
             return crate::terminal::target(&mut self.app, t, position);
         }
@@ -1015,21 +1060,26 @@ impl Root {
         frame.area.group_at(position).map(|g| g.id)
     }
 
+    /// The group whose tab bar holds `position`: the terminal area's (when the pointer is in it),
+    /// else the editor's, as each laid them out last.
+    fn bar_at(&self, position: Point<Pixels>) -> Option<&GroupGeom> {
+        let terminal = self
+            .terminal
+            .as_ref()
+            .filter(|t| t.bounds.contains(&position))
+            .map(|t| t.view.groups.as_slice());
+        let editor = self.frame.as_ref().map(|f| f.area.groups.as_slice());
+        terminal
+            .into_iter()
+            .chain(editor)
+            .flatten()
+            .find(|g| g.bar.contains(&position))
+    }
+
     /// The tab under `position` (either area).
-    fn tab_under(&self, frame: &Frame, position: Point<Pixels>) -> Option<TabGeom> {
-        let find = |groups: &[GroupGeom]| {
-            groups
-                .iter()
-                .find(|g| g.bar.contains(&position))
-                .and_then(|g| g.tabs.iter().find(|t| t.bounds.contains(&position)).cloned())
-        };
-        if let Some(t) = &self.terminal
-            && t.bounds.contains(&position)
-            && let Some(tab) = find(&t.view.groups)
-        {
-            return Some(tab);
-        }
-        find(&frame.area.groups)
+    fn tab_under(&self, position: Point<Pixels>) -> Option<TabGeom> {
+        self.bar_at(position)
+            .and_then(|g| g.tabs.iter().find(|t| t.bounds.contains(&position)).cloned())
     }
 
     /// Arms the 4 px drag gate on a tab press: the copy (wearing the active tab's colours, since
@@ -1046,14 +1096,10 @@ impl Root {
         });
     }
 
-    /// The tab under `position` in the terminal area (its bar and bounds), if any.
-    fn terminal_tab_under(&self, position: Point<Pixels>) -> Option<TabGeom> {
-        let t = self.terminal.as_ref().filter(|t| t.bounds.contains(&position))?;
-        t.view
-            .groups
-            .iter()
-            .find(|g| g.bar.contains(&position))
-            .and_then(|g| g.tabs.iter().find(|tab| tab.bounds.contains(&position)).cloned())
+    /// Whether a tab press is held (armed or lifted): the editor element then forwards every
+    /// move, wherever it is, so one with no button held ends a drag whose release went unseen.
+    pub(crate) fn tab_pressed(&self) -> bool {
+        self.tab_press.is_some()
     }
 
     /// Whether a tab press has moved past the drag threshold (the copy is following the pointer).
@@ -1064,25 +1110,14 @@ impl Root {
 
     /// Records the tab (and the bar) the pointer is over, asking for a frame when it changed.
     fn note_tab_hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let find = |groups: &[GroupGeom]| {
-            groups.iter().find(|g| g.bar.contains(&position)).map(|g| {
-                (
-                    g.id,
-                    g.tabs
-                        .iter()
-                        .find(|t| t.bounds.contains(&position))
-                        .map(|t| (g.id, t.index)),
-                )
-            })
-        };
-        let hit = self.frame.as_ref().and_then(|f| find(&f.area.groups)).or_else(|| {
-            self.terminal
-                .as_ref()
-                .filter(|t| t.bounds.contains(&position))
-                .and_then(|t| find(&t.view.groups))
-        });
-        let (bar, hover) = match hit {
-            Some((bar, tab)) => (Some(bar), tab),
+        let (bar, hover) = match self.bar_at(position) {
+            Some(g) => (
+                Some(g.id),
+                g.tabs
+                    .iter()
+                    .find(|t| t.bounds.contains(&position))
+                    .map(|t| (g.id, t.index)),
+            ),
             None => (None, None),
         };
         if bar != self.tab_bar_hover || hover != self.tab_hover {
@@ -1092,21 +1127,18 @@ impl Root {
         }
     }
 
-    /// The group whose tab bar holds `position`, and how far its strip may scroll.
-    fn bar_under(&self, frame: &Frame, position: Point<Pixels>) -> Option<(GroupId, f32)> {
-        let find = |groups: &[GroupGeom]| {
-            groups
-                .iter()
-                .find(|g| g.bar.contains(&position))
-                .map(|g| (g.id, g.max_scroll))
+    /// The wheel over a tab bar (either area) moves its strip sideways in pixels: a positive
+    /// delta is the content moving down / right, so the strip follows it towards the earlier tabs
+    /// (VS Code's direction). `false` when `position` is over no bar.
+    fn wheel_strip(&mut self, dx: f32, dy: f32, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some((id, scroll, max_scroll)) = self.bar_at(position).map(|g| (g.id, g.scroll, g.max_scroll)) else {
+            return false;
         };
-        if let Some(t) = &self.terminal
-            && t.bounds.contains(&position)
-            && let Some(hit) = find(&t.view.groups)
-        {
-            return Some(hit);
-        }
-        find(&frame.area.groups)
+        let step = -(dx + dy) * style::TAB_WHEEL_STEP;
+        self.tab_scroll.insert(id, (scroll + step).clamp(0., max_scroll));
+        cx.notify();
+        self.turn(cx);
+        true
     }
 
     /// What the drag in progress needs from `position`, resolved in pixels: a divider's ratio, a
@@ -1134,7 +1166,7 @@ impl Root {
                 let Some(d) = divider else {
                     return DragPoint::None;
                 };
-                let (pos, start, len) = match d.dir {
+                let (pos, start, len) = match d.id.dir {
                     jed::gui::SplitDir::Right => (position.x, d.parent.origin.x, d.parent.size.width),
                     jed::gui::SplitDir::Down => (position.y, d.parent.origin.y, d.parent.size.height),
                 };
@@ -1190,40 +1222,23 @@ impl Root {
         }
     }
 
-    /// The pointer along a scroll bar's track, from the group's content cell under it.
-    fn scrollbar_point(&self, frame: &Frame, target: ScrollTarget, position: Point<Pixels>) -> DragPoint {
+    /// The pointer along a scroll bar's track: the group's content cell under it, through the
+    /// core's `content_drag_point`.
+    fn scrollbar_point(&mut self, frame: &Frame, target: ScrollTarget, position: Point<Pixels>) -> DragPoint {
         let group = match target {
             ScrollTarget::Group(g) | ScrollTarget::Columns(g) => g,
             _ => return DragPoint::None,
         };
-        let (bars, cell) = if let Some(g) = frame.area.group(group) {
-            (
-                frame.layouts.get(group).and_then(|h| h.bars.as_ref()),
-                frame.content_cell(g, position),
-            )
+        if let Some(g) = frame.area.group(group) {
+            let (col, row) = frame.content_cell(g, position);
+            self.app.content_drag_point(group, frame.layouts.get(group), col, row)
         } else if let Some(t) = &self.terminal
             && let Some(g) = t.view.group(group)
         {
-            (
-                t.layouts.get(group).and_then(|h| h.bars.as_ref()),
-                g.content_cell(&t.metrics, position),
-            )
+            let (col, row) = g.content_cell(&t.metrics, position);
+            self.app.content_drag_point(group, t.layouts.get(group), col, row)
         } else {
-            return DragPoint::None;
-        };
-        let Some(bar) = bars.and_then(|b| b.bar(target)) else {
-            return DragPoint::None;
-        };
-        if matches!(target, ScrollTarget::Columns(_)) {
-            DragPoint::ScrollBar {
-                along: cell.0 - i32::from(bar.hit.track.x),
-                len: bar.hit.track.width,
-            }
-        } else {
-            DragPoint::ScrollBar {
-                along: cell.1 - i32::from(bar.hit.track.y),
-                len: bar.hit.track.height,
-            }
+            DragPoint::None
         }
     }
 
@@ -1233,53 +1248,18 @@ impl Root {
         let Some((from, shell)) = self.app.tab_drag_info() else {
             return DragPoint::None;
         };
-        // The hidden terminal area's strip: a shell dropped there shows the area and lands in it.
-        if shell && !self.app.ui.terminal_visible {
-            let (px, py) = frame.window_cell_at(position);
-            let local = py - i32::from(self.terminal_y);
-            if local >= 0
-                && self.terminal_strip.is_some_and(|r| {
-                    r.contains(CellPos::new(
-                        px.clamp(0, i32::from(u16::MAX)) as u16,
-                        local.min(i32::from(u16::MAX)) as u16,
-                    ))
-                })
-            {
-                return DragPoint::Tab(Some(TabDrop::TerminalStrip));
-            }
+        // The hidden terminal area's strip (the band its shade is painted in): a shell dropped
+        // there shows the area and lands in it.
+        if shell && !self.app.ui.terminal_visible && self.terminal_strip.is_some_and(|band| band.contains(&position)) {
+            return DragPoint::Tab(Some(TabDrop::TerminalStrip));
         }
-        // A bar: the gap between the tabs its midpoints fall either side of.
-        let bar = frame
-            .area
-            .groups
-            .iter()
-            .find(|g| g.bar.contains(&position))
-            .map(|g| (g.id, &g.tabs))
-            .or_else(|| {
-                self.terminal
-                    .as_ref()
-                    .filter(|t| t.bounds.contains(&position))
-                    .and_then(|t| {
-                        t.view
-                            .groups
-                            .iter()
-                            .find(|g| g.bar.contains(&position))
-                            .map(|g| (g.id, &g.tabs))
-                    })
-            });
-        if let Some((group, tabs)) = bar {
-            let index = jed::gui::jtui::split::gap_at(
-                tabs.iter().map(|t| {
-                    (
-                        t.index,
-                        f32::from(t.bounds.origin.x) as u16,
-                        f32::from(t.bounds.origin.x + t.bounds.size.width) as u16,
-                    )
-                }),
-                f32::from(position.x) as u16,
-            );
-            let target = TabDrop::TabBar { group, index };
-            return DragPoint::Tab(can_dock(from, group, shell).then_some(target));
+        // A bar: the gap between the tabs whose midpoints fall either side of the pointer.
+        if let Some(g) = self.bar_at(position) {
+            let target = TabDrop::TabBar {
+                group: g.id,
+                index: g.gap_at(position.x),
+            };
+            return DragPoint::Tab(can_dock(from, g.id, shell).then_some(target));
         }
         // A group's content: the edge band splits, the centre moves the tab in.
         let groups = frame
@@ -1467,14 +1447,7 @@ impl Root {
             self.turn(cx);
             return;
         }
-        // The wheel over a tab bar moves the strip sideways in pixels.
-        if let Some((group, max_scroll)) = self.bar_under(&frame, position) {
-            // Positive delta: content down / right, earlier tabs (VS Code), so subtract.
-            let step = -(dx + dy) * style::TAB_WHEEL_STEP;
-            let scroll = self.tab_scroll.entry(group).or_insert(0.);
-            *scroll = (*scroll + step).clamp(0., max_scroll);
-            cx.notify();
-            self.turn(cx);
+        if self.wheel_strip(dx, dy, position, cx) {
             return;
         }
         let target = self.target_at(&frame, position);
@@ -1486,100 +1459,74 @@ impl Root {
 }
 
 impl Root {
-    /// The window's cells, and the editor area's (right of the side panel, above the bottom
-    /// panel and the terminal area: the cheat sheet and the Keyboard Shortcuts view sit over it).
-    /// The status bar's row is the window's last, so both stop above it.
-    pub(crate) fn overlay_areas(&self, m: &Metrics, size: gpui::Size<Pixels>) -> (CellRect, CellRect) {
-        let cols = (f32::from(size.width) / f32::from(m.advance)) as u16;
-        let rows = (f32::from(size.height) / f32::from(m.line_height)) as u16;
-        let content = rows.saturating_sub(1);
-        let x = self
-            .frame
-            .as_ref()
-            .map_or(0.0, |f| f32::from(f.origin.x) / f32::from(m.advance));
-        let x = (x.round() as u16).min(cols);
-        (
-            CellRect::new(0, 0, cols, content),
-            CellRect::new(
-                x,
-                0,
-                cols - x,
-                content - self.panel_rows(m, size) - self.terminal_rows(m, size),
-            ),
-        )
-    }
-
-    /// The bottom panel's height in rows (0 while hidden, or when the window is too short for it):
-    /// `panel_height` clamped as `layout::compute_with` would (the editor keeps `MIN_EDITOR_HEIGHT`,
-    /// the terminal area is carved off first), in the column above the status bar.
-    fn panel_rows(&self, m: &Metrics, size: gpui::Size<Pixels>) -> u16 {
-        let rows = (f32::from(size.height) / f32::from(m.line_height)).floor().max(1.) as u16;
-        self.app.column_heights(rows.saturating_sub(1)).1
-    }
-
-    /// The terminal area's height in rows (0 while hidden), clamped the same way.
-    fn terminal_rows(&self, m: &Metrics, size: gpui::Size<Pixels>) -> u16 {
-        let rows = (f32::from(size.height) / f32::from(m.line_height)).floor().max(1.) as u16;
-        self.app.column_heights(rows.saturating_sub(1)).0
-    }
-
-    /// The open overlays as children of `row`: each the app's content laid out in pixels here.
+    /// The open overlays as children of `row`: each the app's content laid out in pixels here,
+    /// the cheat sheet and the Keyboard Shortcuts view over `editor` (the editor element's
+    /// bounds in the window) and the palette over the window.
     fn overlays(
         &mut self,
         mut row: gpui::Div,
-        m: &Metrics,
+        editor: gpui::Bounds<Pixels>,
         size: gpui::Size<Pixels>,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let (_, editor_cells) = self.overlay_areas(m, size);
         let ui = overlay::Ui::of(window);
         let live = self.app.prompt.is_none();
         let window_px = gpui::Bounds::new(Point::default(), size);
-        let editor_px = overlay::cell_area(editor_cells, m);
-        // The cheat sheet and the Keyboard Shortcuts view clear the box padding (and the latter
-        // its title, search and blank rows) before the lines they can show.
-        let rows_in = |reserved: f32| {
-            ((f32::from(editor_px.size.height) - reserved) / crate::style::UI_ROW_H)
-                .floor()
-                .max(1.) as usize
-        };
-        let cheat_rows = rows_in(crate::style::UI_ROW_H + 2. * crate::style::BOX_PAD);
-        let visible_rows = rows_in(3. * crate::style::UI_ROW_H + 2. * crate::style::BOX_PAD);
-        let max_columns = (f32::from(editor_px.size.width) / 240.).floor().max(1.) as usize;
         self.overlay_bar = None;
-        self.overlay_box = None;
-        if let Some(v) = self.app.palette_view(jed::gui::PALETTE_ROWS) {
+        let hint = self.app.palette.as_ref().is_some_and(|p| p.hint.is_some());
+        if let Some(v) = self.app.palette_view(overlay::palette_rows(size.height, hint)) {
             row = row.child(overlay::palette(
                 &self.app.theme,
                 &v,
                 &ui,
                 &self.fields,
+                &self.pieces,
                 live,
                 window_px,
                 cx,
             ));
         }
-        if let Some(v) = self.app.cheat_sheet_view(max_columns, cheat_rows) {
+        let cheat_rows = overlay::cheat_rows(editor.size.height);
+        if let Some(v) = self
+            .app
+            .cheat_sheet_view(overlay::cheat_columns(editor.size.width), cheat_rows)
+        {
             let shown = v.columns.iter().map(|c| c.lines.len()).max().unwrap_or(0);
             let thumb = self
                 .app
                 .side_bar(ScrollTarget::CheatSheet, (shown as f32 * crate::style::UI_ROW_H) as u16);
-            let (el, geom, bounds) =
-                overlay::cheat_sheet(&self.app.theme, &v, thumb, &ui, editor_px, window_px, live, cx);
+            let (el, geom) = overlay::cheat_sheet(
+                &self.app.theme,
+                &v,
+                thumb,
+                &ui,
+                &self.pieces,
+                editor,
+                window_px,
+                live,
+                cx,
+            );
             self.overlay_bar = Some(geom);
-            self.overlay_box = Some(bounds);
             row = row.child(el);
         }
-        if let Some(v) = self.app.keys_pane(visible_rows) {
-            let thumb = self.app.side_bar(
-                ScrollTarget::Keys,
-                (visible_rows as f32 * crate::style::UI_ROW_H) as u16,
+        let keys_rows = overlay::keys_rows(editor.size.height);
+        if let Some(v) = self.app.keys_pane(keys_rows) {
+            let thumb = self
+                .app
+                .side_bar(ScrollTarget::Keys, (keys_rows as f32 * crate::style::UI_ROW_H) as u16);
+            let (el, geom) = overlay::keys_view(
+                &self.app.theme,
+                &v,
+                thumb,
+                &ui,
+                &self.pieces,
+                editor,
+                window_px,
+                live,
+                cx,
             );
-            let (el, geom, bounds) =
-                overlay::keys_view(&self.app.theme, &v, thumb, &ui, editor_px, window_px, live, cx);
             self.overlay_bar = Some(geom);
-            self.overlay_box = Some(bounds);
             row = row.child(el);
         }
         row
@@ -1603,6 +1550,7 @@ impl Render for Root {
             }
             window.set_window_title(&title);
         }
+        self.pieces.borrow_mut().clear();
         let system = window.text_system().clone();
         let font = self.editor_font(&system);
         let metrics = Metrics::measure(window, font, self.app.settings.font_size);
@@ -1626,7 +1574,7 @@ impl Render for Root {
             .child(side::activity_bar(self, cx));
         self.side = None;
         if let Some(layout) = layout {
-            let (panel, state) = side::side_panel(self, layout, cx);
+            let (panel, state) = side::side_panel(self, layout, window, cx);
             self.side = Some(state);
             row = row.child(panel);
         }
@@ -1677,20 +1625,21 @@ impl Render for Root {
                     .child(TerminalElement::new(cx.entity())),
             );
         }
-        self.terminal_y = column_rows.saturating_sub(self.app.terminal_rows(column_rows));
-        self.terminal_strip = if self.app.ui.terminal_visible {
-            None
-        } else {
-            self.app.terminal_strip(cells.0, column_rows)
-        };
-        // The hidden area's strip, shaded while a shell tab's drag targets it: a band at the
-        // column's bottom (below the panel when it is shown, as the TUI's strip is).
+        // The band the hidden area would take: the column's bottom (below the panel when it is
+        // shown, as the TUI's strip is), across the column (right of the side panel: the editor
+        // element's left edge) and above the status bar. A shell drag is hit-tested against the
+        // same pixels the shade below is painted at.
+        self.terminal_strip = self.app.terminal_strip(cells.0, column_rows).map(|strip| {
+            let left = self.frame.as_ref().map_or(px(0.), |f| f.origin.x);
+            let height = metrics.line_height * f32::from(strip.height);
+            let bottom = above.height;
+            Bounds::new(
+                point(left, bottom - height),
+                gpui::size((size.width - left).max(px(0.)), height),
+            )
+        });
+        // The hidden area's strip, shaded while a shell tab's drag targets it.
         if let Some(strip) = self.app.terminal_strip_shade(cells.0, column_rows) {
-            let shade = self.app.theme.neutral("editorGroup.dropBackground");
-            let shade_color = shade
-                .bg
-                .or(shade.fg)
-                .map_or_else(Hsla::default, |c| crate::editor::hsla(c).opacity(0.4));
             column = column.child(
                 div()
                     .absolute()
@@ -1698,11 +1647,22 @@ impl Render for Root {
                     .right_0()
                     .bottom_0()
                     .h(metrics.line_height * f32::from(strip.height))
-                    .bg(shade_color),
+                    .bg(crate::editor::drop_shade_color(&self.app.theme)),
             );
         }
         let row = row.child(column);
-        let row = self.overlays(row, &metrics, size, window, cx);
+        // The editor element's bounds, from the sizes the row and the column above lay it out
+        // with: right of the activity bar and the side panel, above the bottom panel and the
+        // terminal area.
+        let editor_left = px(side::ACTIVITY_W) + layout.map_or(px(0.), |l| l.width);
+        let editor_px = gpui::Bounds::new(
+            point(editor_left, px(0.)),
+            gpui::size(
+                (size.width - editor_left).max(px(0.)),
+                (above.height - metrics.line_height * f32::from(panel_rows + terminal_rows)).max(px(0.)),
+            ),
+        );
+        let row = self.overlays(row, editor_px, size, window, cx);
         let row = match terminal_tip {
             Some((at, text)) => {
                 let ui = overlay::Ui::of(window);
@@ -1716,7 +1676,7 @@ impl Render for Root {
                             .absolute()
                             .left(at.x)
                             .top(at.y)
-                            .px(px(6.))
+                            .px(px(style::TAB_TIP_PAD))
                             .h(px(crate::style::UI_ROW_H))
                             .flex()
                             .items_center()
@@ -1735,7 +1695,15 @@ impl Render for Root {
             Some(view) => {
                 let ui = overlay::Ui::of(window);
                 let bounds = gpui::Bounds::new(Point::default(), size);
-                row.child(dialog::dialog(&self.app.theme, &view, &ui, &self.fields, bounds, cx))
+                row.child(dialog::dialog(
+                    &self.app.theme,
+                    &view,
+                    &ui,
+                    &self.fields,
+                    &self.pieces,
+                    bounds,
+                    cx,
+                ))
             }
             None => row,
         };
@@ -1783,7 +1751,7 @@ impl Render for Root {
                     .px(px(style::TAB_PAD))
                     .gap(px(style::TAB_GAP))
                     .bg(bg)
-                    .opacity(0.6)
+                    .opacity(style::DRAG_COPY_ALPHA)
                     .font(font)
                     .text_size(size)
                     .child(

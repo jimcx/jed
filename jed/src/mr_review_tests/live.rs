@@ -152,7 +152,7 @@ async fn mr_review_a_draft_follows_lines_typed_above_and_new_ones_count_in_the_h
 }
 
 /// The active review diff's floating Comment button, as last drawn.
-fn comment_button(app: &App) -> Option<ratatui::layout::Rect> {
+fn comment_button(app: &App) -> Option<crate::layout::CellRect> {
     app.hits
         .group(app.groups.active)
         .unwrap()

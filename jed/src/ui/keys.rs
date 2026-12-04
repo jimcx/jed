@@ -33,7 +33,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<KeysHit> {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(base.patch(theme.get("dialog.border")))
-        .title(" Keyboard Shortcuts ")
+        .title(format!(" {} ", overlay_rows::KEYS_TITLE))
         .style(base);
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -42,19 +42,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<KeysHit> {
     // The search box, then a blank row.
     let search = Rect { height: 1, ..inner };
     out.set_style(search, input);
-    let prompt = "Search keybindings: ";
+    let prompt = overlay_rows::KEYS_PROMPT;
     let px = inner.x + 1;
     out.set_stringn(px, inner.y, prompt, inner.width.saturating_sub(2) as usize, placeholder);
     let qx = px + prompt.width() as u16;
     if qx < inner.x + inner.width {
         let room = (inner.x + inner.width - qx) as usize;
-        if record {
-            out.set_stringn(qx, inner.y, "Press key combination…", room, placeholder);
-        } else if query.is_empty() {
-            out.set_stringn(qx, inner.y, "type to filter by name or key", room, placeholder);
-        } else {
-            out.set_stringn(qx, inner.y, &query, room, input);
-        }
+        let (text, hint) = overlay_rows::keys_search(&query, record);
+        out.set_stringn(qx, inner.y, text, room, if hint { placeholder } else { input });
     }
 
     let list = Rect {
@@ -105,7 +100,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<KeysHit> {
         out.set_stringn(
             x,
             rows.y,
-            "No matching keybindings",
+            overlay_rows::KEYS_EMPTY,
             right.saturating_sub(x) as usize,
             dim,
         );

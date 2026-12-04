@@ -169,7 +169,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         let (c, d) = app.terminals.tree.layout(rest);
         cells.extend(c);
         dividers.extend(d.into_iter().map(|mut d| {
-            d.terminal = true;
+            d.id.terminal = true;
             d
         }));
     }
@@ -337,7 +337,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 app.review.clock.unwrap_or_else(crate::forge::time::now),
                 blame,
             );
-            blame_hash = hit.blame_hash.take();
+            blame_hash = hit.blame_hash.take().map(|(r, id)| (r.into(), id));
             diff_hit = Some(hit);
             // As drawn: `diff::render` sets `text_width` and measures the rows it drew.
             hscroll = Some((d.scroll_width, d.text_width, d.left_col, None));
@@ -619,12 +619,16 @@ pub fn render(f: &mut Frame, app: &mut App) {
         ));
     }
     for d in &dividers {
-        segments.push(borders::Segment::new(d.rect, d.dir, None, "editorGroup.border"));
+        segments.push(borders::Segment::new(d.rect, d.id.dir, None, "editorGroup.border"));
     }
     // A side-by-side diff's centre line, down its rows.
     for d in hits.groups.iter().filter_map(|g| g.diff.as_ref()) {
         if let Some(x) = d.divider {
-            let centre = Rect { x, width: 1, ..d.rows };
+            let centre = Rect {
+                x,
+                width: 1,
+                ..d.rows.into()
+            };
             segments.push(borders::Segment::new(
                 centre,
                 SplitDir::Right,

@@ -366,11 +366,11 @@ async fn gui_k_group_bars_take_a_bar_and_the_marks_column() {
         .expect("the text tab's rows");
     let views = app.group_bar_views(id, &bars, Some((rows.hit.grid.gutter_cols, rows.hit.grid.text_cols)));
     let bar = views.vertical.expect("the bar is drawn");
-    assert_eq!(bar.track, vertical.track);
+    assert_eq!(bar.track, vertical.track.into());
     let thumb = bar.hit.thumb.expect("a long file: a thumb");
     assert_eq!(thumb.start, 0, "at the top");
     assert!(bar.rows.iter().any(|r| !r.is_empty()), "the thumb's cells");
-    assert_eq!(views.marks.expect("the marks column").area, bars.marks.unwrap());
+    assert_eq!(views.marks.expect("the marks column").area, bars.marks.unwrap().into());
 }
 
 /// A wide line draws the horizontal bar on the text columns (after the gutter), and scrolling it
@@ -411,7 +411,7 @@ async fn gui_k_the_horizontal_bar_scrolls_sideways() {
     // the row), so a press there is not a click below the last line.
     let corner = (area.x + area.width - 1, area.y + area.height - 1);
     assert_eq!(
-        frame.target(&mut app, None, i32::from(corner.0), i32::from(corner.1)),
+        frame.content_target(&mut app, i32::from(corner.0), i32::from(corner.1)),
         MouseTarget::Nothing,
         "the bar row's corner is not the editor"
     );
@@ -431,6 +431,9 @@ async fn gui_k_the_horizontal_bar_scrolls_sideways() {
         along: i32::from(thumb.start) + 5,
         len: track.width,
     };
+    // The core resolves the pointer five cells along the track (`content_drag_point`).
+    let at = (area.x + track.x + thumb.start + 5, area.y + track.y);
+    assert_eq!(frame.drag_point(&mut app, i32::from(at.0), i32::from(at.1)), point);
     app.drag_move(
         &MouseTarget::Nothing,
         point,
@@ -652,7 +655,7 @@ async fn gui_k3_borders_and_dividers_resize() {
     let frame = crate::gui_native_chrome_tests::test_frame(&mut app, 80, 24);
     let divider = frame.dividers.first().expect("a split's divider").clone();
     assert_eq!(
-        app.pointer_for(&MouseTarget::Divider(divider.id())),
+        app.pointer_for(&MouseTarget::Divider(divider.id.clone())),
         Pointer::ColResize,
         "side by side"
     );

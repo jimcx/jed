@@ -32,8 +32,20 @@ impl CellRect {
         Self { x, y, width, height }
     }
 
-    /// Whether `pos` is inside (`width` / `height` 0 holds nothing).
-    pub const fn contains(self, pos: CellPos) -> bool {
+    /// The column just right of the rect.
+    pub const fn right(self) -> u16 {
+        self.x.saturating_add(self.width)
+    }
+
+    /// The row just below the rect.
+    pub const fn bottom(self) -> u16 {
+        self.y.saturating_add(self.height)
+    }
+
+    /// Whether `pos` is inside (`width` / `height` 0 holds nothing). Takes a ratatui `Position`
+    /// too, for the TUI's hit testing over the same hit data.
+    pub fn contains(self, pos: impl Into<CellPos>) -> bool {
+        let pos = pos.into();
         pos.x >= self.x
             && pos.x < self.x.saturating_add(self.width)
             && pos.y >= self.y
@@ -44,6 +56,12 @@ impl CellRect {
 impl From<Rect> for CellRect {
     fn from(r: Rect) -> Self {
         Self::new(r.x, r.y, r.width, r.height)
+    }
+}
+
+impl From<Position> for CellPos {
+    fn from(p: Position) -> Self {
+        Self::new(p.x, p.y)
     }
 }
 
@@ -374,7 +392,7 @@ impl ContextMenuHit {
 /// `list.y + i`), by key so a click lands on what was drawn.
 #[derive(Debug, Clone, Default)]
 pub struct ListHit {
-    pub list: Rect,
+    pub list: CellRect,
     pub rows: Vec<crate::grouped::RowKey>,
 }
 
@@ -549,10 +567,10 @@ pub struct GroupHit {
 /// values were read from (a click on a row selects it for Copy Value).
 #[derive(Debug, Clone, Default)]
 pub struct HexHit {
-    pub toggle: Rect,
-    pub rows: Vec<(Rect, crate::hex::RowKind)>,
+    pub toggle: CellRect,
+    pub rows: Vec<(CellRect, crate::hex::RowKind)>,
     /// The `→` after a pointer-wide integer row's value (Follow Pointer on that row).
-    pub follow: Vec<(Rect, crate::hex::RowKind)>,
+    pub follow: Vec<(CellRect, crate::hex::RowKind)>,
     pub offset: usize,
 }
 
@@ -594,23 +612,49 @@ pub struct KeysHit {
 
 pub use jtui::scrollbar_draw::ScrollBarHit;
 
+/// A scroll bar as drawn, frontend-neutral (`ScrollBarHit` with a [`CellRect`] track): what the
+/// models `jed::gui` hands a frontend carry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BarHit {
+    pub track: CellRect,
+    pub thumb: Option<jtui::scrollbar::Thumb>,
+}
+
+impl From<ScrollBarHit> for BarHit {
+    fn from(h: ScrollBarHit) -> Self {
+        Self {
+            track: h.track.into(),
+            thumb: h.thumb,
+        }
+    }
+}
+
+impl From<BarHit> for ScrollBarHit {
+    fn from(h: BarHit) -> Self {
+        Self {
+            track: h.track.into(),
+            thumb: h.thumb,
+        }
+    }
+}
+
 /// A diff tab: the rows' rect (below its header), each change's Stage / Unstage button (with
 /// the change's hunk index) and the header's Open File button.
 #[derive(Debug, Clone, Default)]
 pub struct DiffHit {
-    pub rows: Rect,
+    pub rows: CellRect,
     /// Stage / Unstage, by hunk.
-    pub buttons: Vec<(Rect, usize)>,
+    pub buttons: Vec<(CellRect, usize)>,
     /// Revert (an unstaged diff only), by hunk.
-    pub reverts: Vec<(Rect, usize)>,
+    pub reverts: Vec<(CellRect, usize)>,
     /// A compare tab's Apply to Right / Left buttons, by hunk (`true`: to the right).
-    pub moves: Vec<(Rect, usize, bool)>,
+    pub moves: Vec<(CellRect, usize, bool)>,
     /// The header's Open File button (the file at the cursor's line), when it fits.
-    pub open_file: Option<Rect>,
+    pub open_file: Option<CellRect>,
     /// A file-history entry's Restore button (left of Open File), when it fits.
-    pub restore: Option<Rect>,
+    pub restore: Option<CellRect>,
     /// A commit diff tab's Open Version button (left of Open File), when it fits.
-    pub open_version: Option<Rect>,
+    pub open_version: Option<CellRect>,
     /// The x of each side's text column (inline: both the one column's) and, side by side, of the
     /// divider: the mouse maps a cell to a side and a display column.
     pub text_x: [u16; 2],
@@ -618,9 +662,9 @@ pub struct DiffHit {
     /// A review tab's thread blocks on screen (the part in view), in order.
     pub blocks: Vec<BlockHit>,
     /// A review tab's floating Comment button on the selection's last line, when drawn.
-    pub comment: Option<Rect>,
+    pub comment: Option<CellRect>,
     /// A review tab's inline blame hash cells and commit id (moved to `GroupHit::blame_hash`).
-    pub blame_hash: Option<(Rect, String)>,
+    pub blame_hash: Option<(CellRect, String)>,
 }
 
 /// A thread block's rows in view and its collapse toggle (when its header is in view).
@@ -628,8 +672,8 @@ pub struct DiffHit {
 pub struct BlockHit {
     /// Index into `DiffTab::threads.list()`.
     pub thread: usize,
-    pub rect: Rect,
-    pub toggle: Option<Rect>,
+    pub rect: CellRect,
+    pub toggle: Option<CellRect>,
     /// The block's row `rect`'s first row shows (0: its header).
     pub first: usize,
 }
@@ -637,24 +681,8 @@ pub struct BlockHit {
 /// The changed-on-disk banner: its row and each button.
 #[derive(Debug, Clone, Default)]
 pub struct BannerHit {
-    pub row: Rect,
-    pub actions: Vec<(Rect, crate::disk::BannerAction)>,
-}
-
-impl BannerHit {
-    /// Whether cell (`x`, `y`) is on the banner's row (frontend-neutral: the GUI does not name
-    /// ratatui's `Rect`).
-    pub fn at(&self, x: u16, y: u16) -> bool {
-        self.row.contains(Position { x, y })
-    }
-
-    /// The button at cell (`x`, `y`), if any.
-    pub fn action_at(&self, x: u16, y: u16) -> Option<crate::disk::BannerAction> {
-        self.actions
-            .iter()
-            .find(|(r, _)| r.contains(Position { x, y }))
-            .map(|(_, action)| *action)
-    }
+    pub row: CellRect,
+    pub actions: Vec<(CellRect, crate::disk::BannerAction)>,
 }
 
 /// A tab's x range and the x range of its close/dirty target (`close_x0..close_x1`: the marker's
@@ -1056,12 +1084,8 @@ mod tests {
                 }],
                 // A banner over the right group's editor, a button at its start.
                 banner: (*id == 8).then(|| BannerHit {
-                    row: Rect {
-                        y: r.y + 1,
-                        height: 1,
-                        ..*r
-                    },
-                    actions: vec![(Rect::new(r.x + 2, r.y + 1, 6, 1), crate::disk::BannerAction::Reload)],
+                    row: CellRect::new(r.x, r.y + 1, r.width, 1),
+                    actions: vec![(CellRect::new(r.x + 2, r.y + 1, 6, 1), crate::disk::BannerAction::Reload)],
                 }),
                 diff: None,
                 merge_buttons: Vec::new(),

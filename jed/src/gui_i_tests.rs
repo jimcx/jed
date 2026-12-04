@@ -20,18 +20,6 @@ use crate::milestone10_tests::{dirs, numbered, open_file_app, repo_with, run_com
 const ORIGINAL: &str = "alpha one\nbeta two\ngamma three\n";
 const CHANGED: &str = "alpha one\nbeta TWO\ngamma three\ndelta four\n";
 
-/// A drawn workspace: the frame and the hit data its `group_*` calls gave.
-struct Drawn {
-    frame: TestFrame,
-}
-
-impl std::ops::Deref for Drawn {
-    type Target = TestFrame;
-    fn deref(&self) -> &TestFrame {
-        &self.frame
-    }
-}
-
 /// An app with the unstaged diff of `f.txt` open (`original` committed, `changed` in the tree).
 async fn open(root: &Path, state: &Path, original: &str, changed: &str) -> App {
     repo_with(root, &[("f.txt", original)], &[("f.txt", changed)]);
@@ -44,7 +32,7 @@ async fn open(root: &Path, state: &Path, original: &str, changed: &str) -> App {
 
 /// The workspace in `w` x `h` cells as jed-gui lays it out: each diff group's rows, its hit data
 /// kept for the pointer.
-fn frame(app: &mut App, w: u16, h: u16) -> (Drawn, DiffRows) {
+fn frame(app: &mut App, w: u16, h: u16) -> (TestFrame, DiffRows) {
     let f = test_frame(app, w, h);
     let rows = f
         .groups
@@ -56,7 +44,7 @@ fn frame(app: &mut App, w: u16, h: u16) -> (Drawn, DiffRows) {
             _ => None,
         })
         .expect("a group showing a diff");
-    (Drawn { frame: f }, rows)
+    (f, rows)
 }
 
 /// A row's text, the runs at their columns.
@@ -540,7 +528,7 @@ mod hex {
 
     /// The workspace in `w` x `h` cells as jed-gui lays it out: each hex group's rows, its hit
     /// data kept for the pointer.
-    fn frame(app: &mut App, w: u16, h: u16) -> (Drawn, HexRows) {
+    fn frame(app: &mut App, w: u16, h: u16) -> (TestFrame, HexRows) {
         let f = test_frame(app, w, h);
         let rows = f
             .groups
@@ -552,7 +540,7 @@ mod hex {
                 _ => None,
             })
             .expect("a group showing a hex tab");
-        (Drawn { frame: f }, rows)
+        (f, rows)
     }
 
     async fn open() -> (tempfile::TempDir, App) {
@@ -872,15 +860,21 @@ mod banner {
         (d, app)
     }
 
-    fn press(app: &mut App, f: &TestFrame, action: BannerAction) {
-        let b = f.groups[0].banner.as_ref().expect("banner");
-        let r = b.hit.actions.iter().find(|(_, a)| *a == action).unwrap().0;
-        mouse(
+    /// A press on the banner of the first group, on `action`'s button (`None`: beside them), as
+    /// the frontend resolves it in its pixels.
+    fn press(app: &mut App, f: &TestFrame, action: Option<BannerAction>) {
+        let g = &f.groups[0];
+        let b = g.banner.as_ref().expect("banner");
+        let r = match action {
+            Some(action) => b.hit.actions.iter().find(|(_, a)| *a == action).unwrap().0,
+            None => b.hit.row,
+        };
+        f.send(
             app,
-            f,
-            &crate::app::GroupLayouts::default(),
             MouseEventKind::Down(MouseButton::Left),
-            (r.x + 1, r.y),
+            (i32::from(r.x + 1), i32::from(r.y)),
+            crate::mouse_target::MouseTarget::Banner(g.id, action),
+            crate::mouse_target::DragPoint::None,
         );
     }
 
@@ -894,19 +888,17 @@ mod banner {
         assert!(b.message.starts_with("a.txt has changed on disk, and you have unsaved"));
         assert_eq!(b.hit.actions.len(), 3);
         // A press beside the buttons only focuses; on one, it runs.
-        let at = (b.hit.row.x + 4, b.hit.row.y);
-        assert_eq!(
-            f.target(&mut app, None, i32::from(at.0), i32::from(at.1)),
-            crate::mouse_target::MouseTarget::Banner(g.id, None)
-        );
-        press(&mut app, &f, BannerAction::ShowDiff);
+        press(&mut app, &f, None);
+        assert!(app.group().active_diff().is_none(), "beside the buttons: nothing runs");
+        assert!(app.active_buffer().unwrap().disk_conflict.is_some());
+        press(&mut app, &f, Some(BannerAction::ShowDiff));
         assert!(app.group().active_diff().is_some());
         assert!(app.settle(|a| a.diffs_settled()).await);
         let f = test_frame(&mut app, 100, 30);
         assert!(f.groups[0].banner.is_some(), "a diff tab of the file shows it too");
         app.test_execute(Command::CloseTab);
         let f = test_frame(&mut app, 100, 30);
-        press(&mut app, &f, BannerAction::KeepMine);
+        press(&mut app, &f, Some(BannerAction::KeepMine));
         let buf = app.active_buffer().unwrap();
         assert!(buf.disk_conflict.is_none() && buf.is_dirty());
         assert!(test_frame(&mut app, 100, 30).groups[0].banner.is_none());
@@ -921,7 +913,7 @@ mod banner {
         );
         assert!(test_frame(&mut app, 100, 3).groups[0].banner.is_some());
         let f = test_frame(&mut app, 100, 30);
-        press(&mut app, &f, BannerAction::Reload);
+        press(&mut app, &f, Some(BannerAction::Reload));
         assert!(app.settle(|a| a.active_buffer().unwrap().rope == "theirs\n").await);
         assert!(test_frame(&mut app, 100, 30).groups[0].banner.is_none());
     }

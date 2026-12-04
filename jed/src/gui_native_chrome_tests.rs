@@ -1,13 +1,14 @@
 //! gui_native_chrome tests: the tab bar model, the split trees' identity and the per-group
 //! content layout, and (shared with the other GUI model tests) a cell frame built from those new
-//! seams. The pixel layout is jed-gui's (`jed-gui/src/gui_tests.rs`); the terminal UI's cell
+//! seams, whose pointer helpers (`content_target`, `drag_point`) call the same
+//! `group_content_target` / `content_drag_point` jed-gui does. The pixel layout is jed-gui's (`jed-gui/src/gui_tests.rs`); the terminal UI's cell
 //! layout stays `SplitTree::layout`.
 
 use ratatui::layout::{Position, Rect};
 
 use crate::app::{App, EditorPopups, GroupContent, GroupContentFrame, GroupLayouts, PopupArea};
 use crate::layout::{CellRect, Divider, GroupId, bar_and_rest};
-use crate::mouse_target::{DragPoint, FindPart, MouseAction, MouseTarget, Special};
+use crate::mouse_target::{DragPoint, MouseAction, MouseTarget, Special};
 use crate::tab_bar::{TabBar, tab_bar};
 
 /// One group as a cell frame: its tab bar (the TUI's cells), its content area, and what
@@ -61,105 +62,27 @@ impl TestFrame {
         self.groups.iter().find(|g| g.editor.contains(Position { x, y }))
     }
 
-    /// The target under cell (`x`, `y`), as the old cell resolver did: a popup, a divider, a
-    /// tab / its close / the bar / an arrow / `+`, a banner, a bar, or a group's content (through
-    /// `group_content_target`).
-    pub fn target(&self, app: &mut App, field_at: Option<usize>, x: i32, y: i32) -> MouseTarget {
-        if app.prompt.is_some() || x < 0 || y < 0 {
+    /// The target over a group's content at window cell (`x`, `y`) as the core resolves it for a
+    /// frontend: the group whose content holds the cell, through `group_content_target` (its bars,
+    /// the blame hash, a diff's / hex tab's / shell's parts, the text), and the lightbulb through
+    /// `bulb_at`. The chrome (tabs, dividers, the find widget, the banner) is the frontend's own
+    /// pixel hit test: these tests name those targets, and jed-gui's tests press their pixels.
+    pub fn content_target(&self, app: &mut App, x: i32, y: i32) -> MouseTarget {
+        if x < 0 || y < 0 {
             return MouseTarget::Nothing;
         }
-        let (px, py) = (
-            x.clamp(0, i32::from(u16::MAX)) as u16,
-            y.clamp(0, i32::from(u16::MAX)) as u16,
-        );
-        let at = Position { x: px, y: py };
-        if let Some(d) = self.dividers.iter().find(|d| d.rect.contains(at)) {
-            return MouseTarget::Divider(d.id());
-        }
-        for g in &self.groups {
-            if g.bar.contains(at) {
-                let hit = &g.tab_bar.hit;
-                if let Some(t) = hit.tabs.iter().find(|t| (t.close_x0..t.close_x1).contains(&px)) {
-                    return MouseTarget::TabClose(g.id, t.index);
-                }
-                if let Some(t) = hit.tabs.iter().find(|t| (t.x0..t.x1).contains(&px)) {
-                    return MouseTarget::Tab(g.id, t.index);
-                }
-                if let Some(a) = &hit.arrows {
-                    if a.back.contains(&px) {
-                        return MouseTarget::TabArrow(g.id, false);
-                    }
-                    if a.forward.contains(&px) {
-                        return MouseTarget::TabArrow(g.id, true);
-                    }
-                }
-                if hit.new_tab.as_ref().is_some_and(|r| r.contains(&px)) {
-                    return MouseTarget::NewTab(g.id);
-                }
-                return MouseTarget::TabBar(g.id);
-            }
-        }
-        let under = self.under(app, at);
-        let Some(find) = self.find.as_ref().filter(|_| app.find.visible) else {
-            return under;
+        let (px, py) = (x.min(i32::from(u16::MAX)) as u16, y.min(i32::from(u16::MAX)) as u16);
+        let Some(g) = self.group_at((px, py)) else {
+            return MouseTarget::Nothing;
         };
-        if !find.rect.contains(at) {
-            return under;
-        };
-        let part = if let Some(i) = find.toggles.iter().position(|t| t.contains(at)) {
-            FindPart::Toggle(i)
-        } else if let Some(field) = find.field_at(at.x, at.y) {
-            FindPart::Input(field, field_at.unwrap_or(0))
-        } else {
-            FindPart::Row(match find.replace {
-                Some(r) if py == r.y => crate::find::Field::Replace,
-                _ => crate::find::Field::Find,
-            })
-        };
-        MouseTarget::Find {
-            part,
-            under: Box::new(under),
+        let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
+        let mut target = app.group_content_target(g.id, self.layouts.get(g.id), ex, ey);
+        if let MouseTarget::Editor(hit) = &mut target
+            && let Some(group) = app.bulb_at(&self.popups, g.id, px - g.editor.x, py - g.editor.y)
+        {
+            hit.special = Special::Bulb(group);
         }
-    }
-
-    /// `target` without the find widget.
-    fn under(&self, app: &mut App, at: Position) -> MouseTarget {
-        let (px, py) = (at.x, at.y);
-        for g in &self.groups {
-            if let Some(b) = g.banner.as_ref().filter(|b| b.hit.row.contains(at)) {
-                let action = b.hit.actions.iter().find(|(r, _)| r.contains(at)).map(|(_, a)| *a);
-                return MouseTarget::Banner(g.id, action);
-            }
-            let (ex, ey) = (px as i32 - i32::from(g.editor.x), py as i32 - i32::from(g.editor.y));
-            let local = Position {
-                x: ex.max(0) as u16,
-                y: ey.max(0) as u16,
-            };
-            if let Some(b) = self.layouts.get(g.id).and_then(|h| h.bars.as_ref()) {
-                if let Some(v) = b.vertical.as_ref().filter(|v| v.hit.track.contains(local)) {
-                    return crate::app::bar_target(v.target, v.hit, local.x, local.y);
-                }
-                if let Some(v) = b.horizontal.as_ref().filter(|v| v.hit.track.contains(local)) {
-                    return crate::app::bar_target(v.target, v.hit, local.x, local.y);
-                }
-                if b.vertical.as_ref().is_some_and(|v| v.area.contains(local))
-                    || b.horizontal.as_ref().is_some_and(|v| v.area.contains(local))
-                    || b.marks.as_ref().is_some_and(|m| m.area.contains(local))
-                {
-                    return MouseTarget::Nothing;
-                }
-            }
-            if g.editor.contains(at) {
-                let mut target = app.group_content_target(g.id, self.layouts.get(g.id), ex, ey);
-                if let MouseTarget::Editor(hit) = &mut target
-                    && let Some(group) = app.bulb_at(&self.popups, px, py)
-                {
-                    hit.special = Special::Bulb(group);
-                }
-                return target;
-            }
-        }
-        MouseTarget::Nothing
+        target
     }
 
     /// Builds the editor popups from the laid-out groups (for the popup tests).
@@ -173,120 +96,47 @@ impl TestFrame {
                 Some(PopupArea {
                     group: g.id,
                     content: frame.content,
-                    editor: CellRect::from(g.editor),
                 })
             })
             .collect();
-        self.popups = app.fill_popups(&areas, &self.layouts);
+        // One row a hover line: these frames are cells, nothing wraps.
+        self.popups = app.fill_popups(&areas, &self.layouts, &mut |_, _, _| 1);
         &self.popups
     }
 
-    /// A pointer event at cell (`x`, `y`), with the drag point the drag in progress resolves to
-    /// (a divider's ratio, a bar's thumb, a text / diff / hex / shell cell).
-    pub fn act(&self, app: &mut App, kind: crossterm::event::MouseEventKind, x: i32, y: i32) {
-        let point = self.auto_point(app, x, y);
-        self.act_point(app, kind, x, y, point, None);
-    }
-
-    /// The drag point for a drag in progress at cell (`x`, `y`), resolved through the new seams.
-    fn auto_point(&self, app: &mut App, x: i32, y: i32) -> DragPoint {
+    /// The drag point of the drag in progress at window cell (`x`, `y`): `content_drag_point`
+    /// over the group its subject is in (the active group's text, a diff's, hex tab's or scroll
+    /// bar's group, a shell's group). Other drags' points are the frontend's: tests give them.
+    pub fn drag_point(&self, app: &mut App, x: i32, y: i32) -> DragPoint {
         use crate::app::Drag;
-        let Some(drag) = app.dragging() else {
+        use crate::layout::ScrollTarget;
+        let group = match app.dragging() {
+            Some(Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column) => Some(app.groups.active),
+            Some(Drag::Diff(id) | Drag::Hex(id)) => Some(*id),
+            Some(Drag::ScrollBar {
+                target: ScrollTarget::Group(g) | ScrollTarget::Columns(g),
+                ..
+            }) => Some(*g),
+            Some(Drag::Terminal { run, .. } | Drag::Report { run }) => app.shell_group(*run),
+            _ => None,
+        };
+        let Some(g) = group.and_then(|id| self.group(id)) else {
             return DragPoint::None;
         };
-        match drag {
-            Drag::Divider(id) => self
-                .dividers
-                .iter()
-                .find(|d| d.id() == *id)
-                .map_or(DragPoint::None, |d| {
-                    DragPoint::Divider(d.ratio_at(
-                        x.clamp(0, i32::from(u16::MAX)) as u16,
-                        y.clamp(0, i32::from(u16::MAX)) as u16,
-                    ))
-                }),
-            Drag::ScrollBar { target, .. } => {
-                let target = *target;
-                let group = match target {
-                    crate::layout::ScrollTarget::Group(g) | crate::layout::ScrollTarget::Columns(g) => g,
-                    _ => return DragPoint::None,
-                };
-                let Some(g) = self.group(group) else {
-                    return DragPoint::None;
-                };
-                let Some(bar) = self
-                    .layouts
-                    .get(group)
-                    .and_then(|h| h.bars.as_ref())
-                    .and_then(|b| b.bar(target))
-                else {
-                    return DragPoint::None;
-                };
-                if matches!(target, crate::layout::ScrollTarget::Columns(_)) {
-                    DragPoint::ScrollBar {
-                        along: x - i32::from(g.editor.x) - i32::from(bar.hit.track.x),
-                        len: bar.hit.track.width,
-                    }
-                } else {
-                    DragPoint::ScrollBar {
-                        along: y - i32::from(g.editor.y) - i32::from(bar.hit.track.y),
-                        len: bar.hit.track.height,
-                    }
-                }
-            }
-            Drag::Tab(_) => DragPoint::Tab(None),
-            Drag::Field(_) => DragPoint::Field(0),
-            Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column => {
-                let id = app.groups.active;
-                match self.group(id) {
-                    Some(g) => app.content_drag_point(
-                        id,
-                        self.layouts.get(id),
-                        x - i32::from(g.editor.x),
-                        y - i32::from(g.editor.y),
-                    ),
-                    None => DragPoint::None,
-                }
-            }
-            Drag::Diff(id) | Drag::Hex(id) => match self.group(*id) {
-                Some(g) => app.content_drag_point(
-                    *id,
-                    self.layouts.get(*id),
-                    x - i32::from(g.editor.x),
-                    y - i32::from(g.editor.y),
-                ),
-                None => DragPoint::None,
-            },
-            Drag::Terminal { run, .. } | Drag::Report { run } => {
-                match app.shell_group(*run).and_then(|id| self.group(id)) {
-                    Some(g) => {
-                        let id = g.id;
-                        app.content_drag_point(
-                            id,
-                            self.layouts.get(id),
-                            x - i32::from(g.editor.x),
-                            y - i32::from(g.editor.y),
-                        )
-                    }
-                    None => DragPoint::None,
-                }
-            }
-            _ => DragPoint::None,
-        }
+        let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
+        app.content_drag_point(g.id, self.layouts.get(g.id), ex, ey)
     }
 
-    /// `act`, with the drag point the drag in progress resolves to (and, in a find input, the
-    /// byte offset the frontend measured).
-    pub fn act_point(
+    /// `target` and `point` through `workspace_mouse` as the frontend sends them, the group under
+    /// window cell (`x`, `y`) the fallback.
+    pub fn send(
         &self,
         app: &mut App,
         kind: crossterm::event::MouseEventKind,
-        x: i32,
-        y: i32,
+        (x, y): (i32, i32),
+        target: MouseTarget,
         point: DragPoint,
-        field_at: Option<usize>,
     ) {
-        let target = self.target(app, field_at, x, y);
         let fallback = self
             .group_at((
                 x.clamp(0, i32::from(u16::MAX)) as u16,
@@ -296,6 +146,15 @@ impl TestFrame {
         app.workspace_mouse(target, point, MouseAction::new(kind.into(), 0), fallback);
     }
 
+    /// A pointer event over content at window cell (`x`, `y`): its `content_target` and the
+    /// drag in progress's `drag_point`.
+    pub fn act(&self, app: &mut App, kind: crossterm::event::MouseEventKind, x: i32, y: i32) {
+        let target = self.content_target(app, x, y);
+        let point = self.drag_point(app, x, y);
+        self.send(app, kind, (x, y), target, point);
+    }
+
+    /// A press and release over content at window cell (`x`, `y`).
     pub fn click(&self, app: &mut App, x: i32, y: i32) {
         use crossterm::event::{MouseButton, MouseEventKind};
         self.act(app, MouseEventKind::Down(MouseButton::Left), x, y);
@@ -407,39 +266,21 @@ impl TestTerminal {
         self.groups.iter().find(|g| g.id == id)
     }
 
-    /// The target under the area-local cell (`x`, `y`).
-    pub fn target(&self, app: &mut App, x: i32, y: i32) -> MouseTarget {
-        if app.prompt.is_some() || x < 0 || y < 0 {
+    /// The target over a shell's content at area-local cell (`x`, `y`), through
+    /// `group_content_target` (the border, tabs and dividers are the frontend's pixels).
+    pub fn content_target(&self, app: &mut App, x: i32, y: i32) -> MouseTarget {
+        if x < 0 || y < 0 {
             return MouseTarget::Nothing;
         }
-        let (px, py) = (
-            x.clamp(0, i32::from(u16::MAX)) as u16,
-            y.clamp(0, i32::from(u16::MAX)) as u16,
-        );
-        let at = Position { x: px, y: py };
-        if py == 0 {
-            return MouseTarget::TerminalBorder;
-        }
-        if let Some(d) = self.dividers.iter().find(|d| d.rect.contains(at)) {
-            return MouseTarget::Divider(d.id());
-        }
-        for g in &self.groups {
-            if g.bar.contains(at) {
-                let hit = &g.tab_bar.hit;
-                if let Some(t) = hit.tabs.iter().find(|t| (t.close_x0..t.close_x1).contains(&px)) {
-                    return MouseTarget::TabClose(g.id, t.index);
-                }
-                if let Some(t) = hit.tabs.iter().find(|t| (t.x0..t.x1).contains(&px)) {
-                    return MouseTarget::Tab(g.id, t.index);
-                }
-                return MouseTarget::TabBar(g.id);
-            }
-            if g.editor.contains(at) {
-                let (ex, ey) = (px as i32 - i32::from(g.editor.x), py as i32 - i32::from(g.editor.y));
-                return app.group_content_target(g.id, self.layouts.get(g.id), ex, ey);
-            }
-        }
-        MouseTarget::Nothing
+        let at = Position {
+            x: x.min(i32::from(u16::MAX)) as u16,
+            y: y.min(i32::from(u16::MAX)) as u16,
+        };
+        let Some(g) = self.groups.iter().find(|g| g.editor.contains(at)) else {
+            return MouseTarget::Nothing;
+        };
+        let (ex, ey) = (x - i32::from(g.editor.x), y - i32::from(g.editor.y));
+        app.group_content_target(g.id, self.layouts.get(g.id), ex, ey)
     }
 }
 
@@ -448,7 +289,7 @@ pub(crate) fn test_terminal(app: &mut App, cols: u16, rows: u16) -> TestTerminal
     let rest = Rect::new(0, 1, cols, rows.saturating_sub(1));
     let (cells, mut dividers) = app.terminals.tree.layout(rest);
     for d in &mut dividers {
-        d.terminal = true;
+        d.id.terminal = true;
     }
     let metrics = app.tab_metrics();
     let ids = (app.terminals.len() >= 2).then(|| app.terminals.ids());
@@ -565,7 +406,7 @@ mod tests {
         assert!(t.split(0, SplitDir::Right, 1));
         let (cells, divs) = t.layout(Rect::new(0, 0, 81, 21));
         assert_eq!(cells[0].1.width, 40);
-        let id = divs[0].id();
+        let id = divs[0].id.clone();
         assert_eq!(id.path, Vec::<bool>::new());
         assert!(!id.terminal);
         assert_eq!(id.dir, SplitDir::Right);
@@ -574,10 +415,7 @@ mod tests {
         // A nested split's id walks its path (the right half's own split).
         t.split(1, SplitDir::Down, 2);
         let (_, divs) = t.layout(Rect::new(0, 0, 81, 21));
-        let nested = divs
-            .iter()
-            .find(|d| d.id().path == vec![true])
-            .expect("the nested split");
+        let nested = divs.iter().find(|d| d.id.path == vec![true]).expect("the nested split");
         let height = |t: &SplitTree| {
             t.layout(Rect::new(0, 0, 81, 21))
                 .0
@@ -588,7 +426,7 @@ mod tests {
                 .height
         };
         let before = height(&t);
-        t.set_ratio(&nested.id(), 0.25);
+        t.set_ratio(&nested.id, 0.25);
         assert!(
             height(&t) < before,
             "the nested split's ratio moved by its path: {} from {before}",
@@ -648,7 +486,7 @@ mod tests {
     }
 
     /// gui_native_chrome_d: the palette's content is rows and a scroll, not cells; the wheel
-    /// moves `top` and the rows that follow it.
+    /// moves the scroll and the rows that follow it.
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_native_chrome_d_palette_content_is_rows_and_scroll() {
         use crate::mouse_target::{MouseAction, MouseTarget, PalettePart, PointerKind};
@@ -658,7 +496,7 @@ mod tests {
         app.test_execute(crate::command::Command::ShowCommands);
         let v = app.palette_view(crate::overlay_rows::PALETTE_ROWS).unwrap();
         assert_eq!(v.rows.len(), usize::from(crate::overlay_rows::PALETTE_ROWS));
-        assert_eq!(v.top, 0);
+        assert_eq!(v.rows[0].index, 0, "the list starts at its first row");
         assert_eq!(v.rows.iter().filter(|r| r.selected).count(), 1);
         app.overlay_pointer(
             MouseTarget::Palette(PalettePart::Inside),
@@ -666,7 +504,8 @@ mod tests {
             MouseAction::new(PointerKind::Wheel { x: 0., y: 3. }, 0),
         );
         let v = app.palette_view(crate::overlay_rows::PALETTE_ROWS).unwrap();
-        assert!(v.top > 0 && v.rows[0].index == v.top, "top {}", v.top);
+        let top = app.palette.as_ref().unwrap().scroll;
+        assert!(top > 0 && v.rows[0].index == top, "top {top}");
     }
 
     /// gui_native_chrome_d: the prompt's content carries its lines and buttons and the input
@@ -815,9 +654,8 @@ mod tests {
         );
     }
 
-    /// gui_native_chrome_e: the Search view's matching line reaches the GUI whole (`None`): the
-    /// GUI clips it in its UI font, where the TUI's cell cut trims the context before a far
-    /// match.
+    /// gui_native_chrome_e: the Search view's matching line reaches the GUI whole: the GUI clips
+    /// it in its UI font (the TUI's own cell cut trims the context before a far match).
     #[tokio::test(flavor = "multi_thread")]
     async fn gui_native_chrome_e_search_lines_are_whole_for_the_gui() {
         use crate::search_rows::{SearchRowKind, SideSearch};
@@ -845,19 +683,13 @@ mod tests {
                 })
                 .expect("a matching line")
         };
-        let (cut, cut_text) = line(&app.side_search(20, Some(40)));
-        let (whole, whole_text) = line(&app.side_search(20, None));
-        assert!(cut, "the cell cut moves the window before the match");
-        assert!(!whole, "nothing is cut for the GUI");
-        assert!(whole_text.ends_with("foo tail"));
-        assert!(
-            whole_text.len() > cut_text.len(),
-            "{whole_text:?} is longer than {cut_text:?}"
-        );
+        let (cut, text) = line(&app.side_search(20));
+        assert!(!cut, "nothing is cut for the GUI");
+        assert_eq!(text, format!("{}foo tail", "x".repeat(120)), "the whole line");
     }
 
-    /// gui_native_chrome_e: the Code Review's lines reach the GUI whole too (`None`); the GUI
-    /// truncates them in its UI font instead of the cell wrap.
+    /// gui_native_chrome_e: the Code Review's lines reach the GUI whole too; the GUI truncates
+    /// them in its UI font (the TUI wraps its own in `ui::review`).
     #[test]
     fn gui_native_chrome_e_review_lines_are_whole_for_the_gui() {
         use crate::review::ReviewState;
@@ -869,9 +701,7 @@ mod tests {
             forge_name: None,
             drafts_on_forge: false,
         };
-        let wrapped = side_review(&mut ReviewState::default(), env, 10, Some(20));
-        assert!(wrapped.top.len() > 1, "the message wraps at 20 cells");
-        let whole = side_review(&mut ReviewState::default(), env, 10, None);
+        let whole = side_review(&mut ReviewState::default(), env, 10, 1);
         assert_eq!(whole.top.len(), 1);
         assert_eq!(whole.top[0].text, "No merge request looked up yet.");
     }

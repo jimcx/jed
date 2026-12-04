@@ -128,8 +128,11 @@ pub struct PendingSection {
     pub height: usize,
     pub header: String,
     pub collapsed: bool,
-    /// The submit buttons, flowed onto rows by the panel's width (one `Vec` per row).
-    pub buttons: Vec<Vec<(String, Command)>>,
+    /// The submit buttons, in order (`BUTTONS`; none while collapsed or out of room): the
+    /// frontend flows them onto `button_rows` rows itself.
+    pub buttons: Vec<(String, Command)>,
+    /// The rows kept for the buttons under the header (the frontend's count, cut to the room).
+    pub button_rows: usize,
     pub rows: Vec<DraftLine>,
     pub top: usize,
     pub len: usize,
@@ -178,22 +181,22 @@ pub struct ReviewEnv<'a> {
     pub drafts_on_forge: bool,
 }
 
-/// What the panel shows in a body `body` rows tall and `cols` wide. Sets the lists' heights (as
-/// drawing does) and keeps the files selection on its file. `None` leaves the text whole (the GUI
-/// truncates it itself in its UI font).
-pub fn side_review(state: &mut ReviewState, env: ReviewEnv, body: usize, cols: Option<usize>) -> SideReview {
-    let width = cols.unwrap_or(usize::MAX).max(8);
+/// What the panel shows in a body `body` rows tall, for the GUI: the text lines whole (the GUI
+/// truncates them in its UI font) and the submit buttons as a list the GUI flows onto
+/// `button_rows` rows at its width (the TUI draws the panel in `ui::review`). Sets the lists'
+/// heights (as drawing does) and keeps the files selection on its file.
+pub fn side_review(state: &mut ReviewState, env: ReviewEnv, body: usize, button_rows: usize) -> SideReview {
     let mut out = SideReview::default();
+    // A line per text, its whitespace runs collapsed to one space.
     let put = |out: &mut SideReview, text: &str, kind: TopKind| {
-        for line in wrap(text, width.saturating_sub(2)) {
-            if out.top.len() < body {
-                out.top.push(TopLine {
-                    text: line,
-                    kind,
-                    switcher: None,
-                    selected: false,
-                });
-            }
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !line.is_empty() && out.top.len() < body {
+            out.top.push(TopLine {
+                text: line,
+                kind,
+                switcher: None,
+                selected: false,
+            });
         }
     };
     if let Some(e) = &state.error {
@@ -212,31 +215,26 @@ pub fn side_review(state: &mut ReviewState, env: ReviewEnv, body: usize, cols: O
 
     // The summary.
     let (title, mark) = title_line(review);
-    let shown = truncate(&title, width.saturating_sub(2));
     let mut line = TopLine {
-        text: shown.clone(),
+        text: title.clone(),
         kind: TopKind::Title,
         switcher: None,
         selected: state.view.summary,
     };
-    if !mark.is_empty() && shown.ends_with(&mark) {
-        let end = shown.chars().count();
+    if !mark.is_empty() && title.ends_with(&mark) {
+        let end = title.chars().count();
         line.switcher = Some(end - mark.chars().count()..end);
     }
     if out.top.len() < body {
         out.top.push(line);
     }
     let branches = format!("{} → {}", review.mr.head.name, review.mr.base.name);
-    put(&mut out, &truncate(&branches, width.saturating_sub(2)), TopKind::Dim);
+    put(&mut out, &branches, TopKind::Dim);
     let counts = counts_line(review, state.viewed_count());
-    put(&mut out, &truncate(&counts, width.saturating_sub(2)), TopKind::Dim);
+    put(&mut out, &counts, TopKind::Dim);
     let review = state.review().expect("loaded above");
     for (text, key) in verdict_lines(review) {
-        put(
-            &mut out,
-            &truncate(&text, width.saturating_sub(2)),
-            TopKind::Verdict(key),
-        );
+        put(&mut out, &text, TopKind::Verdict(key));
     }
     if let Some(banner) = review.head_banner(env.local_head) {
         put(&mut out, banner, TopKind::Banner);
@@ -274,11 +272,10 @@ pub fn side_review(state: &mut ReviewState, env: ReviewEnv, body: usize, cols: O
     };
     let mut used = 1;
     if let Some(e) = &review.files_error {
-        for line in wrap(e, width.saturating_sub(2)) {
-            if used < files_h {
-                files.error.push(line);
-                used += 1;
-            }
+        let line = e.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !line.is_empty() && used < files_h {
+            files.error.push(line);
+            used += 1;
         }
     }
     if used < files_h && !files_collapsed {
@@ -349,31 +346,17 @@ pub fn side_review(state: &mut ReviewState, env: ReviewEnv, body: usize, cols: O
             Some(name) => format!(" {arrow} PENDING ({len}, on {name})"),
             None => format!(" {arrow} PENDING ({len})"),
         };
-        let mut by = 2;
+        let by = 2;
         let mut buttons = Vec::new();
+        let mut kept = 0;
         if by < pending_h && !p.collapsed {
-            let mut row: Vec<(String, Command)> = Vec::new();
-            let mut x = 1;
-            let right = width.saturating_sub(1);
-            for (label, command) in BUTTONS {
-                let w = label.width();
-                if x + w > right && x > 1 {
-                    buttons.push(std::mem::take(&mut row));
-                    by += 1;
-                    x = 1;
-                }
-                if by >= pending_h || x + w > right {
-                    break;
-                }
-                row.push((label.to_string(), command));
-                x += w + 1;
-            }
-            if !row.is_empty() {
-                buttons.push(row);
-            }
-            by = (by + 1).min(pending_h);
+            buttons = BUTTONS
+                .iter()
+                .map(|(label, command)| (label.to_string(), *command))
+                .collect();
+            kept = button_rows.max(1).min(pending_h - by);
         }
-        let rows = pending_h.saturating_sub(by);
+        let rows = pending_h.saturating_sub(by + kept);
         p.fit(rows);
         let top = p.top(len);
         let selected = p.selected(len);
@@ -384,6 +367,7 @@ pub fn side_review(state: &mut ReviewState, env: ReviewEnv, body: usize, cols: O
             header,
             collapsed,
             buttons,
+            button_rows: kept,
             rows: Vec::new(),
             top,
             len,
@@ -815,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_state_is_a_wrapped_message() {
+    fn an_empty_state_is_a_whole_message() {
         let mut state = ReviewState::default();
         let env = ReviewEnv {
             focused: false,
@@ -824,9 +808,10 @@ mod tests {
             forge_name: None,
             drafts_on_forge: false,
         };
-        let m = side_review(&mut state, env, 10, Some(20));
-        assert_eq!(m.top.len(), 2, "{:?}", m.top);
-        assert!(m.top.iter().all(|l| l.kind == TopKind::Message));
+        let m = side_review(&mut state, env, 10, 1);
+        assert_eq!(m.top.len(), 1, "one line, whole: {:?}", m.top);
+        assert_eq!(m.top[0].kind, TopKind::Message);
+        assert_eq!(m.top[0].text, "No merge request looked up yet.");
         assert!(m.files.is_none());
     }
 }

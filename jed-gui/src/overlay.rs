@@ -5,17 +5,24 @@
 //! the box is the overlay's `Outside`, which closes it as in the TUI) holding the box, whose
 //! pieces press as the targets the TUI resolves (an input, a row, a bar). The palette's input is
 //! a `FieldElement`. While a prompt is up the backdrop has no handlers: it swallows the mouse.
+//! Their sizes, and how many rows / columns a box holds (`palette_rows`, `cheat_columns`, …,
+//! what `Root` asks the app's content for), come from `style.rs`. Under test every overlay,
+//! dialog, find and popup piece records where it was painted (`Piece`, `Root::pieces`), so the
+//! tests press them at their pixels.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Styled,
-    deferred, div, point, px, size,
+    deferred, div, px,
 };
 use jed::gui::{
-    Button, CellRect, CheatLine, CheatView, KeysPane, LabelRun, MouseTarget, OverlayPart, PalettePart, PaletteView,
+    Button, CheatLine, CheatView, FindField, KeysPane, LabelRun, MouseTarget, OverlayPart, PalettePart, PaletteView,
     PointerKind, ScrollTarget, SideBar, Theme,
 };
 
-use crate::editor::{Metrics, scroll_lines};
+use crate::editor::scroll_lines;
 use crate::field::{FieldColors, FieldElement, FieldKey, Fields};
 use crate::root::Root;
 use crate::side::{BarGeom, colors, painted, thumb_element};
@@ -50,6 +57,119 @@ impl Ui {
     pub fn row(&self) -> Pixels {
         px(style::UI_ROW_H)
     }
+}
+
+/// A painted piece of an overlay, the dialog, the find widget or a popup, by what it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum Piece {
+    Palette,
+    PaletteInput,
+    /// A palette row by its index in the list.
+    PaletteRow(usize),
+    Cheat,
+    Keys,
+    /// A Keyboard Shortcuts row by its index in the list.
+    KeysRow(usize),
+    Dialog,
+    /// A dialog piece standing for a key: its line and its index in the line.
+    DialogButton(usize, usize),
+    DialogField,
+    Find,
+    FindInput(FindField),
+    FindToggle(usize),
+    Hover,
+    HoverLink,
+    Completion,
+    /// A completion row by its index in the list.
+    CompletionRow(usize),
+    CodeActions,
+    CodeActionRow(usize),
+    Peek,
+    PeekStage,
+    PeekClose,
+    TabTip,
+}
+
+/// Where the last frame painted each `Piece` (tests read it; filled only under test).
+pub type Pieces = Rc<RefCell<Vec<(Piece, Bounds<Pixels>)>>>;
+
+/// `el` recording its painted bounds as `piece` in `pieces` (`el` has no border: an absolute
+/// child spans its parent's padding box).
+pub fn record<E: ParentElement>(el: E, pieces: &Pieces, piece: Piece) -> E {
+    recorder(el, pieces, piece, 0.)
+}
+
+/// `el`, a box with a `BOX_BORDER` border, recording its painted bounds (border included).
+pub fn record_box<E: ParentElement>(el: E, pieces: &Pieces, piece: Piece) -> E {
+    recorder(el, pieces, piece, style::BOX_BORDER)
+}
+
+#[cfg(test)]
+fn recorder<E: ParentElement>(el: E, pieces: &Pieces, piece: Piece, border: f32) -> E {
+    let pieces = pieces.clone();
+    el.child(
+        gpui::canvas(
+            move |bounds, _, _| pieces.borrow_mut().push((piece, bounds)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top(px(-border))
+        .left(px(-border))
+        .right(px(-border))
+        .bottom(px(-border)),
+    )
+}
+
+/// `el` as it is: only tests record where pieces were painted.
+#[cfg(not(test))]
+fn recorder<E>(el: E, _pieces: &Pieces, _piece: Piece, _border: f32) -> E {
+    el
+}
+
+/// A box's height for `rows` rows `gap` apart, inside its padding and border.
+pub fn box_height(rows: usize, gap: f32) -> Pixels {
+    px(style::UI_ROW_H * rows as f32 + gap * rows.saturating_sub(1) as f32 + 2. * (style::BOX_PAD + style::BOX_BORDER))
+}
+
+/// How many rows `gap` apart fit in `room` inside a box's padding and border.
+fn rows_in(room: Pixels, gap: f32) -> usize {
+    let inner = f32::from(room) - 2. * (style::BOX_PAD + style::BOX_BORDER) + gap;
+    (inner / (style::UI_ROW_H + gap)).floor().max(0.) as usize
+}
+
+/// How many list rows the palette shows in a window `height` tall, under its input (and its hint
+/// row when it has one): what its box holds between `PALETTE_TOP` and the margin, between 1 and
+/// `PALETTE_ROWS`.
+pub fn palette_rows(height: Pixels, hint: bool) -> u16 {
+    let room = height - px(style::PALETTE_TOP + style::PALETTE_MARGIN);
+    let list = rows_in(room, style::BOX_ROW_GAP).saturating_sub(1 + usize::from(hint));
+    (list.min(usize::from(jed::gui::PALETTE_ROWS)) as u16).max(1)
+}
+
+/// The cheat sheet's box width over an editor area `width` wide.
+fn cheat_width(width: Pixels) -> Pixels {
+    px(style::CHEAT_W).min(width)
+}
+
+/// How many `CHEAT_COL_W` columns the cheat sheet's box holds over an editor area `width` wide
+/// (inside its padding and border, clear of its bar), at least 1.
+pub fn cheat_columns(width: Pixels) -> usize {
+    let inner = f32::from(cheat_width(width)) - 2. * (style::BOX_PAD + style::BOX_BORDER) - style::OVERLAY_LIST_PR
+        + style::CHEAT_COL_GAP;
+    ((inner / (style::CHEAT_COL_W + style::CHEAT_COL_GAP)).floor() as usize).max(1)
+}
+
+/// How many lines the cheat sheet shows over an editor area `height` tall (under its title row),
+/// at least 1.
+pub fn cheat_rows(height: Pixels) -> usize {
+    rows_in(height, 0.).saturating_sub(1).max(1)
+}
+
+/// How many rows the Keyboard Shortcuts view lists over an editor area `height` tall (under its
+/// title, search and blank rows), at least 1.
+pub fn keys_rows(height: Pixels) -> usize {
+    rows_in(height, 0.).saturating_sub(3).max(1)
 }
 
 /// Which overlay.
@@ -176,12 +296,23 @@ fn runs(theme: &Theme, runs: &[LabelRun], plain: &[&str], hit: &[&str]) -> gpui:
     el
 }
 
+/// A row of a box: `UI_ROW_H` tall, its content centred, padded and rounded.
+fn box_row(el: gpui::Div) -> gpui::Div {
+    el.h(px(style::UI_ROW_H))
+        .flex()
+        .items_center()
+        .px(px(style::ROW_PAD))
+        .rounded(px(style::ROW_RADIUS))
+}
+
 /// The palette over the window.
+#[allow(clippy::too_many_arguments)]
 pub fn palette(
     theme: &Theme,
     v: &PaletteView,
     ui: &Ui,
     fields: &Fields,
+    pieces: &Pieces,
     live: bool,
     window: Bounds<Pixels>,
     cx: &mut Context<Root>,
@@ -202,25 +333,16 @@ pub fn palette(
         .flex()
         .flex_col()
         .p(px(style::BOX_PAD))
-        .gap(px(2.));
+        .gap(px(style::BOX_ROW_GAP));
+    b = record_box(b, pieces, Piece::Palette);
     // The input row; a press places the caret.
-    let mut input = painted(
-        div()
-            .id("palette-input")
-            .h(ui.row())
-            .flex()
-            .items_center()
-            .px(px(4.))
-            .rounded(px(2.))
-            .cursor_text(),
-        input_colors,
-    )
-    .child(
+    let mut input = painted(box_row(div()).id("palette-input").cursor_text(), input_colors).child(
         div().flex_1().min_w_0().child(
             FieldElement::new(v.field.clone(), v.placeholder, field_colors, true)
                 .register(fields.clone(), FieldKey::Palette),
         ),
     );
+    input = record(input, pieces, Piece::PaletteInput);
     if live {
         input = input.on_mouse_down(
             MouseButton::Left,
@@ -239,15 +361,7 @@ pub fn palette(
     }
     b = b.child(input);
     if let Some(hint) = &v.hint {
-        b = b.child(
-            div()
-                .h(ui.row())
-                .flex()
-                .items_center()
-                .px(px(4.))
-                .text_color(dim)
-                .child(hint.clone()),
-        );
+        b = b.child(box_row(div()).text_color(dim).child(hint.clone()));
     }
     for row in &v.rows {
         let [plain, hit, detail, detail_hit] = if row.selected {
@@ -279,20 +393,20 @@ pub fn palette(
             left = left.child(gap).child(runs(theme, &row.detail, detail, detail_hit));
         }
         let mut line = painted(
-            div()
-                .id(("palette-row", row.index))
-                .h(ui.row())
-                .flex()
-                .flex_row()
-                .items_center()
-                .px(px(4.))
-                .rounded(px(2.)),
+            box_row(div()).id(("palette-row", row.index)).flex_row(),
             colors(theme, plain),
         )
         .child(left);
         if let Some(k) = &row.keys {
-            line = line.child(painted(div().flex_none().ml_auto().pl(px(8.)), colors(theme, detail)).child(k.clone()));
+            line = line.child(
+                painted(
+                    div().flex_none().ml_auto().pl(px(style::PALETTE_KEYS_GAP)),
+                    colors(theme, detail),
+                )
+                .child(k.clone()),
+            );
         }
+        line = record(line, pieces, Piece::PaletteRow(row.index));
         if live {
             let index = row.index;
             line = line.cursor_pointer().on_mouse_down(
@@ -323,7 +437,7 @@ pub fn palette(
         .flex_col()
         .items_center()
         .pt(px(style::PALETTE_TOP))
-        .px(px(16.));
+        .px(px(style::PALETTE_MARGIN));
     deferred(backdrop("palette-backdrop", Kind::Palette, live, ui, window, cx).child(outer.child(b)))
         .with_priority(5)
         .into_any_element()
@@ -335,7 +449,6 @@ pub fn palette(
 #[allow(clippy::too_many_arguments)]
 fn bar(
     theme: &Theme,
-    ui: &Ui,
     x: Pixels,
     top: Pixels,
     len: Pixels,
@@ -356,10 +469,9 @@ fn bar(
         .absolute()
         .left(x)
         .top(top)
-        .w(px(10.))
+        .w(px(style::OVERLAY_BAR_W))
         .h(len)
         .cursor_pointer();
-    let _ = ui;
     if let Some(bar) = bar {
         el = el.child(thumb_element(theme, &bar));
     }
@@ -387,7 +499,7 @@ fn bar(
     (el.into_any_element(), geom)
 }
 
-/// A cheat sheet line's pixels.
+/// A cheat sheet line's pixels, in a `CHEAT_COL_W` column.
 fn cheat_line(theme: &Theme, line: &CheatLine, ui: &Ui) -> gpui::Div {
     match line {
         CheatLine::Header(t) => ui
@@ -395,7 +507,14 @@ fn cheat_line(theme: &Theme, line: &CheatLine, ui: &Ui) -> gpui::Div {
             .text_color(colors(theme, &["dialog", "cheatSheet.heading"]).0)
             .child(t.clone()),
         CheatLine::Row { key, title, .. } => ui
-            .text(div().h(ui.row()).flex().flex_row().items_center().gap(px(8.)))
+            .text(
+                div()
+                    .h(ui.row())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(style::CHEAT_KEY_GAP)),
+            )
             .child(
                 div()
                     .flex_none()
@@ -414,24 +533,25 @@ pub fn cheat_sheet(
     v: &CheatView,
     thumb: Option<SideBar>,
     ui: &Ui,
+    pieces: &Pieces,
     area: Bounds<Pixels>,
     backdrop_bounds: Bounds<Pixels>,
     live: bool,
     cx: &mut Context<Root>,
-) -> (AnyElement, BarGeom, Bounds<Pixels>) {
+) -> (AnyElement, BarGeom) {
     let base = colors(theme, &["dialog"]);
     let border = colors(theme, &["dialog", "dialog.border"]).0;
     let visible = v.columns.iter().map(|c| c.lines.len()).max().unwrap_or(0);
     let title_h = ui.row();
-    let width = px(720.).min(area.size.width);
-    let height = (title_h + ui.row() * visible as f32 + px(2. * style::BOX_PAD)).min(area.size.height);
+    let width = cheat_width(area.size.width);
+    let height = box_height(1 + visible, 0.).min(area.size.height);
     let x = area.origin.x + (area.size.width - width) / 2.;
     let y = area.origin.y + (area.size.height - height) / 2.;
-    let bounds = Bounds::new(point(x, y), size(width, height));
+    let inset = px(style::BOX_PAD + style::BOX_BORDER);
     // The track runs down the box's own right edge, over its list (inside the box's padding).
-    let track_x = x + width - px(10.);
-    let track_top = y + px(style::BOX_PAD) + title_h;
-    let track_len = (height - title_h - px(2. * style::BOX_PAD)).max(px(0.));
+    let track_x = x + width - px(style::OVERLAY_BAR_W);
+    let track_top = y + inset + title_h;
+    let track_len = (height - title_h - inset * 2.).max(px(0.));
     let mut b = boxed(ui, base, border)
         .absolute()
         .left(x)
@@ -442,17 +562,23 @@ pub fn cheat_sheet(
         .flex_col()
         .p(px(style::BOX_PAD))
         .overflow_hidden();
+    b = record_box(b, pieces, Piece::Cheat);
     b = b.child(
         div()
             .h(title_h)
             .flex()
             .items_center()
             .text_color(colors(theme, &["dialog", "dialog.key"]).0)
-            .child("Keyboard Cheat Sheet "),
+            .child(v.title),
     );
-    let mut columns = div().flex().flex_row().items_start().gap(px(16.)).overflow_hidden();
+    let mut columns = div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(style::CHEAT_COL_GAP))
+        .overflow_hidden();
     for col in &v.columns {
-        let mut c = div().flex().flex_col().flex_none().min_w_0();
+        let mut c = div().flex().flex_col().flex_none().w(px(style::CHEAT_COL_W));
         for line in &col.lines {
             c = c.child(cheat_line(theme, line, ui));
         }
@@ -464,7 +590,6 @@ pub fn cheat_sheet(
     }
     let (bar_el, geom) = bar(
         theme,
-        ui,
         track_x,
         track_top,
         track_len,
@@ -481,7 +606,7 @@ pub fn cheat_sheet(
     )
     .with_priority(5)
     .into_any_element();
-    (el, geom, bounds)
+    (el, geom)
 }
 
 /// The Keyboard Shortcuts view filling the editor `area`; the bar's geometry for drags.
@@ -491,20 +616,22 @@ pub fn keys_view(
     v: &KeysPane,
     thumb: Option<SideBar>,
     ui: &Ui,
+    pieces: &Pieces,
     area: Bounds<Pixels>,
     backdrop_bounds: Bounds<Pixels>,
     live: bool,
     cx: &mut Context<Root>,
-) -> (AnyElement, BarGeom, Bounds<Pixels>) {
+) -> (AnyElement, BarGeom) {
     let base = colors(theme, &["dialog"]);
     let border = colors(theme, &["dialog", "dialog.border"]).0;
     let input = colors(theme, &["dialog", "dialog.input"]);
     let dim = colors(theme, &["dialog", "dialog.input", "palette.detail"]).0;
     let title_h = ui.row();
+    let inset = px(style::BOX_PAD + style::BOX_BORDER);
     // The list sits under the box's padding, the title, the search row and a blank row.
-    let list_h = (area.size.height - title_h * 3. - px(2. * style::BOX_PAD)).max(px(0.));
-    let track_x = area.origin.x + area.size.width - px(10.);
-    let track_top = area.origin.y + px(style::BOX_PAD) + title_h * 3.;
+    let list_h = (area.size.height - title_h * 3. - inset * 2.).max(px(0.));
+    let track_x = area.origin.x + area.size.width - px(style::OVERLAY_BAR_W);
+    let track_top = area.origin.y + inset + title_h * 3.;
     let track_len = list_h;
     let mut b = boxed(ui, base, border)
         .absolute()
@@ -516,50 +643,32 @@ pub fn keys_view(
         .flex_col()
         .p(px(style::BOX_PAD))
         .overflow_hidden();
+    b = record_box(b, pieces, Piece::Keys);
     b = b.child(
         div()
             .h(title_h)
             .flex()
             .items_center()
             .text_color(colors(theme, &["dialog", "dialog.key"]).0)
-            .child("Keyboard Shortcuts "),
+            .child(v.title),
     );
-    let prompt = "Search keybindings: ";
-    let search_text = if v.record {
-        "Press key combination…".to_string()
-    } else if v.query.is_empty() {
-        "type to filter by name or key".to_string()
-    } else {
-        v.query.clone()
-    };
+    let (search, hint) = v.search();
+    let search = painted(div().flex_none(), if hint { (dim, input.1) } else { input }).child(search.to_string());
     b = b.child(
-        div()
-            .h(title_h)
-            .flex()
-            .items_center()
-            .px(px(4.))
-            .rounded(px(2.))
+        box_row(div())
             .bg(input.1.unwrap_or(input.0))
             .text_color(dim)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .child(prompt)
-                    .child(painted(div().flex_none(), input).child(search_text)),
-            ),
+            .child(div().flex().flex_row().child(v.prompt).child(search)),
     );
     b = b.child(div().h(title_h));
-    let mut list = div().flex().flex_col().h(list_h).overflow_hidden().pr(px(12.));
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .h(list_h)
+        .overflow_hidden()
+        .pr(px(style::OVERLAY_LIST_PR));
     if v.rows.is_empty() {
-        list = list.child(
-            div()
-                .h(title_h)
-                .flex()
-                .items_center()
-                .text_color(dim)
-                .child("No matching keybindings"),
-        );
+        list = list.child(box_row(div()).text_color(dim).child(v.empty));
     }
     for row in &v.rows {
         let row_colors: &[&str] = if row.selected {
@@ -568,15 +677,10 @@ pub fn keys_view(
             &["dialog"]
         };
         let mut line = painted(
-            div()
+            box_row(div())
                 .id(("keys-row", row.index))
-                .h(title_h)
-                .flex()
                 .flex_row()
-                .items_center()
-                .gap(px(10.))
-                .px(px(4.))
-                .rounded(px(2.)),
+                .gap(px(style::KEYS_COL_GAP)),
             colors(theme, row_colors),
         );
         let with = |extra: &'static str| -> (gpui::Hsla, Option<gpui::Hsla>) {
@@ -584,11 +688,13 @@ pub fn keys_view(
             keys.push(extra);
             colors(theme, &keys)
         };
+        let column = |w: f32| div().flex_none().w(px(w)).truncate();
         line = line
-            .child(painted(div().flex_none().w(px(140.)).truncate(), with("dialog.key")).child(row.key.clone()))
+            .child(painted(column(style::KEYS_KEY_W), with("dialog.key")).child(row.key.clone()))
             .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
-            .child(painted(div().flex_none().w(px(140.)).truncate(), with("palette.detail")).child(row.context.clone()))
-            .child(painted(div().flex_none().w(px(120.)).truncate(), with("palette.detail")).child(row.source.clone()));
+            .child(painted(column(style::KEYS_CONTEXT_W), with("palette.detail")).child(row.context.clone()))
+            .child(painted(column(style::KEYS_SOURCE_W), with("palette.detail")).child(row.source.clone()));
+        line = record(line, pieces, Piece::KeysRow(row.index));
         if live {
             let index = row.index;
             line = line.cursor_pointer().on_mouse_down(
@@ -614,7 +720,6 @@ pub fn keys_view(
     }
     let (bar_el, geom) = bar(
         theme,
-        ui,
         track_x,
         track_top,
         track_len,
@@ -631,15 +736,7 @@ pub fn keys_view(
     )
     .with_priority(5)
     .into_any_element();
-    (el, geom, area)
-}
-
-/// The editor area's cells as pixels, for the overlays laid over it.
-pub fn cell_area(r: CellRect, m: &Metrics) -> Bounds<Pixels> {
-    Bounds::new(
-        Point::new(m.advance * f32::from(r.x), m.line_height * f32::from(r.y)),
-        size(m.advance * f32::from(r.width), m.line_height * f32::from(r.height)),
-    )
+    (el, geom)
 }
 
 impl Root {

@@ -10,7 +10,7 @@ use std::task::{Context, Poll, Waker};
 
 use tokio::sync::mpsc;
 
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 
 use super::mouse::Drag;
 use super::mouse_hit::{diff_cell, diff_point_in, hex_point_in, rel_cell, term_point, text_point_at};
@@ -27,7 +27,9 @@ use crate::find_rows::{FindView, find_view};
 use crate::hex_rows::{HexRows, Overlay as HexOverlay, hex_rows};
 use crate::history;
 use crate::history_rows::{CommitText, EntryText, HistoryCells, HistoryRow, SideHistory, placeholder};
-use crate::layout::{CellPos, CellRect, DiffHit, GroupId, HexHit, PanelTab, ScrollTarget, SidePanel, task_area};
+use crate::layout::{
+    BarHit, CellPos, CellRect, DiffHit, GroupId, HexHit, PanelTab, ScrollTarget, SidePanel, task_area,
+};
 use crate::mouse_target::{
     BarPoint, Button, DragPoint, EditorHit, FindPart, HexPart, MouseAction, MouseTarget, OverlayPart, PalettePart,
     PanelHit, PeekPart, PointerKind, ReviewPart, ScmPart, SearchPart, SideHit, Special, TextPoint, ViewPoint,
@@ -47,7 +49,7 @@ use crate::tasks::TerminalScroll;
 use crate::term_rows::{TermRows, term_rows};
 use crate::tools_rows::{ToolRow, tool_rows};
 use crate::view::TextScroll;
-use jtui::scrollbar_draw::{Look, ScrollBarHit, take_column, take_row};
+use jtui::scrollbar_draw::{Look, take_column, take_row};
 
 /// What woke the event loop: a background result or a timer that came due. Hand it to
 /// `App::handle_wake`.
@@ -288,8 +290,6 @@ impl App {
             ..GroupHits::default()
         };
         Some(GroupLayout {
-            group,
-            content: GroupContent::Text,
             rows: GroupRows::Text(editor),
             hit,
         })
@@ -303,7 +303,7 @@ impl App {
     /// it is scrolled sideways (from the sizes the last layout wrote, as the TUI does). `None`
     /// when the group has no tab or shows one the GUI scrolls in pixels (a Markdown preview) or the
     /// splash. The rows are laid out in `content`.
-    pub fn group_bar_geometry(&self, group: GroupId, area: Rect) -> Option<GroupBars> {
+    pub(crate) fn group_bar_geometry(&self, group: GroupId, area: Rect) -> Option<GroupBars> {
         let g = self.any_group(group)?;
         let single = self.mode.is_single();
         let wrapping = self.word_wrap() == WordWrap::On;
@@ -426,15 +426,15 @@ impl App {
                 shown: scroll.shown || look == Look::Active,
                 ..scroll
             };
-            let hit = ScrollBarHit {
-                track: place.track,
+            let hit = BarHit {
+                track: place.track.into(),
                 thumb: shown.vthumb(place.track.height),
             };
             let rows = crate::scrollbar_rows::vertical_rows(place.area, place.track, scroll, look, base, header, theme);
             out.vertical = Some(BarView {
                 target: place.target,
-                area: place.area,
-                track: place.track,
+                area: place.area.into(),
+                track: place.track.into(),
                 base,
                 hit,
                 rows,
@@ -462,7 +462,11 @@ impl App {
                 }
             };
             let rows = crate::scrollbar_rows::mark_rows(area, track, mscroll, base, header, theme, marks);
-            out.marks = Some(MarksView { area, base, rows });
+            out.marks = Some(MarksView {
+                area: area.into(),
+                base,
+                rows,
+            });
         }
         if let Some(place) = bars.horizontal
             && let Some(hs) = hscroll
@@ -485,15 +489,15 @@ impl App {
                 shown: hs.shown || look == Look::Active,
                 ..hs
             };
-            let hit = ScrollBarHit {
-                track,
+            let hit = BarHit {
+                track: track.into(),
                 thumb: shown.thumb(track.width),
             };
             let rows = crate::scrollbar_rows::horizontal_rows(place.area, track, hs, look, base, theme);
             out.horizontal = Some(BarView {
                 target: place.target,
-                area: place.area,
-                track,
+                area: place.area.into(),
+                track: track.into(),
                 base,
                 hit,
                 rows,
@@ -534,12 +538,10 @@ impl App {
         );
         let hit = GroupHits {
             group,
-            hex: Some((CellRect::from(hex.text), hex.hit.clone())),
+            hex: Some((hex.text, hex.hit.clone())),
             ..GroupHits::default()
         };
         Some(GroupLayout {
-            group,
-            content: GroupContent::Hex,
             rows: GroupRows::Hex(hex),
             hit,
         })
@@ -570,12 +572,10 @@ impl App {
         let term = term_rows(&shell.run, &self.theme, focused, search, Rect::new(0, 0, cols, rows));
         let hit = GroupHits {
             group,
-            shell: Some(CellRect::from(term.area)),
+            shell: Some(term.area),
             ..GroupHits::default()
         };
         Some(GroupLayout {
-            group,
-            content: GroupContent::Shell,
             rows: GroupRows::Shell(term),
             hit,
         })
@@ -617,7 +617,7 @@ impl App {
     /// `×`, the list's row, the task terminal's cell, the scroll bar, or the border (its top row).
     pub fn panel_target(&mut self, view: &PanelView, x: i32, y: i32) -> MouseTarget {
         let (px, py) = cell_u16(x, y);
-        let at = Position { x: px, y: py };
+        let at = CellPos { x: px, y: py };
         if y == 0 {
             return MouseTarget::PanelBorder;
         }
@@ -644,7 +644,7 @@ impl App {
             .filter(|h| h.list.contains(at))
             .and_then(|h| h.rows.get((py.saturating_sub(h.list.y)) as usize).cloned());
         let term = match (self.ui.panel_tab, &view.term) {
-            (PanelTab::Task(_), Some(_)) => Some(term_point(task_area(view.area), px, py)),
+            (PanelTab::Task(_), Some(_)) => Some(term_point(task_area(view.area.into()), px, py)),
             _ => None,
         };
         MouseTarget::Panel(PanelHit { row, term })
@@ -664,7 +664,7 @@ impl App {
             return MouseTarget::Nothing;
         }
         let (px, py) = cell_u16(x, y);
-        let at = Position { x: px, y: py };
+        let at = CellPos { x: px, y: py };
         if !view.area.contains(at) {
             return MouseTarget::Nothing;
         }
@@ -861,7 +861,7 @@ impl App {
                     len: at.bar_len,
                 },
                 Some(Drag::Terminal { .. } | Drag::Report { .. }) => {
-                    DragPoint::Terminal(term_point(task_area(at.area), at.x, at.y))
+                    DragPoint::Terminal(term_point(task_area(at.area.into()), at.x, at.y))
                 }
                 _ => DragPoint::None,
             };
@@ -974,16 +974,10 @@ impl App {
         let hit = GroupHits {
             group,
             diff: Some(diff.hit.clone()),
-            blame_hash: diff
-                .hit
-                .blame_hash
-                .as_ref()
-                .map(|(r, id)| (CellRect::from(*r), id.clone())),
+            blame_hash: diff.hit.blame_hash.as_ref().cloned(),
             ..GroupHits::default()
         };
         Some(GroupLayout {
-            group,
-            content: GroupContent::Diff,
             rows: GroupRows::Diff(diff),
             hit,
         })
@@ -1112,9 +1106,10 @@ impl App {
     }
 
     /// What the pointer is over at content-area cell (`col`, `row`) of group `group`, with the
-    /// hit data `group_content` laid out: the inline blame hash, a diff's buttons and columns, a
-    /// hex tab's inspector, a shell's screen, or the text. Cells are local to the group's
-    /// content area (the frontend found the group and the cell inside its content rect).
+    /// hit data `group_content` laid out: a scroll bar's track (the rest of a bar and the marks
+    /// column are no one's), the inline blame hash, a diff's buttons and columns, a hex tab's
+    /// inspector, a shell's screen, or the text. Cells are local to the group's content area
+    /// (the frontend found the group and the cell inside its content rect).
     pub fn group_content_target(&mut self, group: GroupId, hit: Option<&GroupHits>, col: i32, row: i32) -> MouseTarget {
         if self.prompt.is_some() {
             return MouseTarget::Nothing;
@@ -1123,6 +1118,17 @@ impl App {
             return MouseTarget::Nothing;
         };
         let cell = |n: i32| n.clamp(0, i32::from(u16::MAX)) as u16;
+        if let Some(bars) = &hit.bars {
+            let (x, y) = (cell(col), cell(row));
+            let both = [bars.vertical.as_ref(), bars.horizontal.as_ref()];
+            if let Some(v) = both.iter().flatten().find(|v| v.on_track(x, y)) {
+                return bar_target(v, x, y);
+            }
+            // The rest of a bar (a diff's header cell, the corner) and the marks column.
+            if both.iter().flatten().any(|v| v.in_area(x, y)) || bars.marks.as_ref().is_some_and(|m| m.at(x, y)) {
+                return MouseTarget::Nothing;
+            }
+        }
         // An inline blame's hash opens its commit.
         let special = match &hit.blame_hash {
             Some((r, id)) if col >= 0 && row >= 0 && r.contains(CellPos::new(cell(col), cell(row))) => {
@@ -1169,11 +1175,28 @@ impl App {
     }
 
     /// What a drag in progress needs from content-area cell (`col`, `row`) of `group`, with the
-    /// hit data `group_content` laid out: the text position, a diff or hex cell, or a shell's
-    /// screen point. `DragPoint::None` for a drag that isn't over content or a gone subject.
+    /// hit data `group_content` laid out: a scroll bar's pointer along its track, the text
+    /// position, a diff or hex cell, or a shell's screen point. `DragPoint::None` for a drag that isn't over content or a gone subject.
     pub fn content_drag_point(&mut self, group: GroupId, hit: Option<&GroupHits>, col: i32, row: i32) -> DragPoint {
         let cell = |n: i32| n.clamp(0, i32::from(u16::MAX)) as u16;
         match self.drag.clone() {
+            // A thumb drag: the pointer along the bar's track (before or past it included).
+            Some(Drag::ScrollBar { target, .. }) => {
+                let Some(bar) = hit.and_then(|h| h.bars.as_ref()).and_then(|b| b.bar(target)) else {
+                    return DragPoint::None;
+                };
+                let track = bar.hit.track;
+                match target {
+                    ScrollTarget::Columns(_) => DragPoint::ScrollBar {
+                        along: col - i32::from(track.x),
+                        len: track.width,
+                    },
+                    _ => DragPoint::ScrollBar {
+                        along: row - i32::from(track.y),
+                        len: track.height,
+                    },
+                }
+            }
             Some(Drag::Text { .. } | Drag::AddedText { .. } | Drag::Column) => {
                 let Some(hit) = hit else {
                     return DragPoint::None;
@@ -1343,8 +1366,6 @@ impl App {
 /// rows and hands the small `GroupHits` back for hit testing (`GroupLayouts`).
 #[derive(Debug, Clone)]
 pub struct GroupLayout {
-    pub group: GroupId,
-    pub content: GroupContent,
     pub rows: GroupRows,
     pub hit: GroupHits,
 }
@@ -1362,14 +1383,6 @@ impl GroupLayout {
     pub fn diff_rows(&self) -> Option<&DiffRows> {
         match &self.rows {
             GroupRows::Diff(r) => Some(r),
-            _ => None,
-        }
-    }
-
-    /// The rows of a hex tab, when that is what was laid out.
-    pub fn hex_rows(&self) -> Option<&HexRows> {
-        match &self.rows {
-            GroupRows::Hex(r) => Some(r),
             _ => None,
         }
     }
@@ -1434,7 +1447,7 @@ pub struct GroupHits {
     pub group: GroupId,
     /// A text tab's grid (gutter and text columns, rows), as `group_layout` fitted it.
     pub grid: EditorGrid,
-    /// The bars and marks column, once the frontend attached `group_bar_views`' result.
+    /// The bars and marks column (`group_bar_views`' result, as `group_content` laid them out).
     pub bars: Option<GroupBarViews>,
     /// A text or review diff tab's inline blame hash cells (editor-local) and commit id.
     pub blame_hash: Option<(CellRect, String)>,
@@ -1481,14 +1494,13 @@ pub struct GroupContentFrame {
     pub layout: Option<GroupLayout>,
 }
 
-/// One group as `fill_popups` places its popups: the content area in window cells (the popups
-/// still sit on the window's cell grid); the rows' hit data is looked up in the `GroupLayouts`
-/// the frontend also hands it.
+/// One group `fill_popups` builds popups for: its id and what it shows. The anchors are mapped
+/// in the rows' grid, from the hit data in the `GroupLayouts` the frontend also hands it, so the
+/// cells are local to the group's editor area (the frontend places them in pixels).
 #[derive(Debug, Clone)]
 pub struct PopupArea {
     pub group: GroupId,
     pub content: GroupContent,
-    pub editor: CellRect,
 }
 
 impl App {
@@ -1526,7 +1538,7 @@ impl App {
 
     /// Lays group `group`'s content out in `cols` x `rows` cells (local origin): its
     /// changed-on-disk banner (the first row), the find widget and the rows it covers
-    /// (`find_pad` editor rows, from the frontend), the scroll bars and marks column, and the
+    /// (`find_pad` editor rows, from the frontend, while `find_rows::pads_editor`), the scroll bars and marks column, and the
     /// rows. What the frontend measured is `editor`; the rows are in `content_area`. `None` for a
     /// Markdown preview or the splash: the frontend typesets or paints those itself.
     pub fn group_content(&mut self, group: GroupId, cols: u16, rows: u16, find_pad: u16) -> Option<GroupContentFrame> {
@@ -1558,7 +1570,13 @@ impl App {
                 find = find_view(self);
             } else if g.active_tab().is_some() || g.active_hex().is_some() {
                 find = find_view(self);
-                let pad = find_pad.min(editor.height.saturating_sub(1));
+                // Only while scrolled to the top (as the TUI's `find_rows::pad`): scrolled down,
+                // the widget floats over the text.
+                let pad = if crate::find_rows::pads_editor(self) {
+                    find_pad.min(editor.height.saturating_sub(1))
+                } else {
+                    0
+                };
                 editor.y += pad;
                 editor.height -= pad;
             }
@@ -1846,10 +1864,9 @@ pub struct SideBar {
 /// would set, and the numbers a history divider drag needs (rows of the body, as `split` counts).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SidePoint {
-    /// The pointer's column from the panel's left edge, plus one (the TUI's cells).
-    pub width: u16,
-    /// The same width in pixels, for the GUI (whose panel is measured in pixels).
-    pub width_px: Option<u16>,
+    /// The pointer's offset from the panel's left edge in pixels: the panel width a border drag
+    /// sets (`App.ui.side_gui_width`; the TUI's cell width comes from its own hit map).
+    pub width_px: u16,
     /// Body rows from the pointer's row to the panel's bottom.
     pub to_bottom: u16,
     /// The body's rows.
@@ -1863,18 +1880,10 @@ pub struct SidePoint {
 }
 
 impl SidePoint {
-    /// Only the width (what a border drag reads), in the TUI's cells.
-    pub fn width(width: u16) -> SidePoint {
-        SidePoint {
-            width,
-            ..SidePoint::default()
-        }
-    }
-
-    /// Only the width, in the GUI's pixels (the frontend measures its border in pixels).
+    /// Only the width in pixels (what a border drag reads).
     pub fn width_px(px: u16) -> SidePoint {
         SidePoint {
-            width_px: Some(px),
+            width_px: px,
             ..SidePoint::default()
         }
     }
@@ -1892,7 +1901,7 @@ pub struct PanelPoint {
     pub x: u16,
     pub y: u16,
     /// The panel's area in its own cells.
-    pub area: Rect,
+    pub area: CellRect,
     /// A scroll bar drag's pointer along the track and the track's length.
     pub bar_along: i32,
     pub bar_len: u16,
@@ -2076,10 +2085,9 @@ impl App {
     }
 
     /// Fits the Search view to a body of `rows` rows (the header: inputs, messages, summary; the
-    /// results under it) and gives what it shows: the GUI's `ui::search`. `cols` is the panel's
-    /// width in cells (a result line is cut to it); `None` leaves the lines whole for a frontend
-    /// that clips or wraps them itself (the GUI, in its UI font).
-    pub fn side_search(&mut self, rows: usize, cols: Option<u16>) -> SideSearch {
+    /// results under it) and gives what it shows: the GUI's `ui::search`. The result lines are
+    /// whole: the GUI clips them in its UI font.
+    pub fn side_search(&mut self, rows: usize) -> SideSearch {
         let panel_focus = self.side_panel_focused();
         let view = &self.search_view;
         let results = self.search.as_ref().filter(|_| view.error.is_none());
@@ -2127,9 +2135,6 @@ impl App {
         let top = view.scroll(results);
         let with = view.replacement(results);
         let preview = with.as_ref().zip(results.matcher.as_ref()).map(|(w, m)| (m, w));
-        let text_cols = cols.map_or(usize::MAX, |cols| {
-            usize::from(cols).saturating_sub(usize::from(search_rows::LINE_INDENT) + 5)
-        });
         out.count = crate::grouped::row_count(&results.files);
         out.scroll = top;
         out.rows = result_rows(
@@ -2138,7 +2143,6 @@ impl App {
             list_rows,
             view.selected_row(results),
             view.hover.as_ref(),
-            text_cols,
             preview,
         );
         out
@@ -2237,9 +2241,11 @@ impl App {
         self.ui.focus == Focus::SidePanel && self.prompt.is_none() && self.palette.is_none()
     }
 
-    /// The Code Review panel in a body of `rows` rows and `cols` cells: the GUI's `ui::review`.
-    /// `None` leaves the text lines whole for the GUI, which truncates them in its UI font.
-    pub fn side_review(&mut self, rows: usize, cols: Option<u16>) -> SideReview {
+    /// The Code Review panel in a body of `rows` rows: the GUI's `ui::review`. The text lines are
+    /// whole (the GUI truncates them in its UI font); `button_rows` is how many rows the GUI's
+    /// pixel flow of the submit buttons (`BUTTONS`) takes at its width, kept under PENDING's
+    /// header.
+    pub fn side_review(&mut self, rows: usize, button_rows: usize) -> SideReview {
         let focused = self.side_panel_focused();
         let forge_name = self.review.review().map(|r| r.kind.display_name());
         let pending_on = self.pending_review_id().and(forge_name);
@@ -2251,7 +2257,7 @@ impl App {
             forge_name,
             drafts_on_forge: self.settings.review_drafts_on_forge,
         };
-        side_review(&mut self.review, env, rows, cols.map(usize::from))
+        side_review(&mut self.review, env, rows, button_rows)
     }
 
     /// Whether a drag that started in the side panel (its border, an Explorer row) is in
@@ -2287,10 +2293,7 @@ impl App {
         self.note_input();
         self.input_turn(|app| {
             let point = match app.drag {
-                Some(Drag::SideBorder) => match at.width_px {
-                    Some(px) => DragPoint::SideWidthPx(px),
-                    None => DragPoint::SideWidth(at.width),
-                },
+                Some(Drag::SideBorder) => DragPoint::SideWidthPx(at.width_px),
                 Some(Drag::HistoryDivider | Drag::FileHistoryDivider) => DragPoint::SideSection {
                     to_bottom: at.to_bottom,
                     body: at.body,
@@ -2352,11 +2355,10 @@ fn cell_u16(x: i32, y: i32) -> (u16, u16) {
     )
 }
 
-/// The pointer at cell (`x`, `y`) on a bar's `hit`: the bar's target, where along its track the
-/// pointer is, and whether it is on the thumb. A pixel frontend gets the cell inside the group's
-/// content area and the `GroupBarViews` its `group_content` returned.
-pub fn bar_target(target: ScrollTarget, hit: ScrollBarHit, x: u16, y: u16) -> MouseTarget {
-    MouseTarget::ScrollBar(crate::scrollbar_rows::bar_point(target, hit, x, y))
+/// The pointer at cell (`x`, `y`) on `bar`: the bar's target, where along its track the pointer
+/// is, and whether it is on the thumb (`group_content_target`'s bar step).
+fn bar_target(bar: &BarView, x: u16, y: u16) -> MouseTarget {
+    MouseTarget::ScrollBar(crate::scrollbar_rows::bar_point(bar.target, bar.hit.into(), x, y))
 }
 
 /// The editor's grid in cells, as the frontend laid it out: the gutter's and the text area's

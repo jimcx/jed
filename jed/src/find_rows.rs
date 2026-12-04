@@ -1,8 +1,8 @@
 //! The find / replace widget as content, with no drawing or placement: its inputs' text, its
 //! toggles with their state, the match count and an invalid query's message. `ui::find` lays the
-//! widget out in cells at the editor's top right, jed-gui in pixels; `pad` is how many rows the
-//! editor under it gives up in the TUI. Over a hex tab: a fourth toggle, `0x`, whole word and
-//! regex disabled, no replace row.
+//! widget out in cells at the editor's top right, jed-gui in pixels; `pads_editor` says whether
+//! the editor under it gives up rows at all (both frontends), `pad` how many in the TUI. Over a
+//! hex tab: a fourth toggle, `0x`, whole word and regex disabled, no replace row.
 
 use ratatui::layout::Rect;
 
@@ -55,21 +55,6 @@ pub struct FindCells {
     pub error: Option<(String, u16)>,
 }
 
-impl FindCells {
-    /// The input at window cell (`x`, `y`), if it is over one.
-    #[cfg(test)]
-    pub fn field_at(&self, x: u16, y: u16) -> Option<Field> {
-        let p = ratatui::layout::Position { x, y };
-        if self.query.contains(p) {
-            Some(Field::Find)
-        } else if self.replace.is_some_and(|r| r.contains(p)) {
-            Some(Field::Replace)
-        } else {
-            None
-        }
-    }
-}
-
 /// The widget's cells over `area` (the active group's editor), at its top right.
 pub fn find_cells(v: &FindView, area: Rect) -> FindCells {
     let rows = 1 + u16::from(v.replace_text.is_some()) + u16::from(v.error.is_some());
@@ -111,29 +96,33 @@ pub fn find_cells(v: &FindView, area: Rect) -> FindCells {
     }
 }
 
-/// Rows the widget takes over `area` while the editor is scrolled all the way to the top (else 0): the
-/// editor pads its top by this much so line 1 stays visible; scrolled down, the widget floats over text.
-pub fn pad(app: &App, area: Rect) -> u16 {
-    let hex = app.active_hex();
-    let has_tab = app.group().active_tab().is_some();
-    if (hex.is_none() && !has_tab) || !app.find.visible || area.width < 24 || area.height < 3 {
-        return 0;
+/// Whether the widget pads the editor under it: it is open over a text or hex tab scrolled all
+/// the way to the top, so line 1 stays visible below it; scrolled down, it floats over the text.
+/// Both frontends ask this (the TUI through `pad`, the GUI before it measures its own box).
+pub fn pads_editor(app: &App) -> bool {
+    if !app.find.visible {
+        return false;
     }
-    let at_top = match hex {
+    match app.active_hex() {
         Some(h) => h.top == 0,
         None => app
             .group()
             .active_tab()
             .is_some_and(|t| t.view.top_line() == 0 && t.view.top_row() == 0),
-    };
-    if !at_top {
+    }
+}
+
+/// Rows the widget takes over `area` while it pads the editor (`pads_editor`), else 0: the TUI
+/// pads the editor's top by this much.
+pub fn pad(app: &App, area: Rect) -> u16 {
+    if area.width < 24 || area.height < 3 || !pads_editor(app) {
         return 0;
     }
-    let error = match hex {
+    let error = match app.active_hex() {
         Some(_) => app.find.hex.error().is_some(),
         None => app.find.error().is_some(),
     };
-    1 + u16::from(app.find.replace_visible && hex.is_none()) + u16::from(error)
+    1 + u16::from(app.find.replace_visible && app.active_hex().is_none()) + u16::from(error)
 }
 
 /// A diff tab's "3 of 41": the caret's selection on its line, as a match would be.

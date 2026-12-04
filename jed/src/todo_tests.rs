@@ -3246,7 +3246,7 @@ mod revert_hunks {
             .reverts
             .iter()
             .find(|(_, h)| *h == k)
-            .map(|(r, _)| *r)
+            .map(|(r, _)| Rect::from(*r))
             .expect("its Revert button")
     }
 
@@ -3295,7 +3295,7 @@ mod revert_hunks {
         let middle = hit.rows.x + hit.rows.width / 2;
         for ((r, k), (s, sk)) in hit.reverts.iter().zip(&hit.buttons) {
             assert_eq!((k, r.y), (sk, s.y), "the same row as Stage");
-            assert_eq!(cell_text(&term, *r), " Revert ");
+            assert_eq!(cell_text(&term, (*r).into()), " Revert ");
             assert!(
                 r.x + r.width <= middle + 1 && r.x + r.width >= middle - 1,
                 "{r:?} {middle}"
@@ -4870,7 +4870,7 @@ mod resize_pointer {
     }
 
     fn divider(app: &App, dir: SplitDir) -> Divider {
-        app.hits.dividers.iter().find(|d| d.dir == dir).unwrap().clone()
+        app.hits.dividers.iter().find(|d| d.id.dir == dir).unwrap().clone()
     }
 
     #[test]
@@ -8468,7 +8468,7 @@ mod text_pointer {
             .hits
             .dividers
             .iter()
-            .find(|d| d.dir == SplitDir::Right)
+            .find(|d| d.id.dir == SplitDir::Right)
             .unwrap()
             .rect;
         assert_eq!(

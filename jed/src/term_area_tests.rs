@@ -632,7 +632,7 @@ async fn term_area_divider_drag_resizes_the_area() {
         .hits
         .dividers
         .iter()
-        .find(|d| d.terminal)
+        .find(|d| d.id.terminal)
         .expect("a terminal divider")
         .rect;
     let before = app.groups.tree.clone();
