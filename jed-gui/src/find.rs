@@ -64,15 +64,15 @@ pub fn find_widget(
         .max(px(style::FIND_MIN_W));
     let x = area.origin.x + area.size.width - width;
     let y = area.origin.y + px(style::FIND_TOP);
+    // Opaque: a right or middle press on the widget does not reach the editor under it.
     let mut boxed = painted(
-        div()
+        crate::popups::opaque(div())
             .id("find-widget")
             .absolute()
             .left(x)
             .top(y)
             .w(width)
             .h(height(v))
-            .occlude()
             .rounded(px(style::BOX_RADIUS))
             .border_1()
             .border_color(border)

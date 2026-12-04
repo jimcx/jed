@@ -88,7 +88,7 @@ fn box_colors(theme: &Theme, chrome: &Chrome) -> (Hsla, Option<Hsla>, Hsla) {
 
 /// A popup box is opaque to the pointer: a press on its padding is the popup's, and a right or
 /// middle press does not reach the editor under it (the TUI's hit map swallows them).
-fn opaque(el: gpui::Div) -> gpui::Div {
+pub(crate) fn opaque(el: gpui::Div) -> gpui::Div {
     el.occlude()
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())

@@ -5,7 +5,7 @@
 //! advance, so proportional fallback glyphs and wide characters can't drift the grid.
 
 use gpui::{
-    App, Bounds, DispatchPhase, Element, ElementId, Entity, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId,
+    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, ShapedLine,
     SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
 };
@@ -854,22 +854,26 @@ pub(crate) fn paint_tab_bar(g: &GroupGeom, theme: &jed::gui::Theme, f: &TabFont,
         );
         window.paint_quad(fill(line, separator));
         let y = tab.bounds.origin.y + (tab.bounds.size.height - f.size) / 2.;
-        let icon = style::kind_glyph(tab.kind);
-        paint_ui(icon, tab.bounds.origin.x + px(style::TAB_PAD), y, f, dim, window, cx);
-        let label_x = tab.bounds.origin.x + px(style::TAB_PAD + style::TAB_ICON + style::TAB_GAP);
-        paint_ui(&tab.label, label_x, y, f, fg, window, cx);
-        // A shell's last character (its state glyph) in the state's own colour.
-        if let Some(mark) = tab.mark
-            && let Some(glyph) = tab.label.graphemes(true).next_back()
-        {
-            let prefix = &tab.label[..tab.label.len() - glyph.len()];
-            let at = label_x + ui_width(window.text_system(), f, prefix);
-            let color = theme.neutral(mark).fg.map_or(fg, hsla);
-            paint_ui(glyph, at, y, f, color, window, cx);
-        }
-        if let Some(desc) = &tab.description {
-            paint_ui(desc, label_x + tab.label_w + px(style::TAB_GAP), y, f, dim, window, cx);
-        }
+        // The icon, label and description sit on the tab's unclipped x and are masked to its
+        // clipped bounds, so a tab cut off at either edge of the strip shows only its visible part.
+        window.with_content_mask(Some(ContentMask { bounds: tab.bounds }), |window| {
+            let icon = style::kind_glyph(tab.kind);
+            paint_ui(icon, tab.x0 + px(style::TAB_PAD), y, f, dim, window, cx);
+            let label_x = tab.x0 + px(style::TAB_PAD + style::TAB_ICON + style::TAB_GAP);
+            paint_ui(&tab.label, label_x, y, f, fg, window, cx);
+            // A shell's last character (its state glyph) in the state's own colour.
+            if let Some(mark) = tab.mark
+                && let Some(glyph) = tab.label.graphemes(true).next_back()
+            {
+                let prefix = &tab.label[..tab.label.len() - glyph.len()];
+                let at = label_x + ui_width(window.text_system(), f, prefix);
+                let color = theme.neutral(mark).fg.map_or(fg, hsla);
+                paint_ui(glyph, at, y, f, color, window, cx);
+            }
+            if let Some(desc) = &tab.description {
+                paint_ui(desc, label_x + tab.label_w + px(style::TAB_GAP), y, f, dim, window, cx);
+            }
+        });
         if tab.close.is_some() {
             paint_ui_centred("×", tab.button, f, fg, window, cx);
         } else if tab.dirty {

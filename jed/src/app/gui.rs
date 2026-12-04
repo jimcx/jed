@@ -1691,9 +1691,6 @@ impl App {
         (terminal, panel)
     }
 
-    /// What the pointer is over at terminal-area cell (`x`, `y`) of `frame`: the border (its top
-    /// row), a divider, a group's tab, `×`, scroll arrow, `+` or bar, or a shell's screen.
-    /// Nothing left of or above the area (a release there is forwarded while dragging).
     /// The drag in progress, for a frontend resolving its point in its own units.
     pub fn dragging(&self) -> Option<&Drag> {
         self.drag.as_ref()
