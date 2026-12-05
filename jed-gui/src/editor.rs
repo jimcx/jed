@@ -19,6 +19,7 @@ use jed::gui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::cell_glyphs;
 use crate::root::{Pointer, Root};
 use crate::style;
 
@@ -1531,7 +1532,8 @@ fn colors(style: &Style, base: &Style) -> (Hsla, Option<Hsla>) {
 }
 
 /// `text` split into the pieces shaped on their own: each grapheme that isn't one single-width
-/// char (a wide char, a cluster) alone, the rest in stretches. Each is (the cell it starts at,
+/// char (a wide char, a cluster) or is a `cell_glyphs::drawn` block or line alone, the rest in
+/// stretches. Each is (the cell it starts at,
 /// its text, its cells wide, forced to that width as one cell).
 fn pieces(text: &str) -> Vec<(usize, &str, usize, bool)> {
     let mut out = Vec::new();
@@ -1539,7 +1541,9 @@ fn pieces(text: &str) -> Vec<(usize, &str, usize, bool)> {
     // Where the stretch of plain chars being collected starts: (byte, cell).
     let mut stretch: Option<(usize, usize)> = None;
     for (at, g) in text.grapheme_indices(true) {
-        if g.width() == 1 && g.chars().count() == 1 {
+        let mut chars = g.chars();
+        let single = chars.next().filter(|_| chars.next().is_none());
+        if g.width() == 1 && single.is_some_and(|c| !cell_glyphs::drawn(c)) {
             stretch.get_or_insert((at, cell));
             cell += 1;
             continue;
@@ -1600,6 +1604,10 @@ pub(crate) fn paint_text(
         if underline.is_none() && piece.trim().is_empty() {
             continue;
         }
+        if let Some(c) = piece.chars().next().filter(|&c| cell_glyphs::drawn(c)) {
+            paint_drawn(c, (text_x + m.advance * (col + cell) as f32, y), fg, m, window);
+            continue;
+        }
         let run = TextRun {
             len: piece.len(),
             font: font.clone(),
@@ -1617,6 +1625,28 @@ pub(crate) fn paint_text(
         let at = point(x + m.advance * cell as f32, y);
         // A paint failure is a missing glyph at worst; the frame goes on.
         let _ = line.paint(at, m.line_height, TextAlign::Left, None, window, cx);
+    }
+}
+
+/// Paints a `cell_glyphs::drawn` char in the cell at `left`, `top`: its rectangles snapped to
+/// device pixels, so a block or line meets the next cell's with no seam.
+fn paint_drawn(c: char, (left, top): (Pixels, Pixels), fg: Hsla, m: &Metrics, window: &mut Window) {
+    let scale = window.scale_factor();
+    let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
+    let cell = cell_glyphs::Cell {
+        x0: device(left),
+        y0: device(top),
+        x1: device(left + m.advance),
+        y1: device(top + m.line_height),
+    };
+    let logical = |v: i32| px(v as f32 / scale);
+    let t = cell_glyphs::thickness(f32::from(m.font_size) * scale);
+    for r in cell_glyphs::rects(c, cell, t) {
+        let bounds = gpui::Bounds::new(
+            point(logical(r.x0), logical(r.y0)),
+            size(logical(r.x1 - r.x0), logical(r.y1 - r.y0)),
+        );
+        window.paint_quad(fill(bounds, fg.opacity(r.alpha)));
     }
 }
 
@@ -1808,6 +1838,16 @@ mod tests {
             vec![(0, "a", 1, true), (1, "世", 2, false), (3, "b", 1, true)]
         );
         assert_eq!(pieces(""), vec![]);
+        // A block or box-drawing char is painted on its own, as rectangles.
+        assert_eq!(
+            pieces("a█─b"),
+            vec![
+                (0, "a", 1, true),
+                (1, "█", 1, false),
+                (2, "─", 1, false),
+                (3, "b", 1, true)
+            ]
+        );
         // A combining mark makes a cluster of its own, one cell wide.
         assert_eq!(pieces("e\u{301}x"), vec![(0, "e\u{301}", 1, false), (1, "x", 1, true)]);
     }

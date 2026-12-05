@@ -7,6 +7,7 @@
 //! entered for the app's whole life (background work spawns on it), then gpui's event loop with
 //! one window whose `Root` view owns the `App`. `docs/dev/gui.md` is the reference.
 
+mod cell_glyphs;
 mod dialog;
 mod editor;
 mod field;

@@ -14,6 +14,7 @@ The native window: the same `App`, keymap and neutral row models as the terminal
 - `popups.rs`, `find.rs`, `dialog.rs`, `overlay.rs`, `menu.rs` — the editor popups, find widget, modal prompt, palette / cheat sheet / Keyboard Shortcuts view and context menu: the core's content, sized and placed in pixels here; their parts are own elements sending the shared `MouseTarget`s (under test each records its painted bounds, `overlay::Piece`, which tests press).
 - `markdown.rs` — a Markdown preview typeset with gpui text (layout cached per width, pointer selection).
 - `font.rs` — which installed family `font_family` means, ligatures off, the fixed-width check.
+- `cell_glyphs.rs` — block elements and straight box-drawing lines as pixel-snapped rectangles filling the cell (no seams), not font glyphs; `paint_text` paints them.
 - `gui_tests.rs` — every `#[gpui::test]`, `gui_<subtask>_*` (see `docs/dev/testing.md#the-gpui-window-harness-jed-gui`).
 
 ## Rules
