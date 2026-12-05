@@ -172,10 +172,11 @@ fn visual_rows(
     total: usize,
     tab: usize,
 ) -> Vec<VisualRow> {
-    let mut out = Vec::with_capacity(view.height);
+    let draw = view.draw_rows();
+    let mut out = Vec::with_capacity(draw);
     let mut line = view.top_line();
     let mut sub = if wrapping { view.top_row() } else { 0 };
-    while out.len() < view.height && line < total {
+    while out.len() < draw && line < total {
         let (rows, start, end, col) = if wrapping {
             let layout = view.wrap.layout(rope, revision, line, view.width, tab);
             let sub = sub.min(layout.len() - 1);
@@ -276,7 +277,7 @@ pub struct BlameHashCell {
 }
 
 /// What `editor_rows` laid out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EditorRows {
     /// The gutter's width in cells and the digits its line numbers have.
     pub gutter_cols: usize,
@@ -287,6 +288,10 @@ pub struct EditorRows {
     pub base: Style,
     /// The visible rows, top first (fewer than asked at the end of the buffer).
     pub rows: Vec<Row>,
+    /// How far the first row is scrolled up, as a fraction of a row (`View::top_frac`): a pixel
+    /// frontend draws everything that far up and clips; `rows` then has one extra, partly
+    /// visible, row at the bottom.
+    pub top_frac: f32,
     /// The visible ruler columns (text-area cells) and their style: drawn only in cells that
     /// show no text.
     pub rulers: Vec<usize>,
@@ -395,7 +400,7 @@ pub fn editor_rows(
     let blame_style = n("git.blame.editorDecorationForeground");
     let hash_style = blame_style.patch(n("git.blame.hash"));
     let mut blame_hash: Option<BlameHashCell> = None;
-    let last_line = (view.top_line() + view.height).min(total - 1);
+    let last_line = (view.top_line() + view.draw_rows()).min(total - 1);
     // Only the data on screen: there may be tens of thousands of selections and matches. While
     // wrapping, a line can extend past the view, so the range is the first drawn row's start to
     // the last drawn row's end.
@@ -915,6 +920,7 @@ pub fn editor_rows(
         text_cols,
         base,
         rows: out_rows,
+        top_frac: view.top_frac(),
         rulers,
         ruler_style: n("editorRuler.foreground"),
         cursor: cursor_cell,

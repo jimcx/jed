@@ -1230,6 +1230,13 @@ impl Root {
             _ => return DragPoint::None,
         };
         if let Some(g) = frame.area.group(group) {
+            // A pixel bar: the pointer along the track in pixels.
+            if let Some((top, len, _)) = frame.px_track(g, target) {
+                return DragPoint::ScrollBar {
+                    along: f32::from(position.y - top) as i32,
+                    len: len as u16,
+                };
+            }
             let (col, row) = frame.content_cell(g, position);
             self.app.content_drag_point(group, frame.layouts.get(group), col, row)
         } else if let Some(t) = &self.terminal

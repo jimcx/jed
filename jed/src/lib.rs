@@ -111,6 +111,8 @@ mod gui_pointer_input_b_tests;
 mod gui_pointer_input_c_tests;
 #[cfg(test)]
 mod gui_pointer_input_d_tests;
+#[cfg(test)]
+mod gui_smooth_scroll_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
@@ -841,7 +843,8 @@ pub mod gui {
     pub use crate::review_rows::*;
     pub use crate::scm::RowKey as ScmRowKey;
     pub use crate::scm_rows::{ScmRow, ScmRowKind};
-    pub use crate::scrollbar_rows::{BarView, GroupBarViews, MarksView};
+    pub use crate::scrollbar::MIN_THUMB_PX;
+    pub use crate::scrollbar_rows::{BarView, GroupBarViews, MarksView, PxThumb};
     pub use crate::search_rows::{
         LINE_INDENT, PieceKind, REPLACE_ALL, REPLACE_ROW, SearchRow, SearchRowKind, SideSearch, TOGGLES,
     };

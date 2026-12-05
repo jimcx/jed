@@ -17,6 +17,11 @@ pub struct View {
     top_line: usize,
     /// The sub-row within `top_line` at the top of the view: 0 unless lines are wrapped.
     top_row: usize,
+    /// How far the first shown row is scrolled up, as a fraction of a row (0 <= x < 1): a pixel
+    /// frontend's smooth scrolling (the GUI draws it as `top_frac * line_height`). The terminal
+    /// never sets it. Reset by anything that sets the anchor (reveals, commands, bar clicks),
+    /// kept by `fit` and `map_through`; 0 on the first and last row.
+    top_frac: f32,
     /// Start of `top_line`, so the viewport can follow edits made in other views.
     top_byte: ByteIdx,
     pub left_col: usize,
@@ -135,6 +140,31 @@ pub struct TextScroll<'a> {
     pub rope: &'a Rope,
 }
 
+impl TextScroll<'_> {
+    /// The fraction of the first row scrolled up (with `scroll().top`, the pixel thumb's top).
+    pub fn top_frac(&self) -> f32 {
+        self.view.top_frac()
+    }
+
+    /// Puts the (fractional) row `top` at the top: a pixel bar's drag. Drops pending reveals.
+    pub fn set_top_f(&mut self, top: f32) {
+        let top = top.max(0.0);
+        let whole = top.floor();
+        let frac = top - whole;
+        let whole = whole as usize;
+        let (revision, width, tab) = (self.view.revision, self.view.width, self.view.tab_width);
+        let (line, row) = if self.view.wrapping && self.view.wrap.cached_total(revision, width, tab).is_some() {
+            self.view.wrap.line_at(self.rope, revision, whole, width, tab)
+        } else {
+            (whole.min(pos::line_count(self.rope) - 1), 0)
+        };
+        self.view.set_top_frac(self.rope, line, row, frac);
+        self.view.reveal_cursor = false;
+        self.view.reveal_range = None;
+        self.view.reveal_pos = None;
+    }
+}
+
 impl crate::scrollbar::Scrollable for TextScroll<'_> {
     fn scroll(&self) -> crate::scrollbar::Scroll {
         if self.view.wrapping {
@@ -178,6 +208,7 @@ impl View {
             selections,
             top_line: 0,
             top_row: 0,
+            top_frac: 0.0,
             top_byte: ByteIdx(0),
             left_col: 0,
             scroll_width: Default::default(),
@@ -211,9 +242,69 @@ impl View {
         self.top_byte
     }
 
+    /// The scrolled-up fraction of the first shown row (see the field).
+    pub fn top_frac(&self) -> f32 {
+        self.top_frac
+    }
+
+    /// The rows to lay out: the view's height, and one more while the first row is partly
+    /// scrolled up, so the partly visible bottom row exists.
+    pub fn draw_rows(&self) -> usize {
+        self.height + usize::from(self.top_frac > 0.0)
+    }
+
+    /// Sets the first shown (line, sub-row) and the scrolled-up fraction of that row (the scroll
+    /// bar's drag), clamped to the text.
+    pub fn set_top_frac(&mut self, rope: &Rope, line: usize, row: usize, frac: f32) {
+        self.set_top(rope, line, row);
+        self.top_frac = frac.clamp(0.0, 0.999);
+        self.clamp_frac(rope);
+    }
+
+    /// Scrolls `delta` rows, fractional (a pixel wheel: the delta over the line height): whole
+    /// rows through [`Self::scroll_lines`], the rest in `top_frac`. Stops at the first row and at
+    /// the text's last row, with no offset there.
+    pub fn scroll_rows_frac(&mut self, rope: &Rope, delta: f32) {
+        let total = self.top_frac + delta;
+        let mut whole = total.floor();
+        let mut frac = total - whole;
+        if frac >= 1.0 {
+            // A tiny negative total rounds `1 - x` up to 1 in f32: that is the next row.
+            (whole, frac) = (whole + 1.0, 0.0);
+        }
+        self.scroll_lines(rope, whole as isize);
+        self.top_frac = frac;
+        if whole < 0.0 && self.at_first_row() {
+            self.top_frac = 0.0;
+        }
+        self.clamp_frac(rope);
+    }
+
+    fn at_first_row(&self) -> bool {
+        self.top_line == 0 && self.top_row == 0
+    }
+
+    /// Zeroes `top_frac` on the text's last row (no partial row past the end).
+    fn clamp_frac(&mut self, rope: &Rope) {
+        if self.top_frac <= 0.0 {
+            self.top_frac = 0.0;
+            return;
+        }
+        let at_end = if self.wrapping {
+            let (line, row) = (self.top_line, self.top_row);
+            self.rows_down(rope, line, row, 1) == (line, row)
+        } else {
+            self.top_line + 1 >= pos::line_count(rope)
+        };
+        if at_end {
+            self.top_frac = 0.0;
+        }
+    }
+
     pub fn set_top_line(&mut self, rope: &Rope, line: usize) {
         self.top_line = line.min(pos::line_count(rope) - 1);
         self.top_row = 0;
+        self.top_frac = 0.0;
         self.top_byte = pos::line_start(rope, self.top_line);
     }
 
@@ -315,7 +406,7 @@ impl View {
         self.wrapping = wrapping;
         self.revision = revision;
         self.tab_width = tab;
-        let top_row = self.top_row();
+        let (top_row, frac) = (self.top_row(), self.top_frac);
         self.set_top_line(rope, self.top_line());
         if wrapping {
             let rows = self.wrap.layout(rope, revision, self.top_line(), width, tab).len();
@@ -323,6 +414,9 @@ impl View {
             // The scroll bar reads the total rows without laying the text out itself.
             self.wrap.total_rows(rope, revision, width, tab);
         }
+        // The offset stays across frames (a reveal below sets the anchor again, so clears it).
+        self.top_frac = frac;
+        self.clamp_frac(rope);
         if let Some((start, end)) = self.reveal_range.take() {
             self.reveal_in_center(rope, start, end, tab);
             self.reveal_cursor = false;
@@ -437,7 +531,11 @@ impl View {
         self.reveal_pos = self.reveal_pos.map(map);
         self.reveal_range = self.reveal_range.map(|(a, b)| (map(a), map(b)));
         let top = map(self.top_byte);
+        // The text stays where it was drawn: the offset into the first row is kept.
+        let frac = self.top_frac;
         self.set_top_line(rope, pos::line_of(rope, top));
+        self.top_frac = frac;
+        self.clamp_frac(rope);
         self.wrap.map(changes, rope, revision);
         self.cursor_history.reset(&self.selections);
     }
@@ -847,5 +945,104 @@ mod tests {
             crate::scrollbar::Scrollable::set_top(&mut bar, 2);
         }
         assert_eq!((v.top_line(), v.top_row()), (2, 0), "a line index, not a global row");
+    }
+
+    fn tall() -> Buffer {
+        Buffer::from_str(&(0..100).map(|i| format!("line {i}\n")).collect::<String>())
+    }
+
+    #[test]
+    fn scroll_rows_frac_carries_whole_rows_and_clamps_both_ends() {
+        let buf = tall();
+        let mut v = View::new();
+        v.fit(40, 10, false, 4, &buf.rope, buf.revision());
+        v.scroll_rows_frac(&buf.rope, 2.5);
+        assert_eq!((v.top_line(), v.top_frac()), (2, 0.5));
+        v.scroll_rows_frac(&buf.rope, 0.75);
+        assert_eq!(v.top_line(), 3, "the fractions carried a row");
+        assert!((v.top_frac() - 0.25).abs() < 1e-5);
+        v.scroll_rows_frac(&buf.rope, -0.5);
+        assert_eq!(v.top_line(), 2, "and back");
+        assert!((v.top_frac() - 0.75).abs() < 1e-5);
+        v.scroll_rows_frac(&buf.rope, -50.0);
+        assert_eq!((v.top_line(), v.top_frac()), (0, 0.0), "no offset on the first row");
+        v.scroll_rows_frac(&buf.rope, -0.3);
+        assert_eq!((v.top_line(), v.top_frac()), (0, 0.0));
+        v.scroll_rows_frac(&buf.rope, 5.0);
+        v.scroll_rows_frac(&buf.rope, -1e-9);
+        assert_eq!((v.top_line(), v.top_frac()), (5, 0.0), "never an offset of a whole row");
+        v.scroll_rows_frac(&buf.rope, -50.0);
+        v.scroll_rows_frac(&buf.rope, 1000.3);
+        assert_eq!((v.top_line(), v.top_frac()), (100, 0.0), "no partial row past the last");
+    }
+
+    #[test]
+    fn draw_rows_has_one_more_row_while_partly_scrolled() {
+        let buf = tall();
+        let mut v = View::new();
+        v.fit(40, 10, false, 4, &buf.rope, buf.revision());
+        assert_eq!(v.draw_rows(), 10);
+        v.scroll_rows_frac(&buf.rope, 3.25);
+        v.fit(40, 10, false, 4, &buf.rope, buf.revision());
+        assert_eq!((v.height, v.draw_rows()), (10, 11), "page movement still sees 10");
+        assert_eq!((v.top_line(), v.top_frac()), (3, 0.25), "fit keeps the offset");
+        // Anything that sets the anchor lands row-aligned.
+        v.set_top_line(&buf.rope, 7);
+        assert_eq!((v.top_frac(), v.draw_rows()), (0.0, 10));
+        v.scroll_rows_frac(&buf.rope, 0.5);
+        v.reveal_cursor = true;
+        v.selections = cursor(0);
+        v.fit(40, 10, false, 4, &buf.rope, buf.revision());
+        assert_eq!((v.top_line(), v.top_frac()), (0, 0.0), "a reveal clears it");
+    }
+
+    #[test]
+    fn scroll_rows_frac_walks_wrapped_rows() {
+        // Line 0 is three rows at width 5, line 1 one row, line 2 two.
+        let buf = Buffer::from_str("aaaa bbbb cccc\nx\nyyyy zzzz\n");
+        let mut v = View::new();
+        v.fit(5, 2, true, 4, &buf.rope, buf.revision());
+        v.scroll_rows_frac(&buf.rope, 1.5);
+        assert_eq!((v.top_line(), v.top_row(), v.top_frac()), (0, 1, 0.5));
+        v.scroll_rows_frac(&buf.rope, 1.75);
+        assert_eq!((v.top_line(), v.top_row()), (1, 0), "carried into the next line");
+        assert!((v.top_frac() - 0.25).abs() < 1e-5);
+        v.fit(5, 2, true, 4, &buf.rope, buf.revision());
+        assert_eq!((v.top_line(), v.top_row()), (1, 0), "fit keeps the wrapped anchor");
+        v.scroll_rows_frac(&buf.rope, 100.0);
+        assert_eq!((v.top_line(), v.top_row(), v.top_frac()), (3, 0, 0.0));
+        v.scroll_rows_frac(&buf.rope, -100.5);
+        assert_eq!((v.top_line(), v.top_row(), v.top_frac()), (0, 0, 0.0));
+    }
+
+    #[test]
+    fn map_through_keeps_the_offset_so_the_text_stays_put() {
+        let mut buf = tall();
+        let mut a = View::new();
+        let mut b = View::new();
+        b.fit(40, 10, false, 4, &buf.rope, buf.revision());
+        b.scroll_rows_frac(&buf.rope, 20.4);
+        a.selections = cursor(0);
+        // Two lines typed above b's top: its anchor follows, the fraction stays.
+        edit::paste(&mut buf, &mut a, "new 1\nnew 2\n", false, &[]);
+        b.map_through(&buf.take_applied(), &buf.rope, buf.revision());
+        assert_eq!(b.top_line(), 22);
+        assert!((b.top_frac() - 0.4).abs() < 1e-5);
+        assert!(buf.rope.to_string().lines().nth(22).unwrap().starts_with("line 20"));
+    }
+
+    #[test]
+    fn text_scroll_places_a_fractional_top() {
+        let buf = tall();
+        let mut v = View::new();
+        v.fit(40, 10, false, 4, &buf.rope, buf.revision());
+        let mut bar = TextScroll {
+            view: &mut v,
+            rope: &buf.rope,
+        };
+        bar.set_top_f(12.25);
+        assert_eq!((bar.view.top_line(), bar.top_frac()), (12, 0.25));
+        bar.set_top_f(1e6);
+        assert_eq!((bar.view.top_line(), bar.top_frac()), (100, 0.0));
     }
 }

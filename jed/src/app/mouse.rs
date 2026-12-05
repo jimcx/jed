@@ -966,6 +966,13 @@ impl App {
         let Some(key) = ScrollKey::of(target) else {
             return;
         };
+        // A pixel frontend scrolls a text editor by exactly the fractional rows (`View::top_frac`);
+        // the rest keeps whole rows and carries the fraction (`WheelFrac`).
+        let dy = if self.gui && dy != 0.0 && self.scroll_text_frac(target, dy) {
+            0.0
+        } else {
+            dy
+        };
         let (cols, rows) = self.wheel_frac.take(key, dx, dy);
         if cols != 0 {
             match target {
@@ -982,6 +989,31 @@ impl App {
         if rows != 0 {
             self.wheel(target, rows);
         }
+    }
+
+    /// Scrolls the text editor under `target` (its editor area or either of its bars) by `dy`
+    /// fractional rows; whether `target` is one.
+    fn scroll_text_frac(&mut self, target: &MouseTarget, dy: f32) -> bool {
+        let group = match target {
+            MouseTarget::Editor(e) => e.group,
+            MouseTarget::ScrollBar(bar) => match bar.target {
+                ScrollTarget::Group(g) | ScrollTarget::Columns(g) => g,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        // The terminal area's text tabs scroll by whole rows (their drawing has no offset).
+        if is_terminal_group(group) {
+            return false;
+        }
+        let Some(tab) = self.groups.get_mut(group).and_then(|g| g.active_tab_mut()) else {
+            return false;
+        };
+        let Some(buf) = self.buffers.get(tab.buffer) else {
+            return false;
+        };
+        tab.view.scroll_rows_frac(&buf.rope, dy);
+        true
     }
 
     /// Scrolls group `group`'s active tab sideways by `cols` columns: a text tab's

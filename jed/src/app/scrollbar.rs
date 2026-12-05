@@ -12,7 +12,7 @@ use crate::group::{Tab, is_terminal_group};
 use crate::layout::{PanelTab, ScrollTarget, SidePanel};
 use crate::mouse_target::{BarPoint, DragPoint, MouseTarget};
 use crate::problems;
-use crate::scrollbar::{Columns, Scroll, Scrollable};
+use crate::scrollbar::{Columns, MIN_THUMB_PX, Scroll, Scrollable};
 use crate::tasks::TerminalScroll;
 use crate::view::TextScroll;
 
@@ -121,7 +121,7 @@ impl App {
         }
     }
 
-    pub(super) fn target_scroll(&mut self, target: ScrollTarget) -> Option<Scroll> {
+    pub(crate) fn target_scroll(&mut self, target: ScrollTarget) -> Option<Scroll> {
         self.with_scrollable(target, |s| s.scroll())
     }
 
@@ -137,9 +137,66 @@ impl App {
         }
     }
 
+    /// Whether `target`'s bar is measured in pixels: the GUI's vertical bar of a text tab
+    /// (`along` / `len` of its [`BarPoint`] and drag points, and the grab, are pixels, and the
+    /// thumb follows the pointer exactly, as `Scroll::thumb_px` places it).
+    pub fn bar_in_pixels(&self, target: ScrollTarget) -> bool {
+        let ScrollTarget::Group(g) = target else {
+            return false;
+        };
+        self.gui && self.any_group(g).is_some_and(|g| g.active_tab().is_some())
+    }
+
+    /// Runs `f` on group `g`'s active text tab's scroll.
+    fn with_text_scroll<R>(&mut self, g: crate::layout::GroupId, f: impl FnOnce(&mut TextScroll) -> R) -> Option<R> {
+        let groups = if is_terminal_group(g) {
+            &mut self.terminals
+        } else {
+            &mut self.groups
+        };
+        let t = groups.get_mut(g)?.active_tab_mut()?;
+        let rope = &self.buffers.get(t.buffer)?.rope;
+        Some(f(&mut TextScroll {
+            view: &mut t.view,
+            rope,
+        }))
+    }
+
+    /// A press on a pixel bar (`bar_in_pixels`): the thumb is grabbed where it is held; the
+    /// track centres it on the pointer.
+    fn scrollbar_click_px(&mut self, bar: &BarPoint, on_thumb: bool) {
+        let ScrollTarget::Group(g) = bar.target else {
+            return;
+        };
+        let (pos, len) = (f32::from(bar.along), f32::from(bar.len));
+        let grab = self
+            .with_text_scroll(g, |t| {
+                let (scroll, frac) = (t.scroll(), t.top_frac());
+                let (start, thumb) = Scroll { shown: true, ..scroll }
+                    .thumb_px(frac, len, MIN_THUMB_PX)
+                    .unwrap_or((0.0, 0.0));
+                if on_thumb {
+                    return pos - start;
+                }
+                t.set_top_f(scroll.top_at_px(len, MIN_THUMB_PX, pos - thumb / 2.0));
+                thumb / 2.0
+            })
+            .unwrap_or(0.0);
+        self.drag_start(Drag::ScrollBar {
+            target: bar.target,
+            grab: grab.max(0.0) as u16,
+        });
+    }
+
     /// A left press on a scroll bar: `bar` is where on its track.
     pub(super) fn scrollbar_click(&mut self, bar: &BarPoint) {
         let target = bar.target;
+        if self.bar_in_pixels(target) {
+            if let Some(on_thumb) = bar.thumb {
+                self.scrollbar_click_px(bar, on_thumb);
+            }
+            return;
+        }
         let Some(on_thumb) = bar.thumb else { return };
         let Some(scroll) = self.target_scroll(target) else {
             return;
@@ -165,6 +222,16 @@ impl App {
         let DragPoint::ScrollBar { along, len } = *point else {
             return;
         };
+        if let ScrollTarget::Group(g) = target
+            && self.bar_in_pixels(target)
+        {
+            let start = along as f32 - f32::from(grab);
+            self.with_text_scroll(g, |t| {
+                let top = t.scroll().top_at_px(f32::from(len), MIN_THUMB_PX, start);
+                t.set_top_f(top);
+            });
+            return;
+        }
         let Some(scroll) = self.target_scroll(target) else {
             return;
         };

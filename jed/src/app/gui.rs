@@ -39,7 +39,7 @@ use crate::problems;
 use crate::review_rows::{ReviewEnv, SideReview, side_review};
 use crate::scm_rows::{self, ScmRow, scm_rows};
 use crate::scrollbar::{Scroll, Scrollable};
-use crate::scrollbar_rows::{BarPlace, BarView, GroupBarViews, GroupBars, MarksView};
+use crate::scrollbar_rows::{BarPlace, BarView, GroupBarViews, GroupBars, MarksView, PxThumb};
 use crate::search_rows::{self, SideSearch, field_text, result_rows};
 use crate::selection::{Selection, Selections};
 use crate::side_sections::split;
@@ -279,8 +279,9 @@ impl App {
             grid: EditorGrid {
                 gutter_cols: editor.gutter_cols,
                 text_cols: editor.text_cols,
-                rows,
+                rows: rows + usize::from(editor.top_frac > 0.0),
             },
+            top_frac: editor.top_frac,
             blame_hash: editor.blame_hash.as_ref().map(|h| {
                 (
                     CellRect::new((editor.gutter_cols + h.col) as u16, h.row as u16, h.cells as u16, 1),
@@ -377,7 +378,7 @@ impl App {
         let dragged = self.scrollbar_dragged();
         let hover = self.ui.scrollbar_hover;
         let wrapping = self.word_wrap() == WordWrap::On;
-        let (scroll, marks, hscroll, is_diff, is_shell, hwidth) = {
+        let (scroll, marks, hscroll, is_diff, is_shell, hwidth, frac) = {
             let groups = if crate::group::is_terminal_group(group) {
                 &mut self.terminals
             } else {
@@ -397,16 +398,32 @@ impl App {
                 .scroll();
                 let marks = crate::scrollbar_rows::text_marks(buf, &mut t.view, wrapping);
                 let hscroll = (!wrapping).then(|| Scroll::columns(&t.view.scroll_width, t.view.width, t.view.left_col));
-                (scroll, Some(marks), hscroll, false, false, Some(t.view.width))
+                (
+                    scroll,
+                    Some(marks),
+                    hscroll,
+                    false,
+                    false,
+                    Some(t.view.width),
+                    t.view.top_frac(),
+                )
             } else if let Some(d) = g.active_diff_mut() {
                 let scroll = d.scroll();
                 let marks = crate::scrollbar_rows::diff_marks(d);
                 let hscroll = Scroll::columns(&d.scroll_width, d.text_width, d.left_col);
-                (scroll, Some(marks), Some(hscroll), true, false, None)
+                (scroll, Some(marks), Some(hscroll), true, false, None, 0.0)
             } else if let Some(h) = g.active_hex_mut() {
-                (h.scroll(), None, None, false, false, None)
+                (h.scroll(), None, None, false, false, None, 0.0)
             } else if let Some(s) = g.active_shell() {
-                (TerminalScroll { run: &s.run }.scroll(), None, None, false, true, None)
+                (
+                    TerminalScroll { run: &s.run }.scroll(),
+                    None,
+                    None,
+                    false,
+                    true,
+                    None,
+                    0.0,
+                )
             } else {
                 return GroupBarViews::default();
             }
@@ -430,8 +447,28 @@ impl App {
                 track: place.track.into(),
                 thumb: shown.vthumb(place.track.height),
             };
-            let rows = crate::scrollbar_rows::vertical_rows(place.area, place.track, scroll, look, base, header, theme);
+            // The GUI's text bar draws its thumb itself, in pixels: the cells are the track only.
+            let px = self.bar_in_pixels(place.target).then_some(PxThumb {
+                scroll: shown,
+                frac,
+                look,
+            });
+            let rows = match px {
+                Some(_) => crate::scrollbar_rows::vertical_rows(
+                    place.area,
+                    place.track,
+                    Scroll { shown: false, ..scroll },
+                    Look::Normal,
+                    base,
+                    header,
+                    theme,
+                ),
+                None => {
+                    crate::scrollbar_rows::vertical_rows(place.area, place.track, scroll, look, base, header, theme)
+                }
+            };
             out.vertical = Some(BarView {
+                px,
                 target: place.target,
                 area: place.area.into(),
                 track: place.track.into(),
@@ -495,6 +532,7 @@ impl App {
             };
             let rows = crate::scrollbar_rows::horizontal_rows(place.area, track, hs, look, base, theme);
             out.horizontal = Some(BarView {
+                px: None,
                 target: place.target,
                 area: place.area.into(),
                 track: track.into(),
@@ -1447,6 +1485,9 @@ pub struct GroupHits {
     pub group: GroupId,
     /// A text tab's grid (gutter and text columns, rows), as `group_layout` fitted it.
     pub grid: EditorGrid,
+    /// How far the text is scrolled up, as a fraction of a row (`View::top_frac`): the pixel
+    /// frontend shifts the text region's hit tests by it (`grid.rows` counts the partial row).
+    pub top_frac: f32,
     /// The bars and marks column (`group_bar_views`' result, as `group_content` laid them out).
     pub bars: Option<GroupBarViews>,
     /// A text or review diff tab's inline blame hash cells (editor-local) and commit id.

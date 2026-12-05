@@ -73,12 +73,24 @@ pub struct GroupBars {
 /// `area`, blank base cells left out).
 #[derive(Debug, Clone)]
 pub struct BarView {
+    /// The GUI's pixel bar (a text tab's vertical one): what its thumb is drawn from, in place
+    /// of the cells' (`rows` then hold the track alone).
+    pub px: Option<PxThumb>,
     pub target: ScrollTarget,
     pub area: CellRect,
     pub track: CellRect,
     pub base: Style,
     pub hit: BarHit,
     pub rows: Vec<Vec<Run>>,
+}
+
+/// A pixel bar's thumb inputs: the scroll, the fraction of a row the first row is scrolled up
+/// and the look; `Scroll::thumb_px` places it on the track in pixels.
+#[derive(Debug, Clone, Copy)]
+pub struct PxThumb {
+    pub scroll: Scroll,
+    pub frac: f32,
+    pub look: Look,
 }
 
 /// The marks column as drawn for this frame, as `BarView` is a bar.

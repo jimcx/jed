@@ -84,6 +84,8 @@ pub struct Settings {
     /// Lines kept above the screen for a shell tab or a task run (VS Code's
     /// `terminal.integrated.scrollback`), read when the run is created: `[settings] scrollback`.
     pub scrollback: usize,
+    /// Lines one notch of a wheel scrolls in the GUI: `[settings] mouse_wheel_scroll_lines`.
+    pub mouse_wheel_scroll_lines: usize,
     /// What the spell checker checks (`spell_scope`): `[settings] spell_check_scope`.
     pub spell_check_scope: SpellScope,
     /// Words shorter than this are not checked: `[settings] spell_check_min_length`.
@@ -213,6 +215,7 @@ impl Default for Settings {
             hex_byte_order: crate::hex::ByteOrder::Little,
             rulers: None,
             scrollback: crate::tasks::run::SCROLLBACK,
+            mouse_wheel_scroll_lines: 3,
             spell_check_scope: SpellScope::All,
             spell_check_min_length: 3,
             spell_check_problems: false,

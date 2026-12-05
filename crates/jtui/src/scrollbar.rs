@@ -93,6 +93,10 @@ pub struct Scroll {
     pub shown: bool,
 }
 
+/// The shortest a pixel frontend's thumb gets (logical pixels): what [`Scroll::thumb_px`] and
+/// [`Scroll::top_at_px`] are given.
+pub const MIN_THUMB_PX: f32 = 16.0;
+
 /// The thumb on a track: its first cell and its length, in cells from the track's start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Thumb {
@@ -227,6 +231,40 @@ impl Scroll {
         }
         let top = lo;
         top as usize
+    }
+
+    /// The thumb in pixels on a `track`-pixel track, for a pixel frontend: `(start, len)` from the
+    /// track's start, `top` plus `frac` (a fraction of a row) the first row. The length is the
+    /// screen's share of the content (at least `min_len`, at most the track); the start is
+    /// `top`'s share of the room left, so a drag moves it exactly with the pointer. `None` when
+    /// not shown or `track` is 0.
+    pub fn thumb_px(&self, frac: f32, track: f32, min_len: f32) -> Option<(f32, f32)> {
+        if !self.shown || track <= 0.0 {
+            return None;
+        }
+        let (height, max_top) = (self.height as f32, self.max_top as f32);
+        let len = (track * height / (max_top + height)).max(min_len).min(track);
+        let top = (self.top as f32 + frac).min(max_top);
+        let start = if max_top > 0.0 {
+            (track - len) * top / max_top
+        } else {
+            0.0
+        };
+        Some((start, len))
+    }
+
+    /// The fractional first row that puts the thumb ([`Self::thumb_px`]) at pixel `start` of
+    /// the track, clamped to `0..=max_top`: what a pixel drag sets. As if `shown`.
+    pub fn top_at_px(&self, track: f32, min_len: f32, start: f32) -> f32 {
+        let this = Self { shown: true, ..*self };
+        let Some((_, len)) = this.thumb_px(0.0, track, min_len) else {
+            return self.top as f32;
+        };
+        let room = track - len;
+        if room <= 0.0 {
+            return self.top as f32;
+        }
+        (start.clamp(0.0, room) / room * self.max_top as f32).clamp(0.0, self.max_top as f32)
     }
 
     fn with_top(&self, top: usize) -> Self {
@@ -572,6 +610,27 @@ mod tests {
         // No track: cell 0.
         assert_eq!(Scroll::text(10, 1, 0).cell(0, 5), 0);
         assert_eq!(Scroll::rows(0, 20, 0).cell(20, 0), 0);
+    }
+
+    #[test]
+    fn pixel_thumb_places_and_inverts_exactly() {
+        let s = Scroll::text(101, 20, 0);
+        // 100 + 20 rows of content on a 240 px track: 40 px thumb, 200 px of room.
+        let (start, len) = s.thumb_px(0.0, 240.0, 16.0).unwrap();
+        assert_eq!((start, len), (0.0, 40.0));
+        // Half a row scrolled is 0.5 / 100 of the room: pixel precise, not a cell step.
+        let (start, _) = Scroll::text(101, 20, 10).thumb_px(0.5, 240.0, 16.0).unwrap();
+        assert!((start - 21.0).abs() < 1e-3, "{start}");
+        let (end, _) = Scroll::text(101, 20, 100).thumb_px(0.0, 240.0, 16.0).unwrap();
+        assert_eq!(end, 200.0, "the last line puts the thumb at the end");
+        // `top_at_px` inverts it, fractional rows included, and clamps.
+        let top = s.top_at_px(240.0, 16.0, 21.0);
+        assert!((top - 10.5).abs() < 1e-3, "{top}");
+        assert_eq!(s.top_at_px(240.0, 16.0, -5.0), 0.0);
+        assert_eq!(s.top_at_px(240.0, 16.0, 1e6), 100.0);
+        // The minimum length wins for a long text; nothing shows when it all fits.
+        assert_eq!(Scroll::text(100_000, 20, 0).thumb_px(0.0, 240.0, 16.0).unwrap().1, 16.0);
+        assert_eq!(Scroll::text(10, 20, 0).thumb_px(0.0, 240.0, 16.0), None);
     }
 
     #[test]

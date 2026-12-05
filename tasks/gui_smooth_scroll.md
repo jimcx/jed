@@ -2,7 +2,7 @@
 id: gui_smooth_scroll
 name: Smooth pixel scrolling in the GUI
 summary: jed-gui scrolls by pixels, follows trackpad deltas and animates jumps, in editors, lists and terminals
-status: open
+status: in-progress
 priority: 0
 dependencies: [gui, gui_pointer_input]
 ---
@@ -43,8 +43,8 @@ At first, `jed-gui` scrolls the way the TUI does, a whole row at a time. This ta
     - Scroll bar drags are pixel-precise.
     - Editing while partly scrolled keeps the text still.
     - TUI tests unchanged, and `#[gpui::test]` tests feed pixel and line deltas and check `top_line` / `top_px`.
-  - Deferred: simulated inertia on Linux; smooth horizontal animation for horizontal reveals (jumps); sticky scroll (the scopes pinned at the top); overscroll glow
+  - Deferred: `bar_in_pixels` is true for text tabs in terminal-area groups, whose wheel still scrolls whole rows (c: make them consistent); `Drag::ScrollBar::grab` is a `u16`, so a pixel thumb drag can drift under 1 px (make it f32 if visible); docs/dev/conventions.md#settings lists GUI-only settings without `mouse_wheel_scroll_lines`; simulated inertia on Linux; smooth horizontal animation for horizontal reveals (jumps); sticky scroll (the scopes pinned at the top); overscroll glow
   - Subtasks (one agent and one commit each):
-    - gui_smooth_scroll-a: the model. Add `top_px` to `View`, with carry, clamp, mapping through edits, and `fit`'s extra row. Apply pixel and line deltas, use pixel-precise scroll bar maths, and draw the editor element offset and clipped. State tests include wrapped files and edits while partly scrolled.
+    - ✅ gui_smooth_scroll-a: the model. Add `top_px` to `View`, with carry, clamp, mapping through edits, and `fit`'s extra row. Apply pixel and line deltas, use pixel-precise scroll bar maths, and draw the editor element offset and clipped. State tests include wrapped files and edits while partly scrolled. For b and c: the offset is `View::top_frac`, a fraction of a row in [0, 1) (the core has no line height; the GUI draws `top_frac × line_height`), not `top_px`. `View::scroll_rows_frac` carries and clamps (no offset on the first or last row); `set_top_line` / `set_top` / reveals zero it, `fit` / `map_through` keep it; `View::draw_rows()` is `height + 1` while partly scrolled (`fit` unchanged; `editor_rows` lays out `draw_rows()`, `EditorRows::top_frac`, `GroupHits::top_frac`). Only a pixel frontend (`App::gui`) routes a text tab's vertical wheel to it (`scroll_text_frac` in `app/mouse.rs`; terminal-area text tabs excluded); everything else still takes whole rows from `WheelFrac`. New GUI-only setting `mouse_wheel_scroll_lines` (default 3) for `ScrollDelta::Lines`. The GUI text tab's vertical bar is pixel-precise: jtui `Scroll::thumb_px` / `top_at_px` (`MIN_THUMB_PX`), `BarView::px` (`PxThumb`), `DragPoint::ScrollBar` in pixels for that bar (`App::bar_in_pixels`), `TextScroll::set_top_f`. jed-gui paints rows from `editor::rows_origin` (shifted up, clipped by a content mask) and `Frame::target` adds the offset for editor hits. Popups, inline review threads, the lightbulb and the find match are still row-anchored (b). `scroll_beyond_last_line` doesn't exist as a setting, so nothing re-measured.
     - gui_smooth_scroll-b: animation (`smooth_scrolling`, where the target is set at once and only drawing is animated) for the editor's command-driven scrolls, and popups following the offset.
     - gui_smooth_scroll-c: the rest. Diff (both sides in lock step), Markdown, hex, the list views (side and bottom panels, palette, completion, cheat sheet) and terminal scrollback. Then gaps and hand checks on Wayland, X11 and macOS trackpads. Marks the task ✅.

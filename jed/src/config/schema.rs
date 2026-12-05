@@ -271,6 +271,15 @@ const SETTINGS_KEYS: &[KeySchema] = &[
         "jed-gui only: the editor font size in points",
     ),
     key(
+        "mouse_wheel_scroll_lines",
+        ValueKind::Int {
+            min: 1,
+            max: 100,
+            pow2: false,
+        },
+        "jed-gui only: lines one wheel notch scrolls",
+    ),
+    key(
         "scrollback_compression",
         ValueKind::Bool,
         "Keep old scrollback lines compressed (less memory, a little CPU)",

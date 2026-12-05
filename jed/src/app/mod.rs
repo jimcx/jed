@@ -419,9 +419,10 @@ pub struct App {
     /// its stream on every `watch` and pegs `fseventsd`) and tests that exercise file-change
     /// detection turn it back on with `enable_file_watching`.
     watch_files: bool,
-    /// A frontend that selects a Markdown preview's rendered text by pointer (`begin`): Select
-    /// All selects it whole (`MarkdownTab::rich`) too.
-    gui: bool,
+    /// A pixel frontend (`begin`): Select All selects a Markdown preview's rendered text whole
+    /// (`MarkdownTab::rich`) too, and the wheel scrolls a text editor by fractional rows
+    /// (`View::top_frac`, `scroll_by`). Tests set it to drive the GUI's paths headlessly.
+    pub(crate) gui: bool,
     /// Whether `start` opens one terminal in the terminal area (a normal run: `main` turns it on;
     /// off by default so the many test apps spawn no shells; tests of the startup terminal set it
     /// before `test_start`). Never in single file mode.

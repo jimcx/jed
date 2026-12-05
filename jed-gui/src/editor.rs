@@ -13,8 +13,8 @@ use gpui::{
 use jed::gui::jtui::style::{Mods, Rgb, Style};
 use jed::gui::{
     CellRect, CursorStyle, DiffRows, DividerId, EditorGrid, EditorPopups, EditorRows, GroupContent, GroupContentFrame,
-    GroupLayout, GroupLayouts, GroupRows, HexRows, MouseTarget, NodeView, PopupArea, Run, SIDE_STEP, SplitDir,
-    TabBarModel, TabKind, TermRows, WHEEL_LINES,
+    GroupLayout, GroupLayouts, GroupRows, HexRows, MIN_THUMB_PX, MouseTarget, NodeView, PopupArea, PxThumb, Run,
+    SIDE_STEP, ScrollTarget, SplitDir, TabBarModel, TabKind, TermRows, WHEEL_LINES,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -70,8 +70,14 @@ impl Metrics {
 /// A gpui scroll delta as the core's fractional lines, `(columns, rows)`: a line delta is whole
 /// notches (`WHEEL_LINES` rows, `SIDE_STEP` columns), pixels divide by the cell.
 pub fn scroll_lines(delta: ScrollDelta, advance: Pixels, line_height: Pixels) -> (f32, f32) {
+    scroll_lines_with(delta, advance, line_height, WHEEL_LINES as usize)
+}
+
+/// [`scroll_lines`] with a notch of `notch` rows (the `mouse_wheel_scroll_lines` setting, which
+/// the editor's wheel reads): a notched wheel scrolls `notch` x the line height in pixels.
+pub fn scroll_lines_with(delta: ScrollDelta, advance: Pixels, line_height: Pixels, notch: usize) -> (f32, f32) {
     match delta {
-        ScrollDelta::Lines(l) => (l.x * SIDE_STEP as f32, l.y * WHEEL_LINES as f32),
+        ScrollDelta::Lines(l) => (l.x * SIDE_STEP as f32, l.y * notch as f32),
         ScrollDelta::Pixels(p) => (p.x / advance, p.y / line_height),
     }
 }
@@ -506,6 +512,18 @@ impl Frame {
             )
     }
 
+    /// The top, length (pixels) and thumb of `target`'s pixel bar in group `g` (the GUI's vertical
+    /// text bar, `App::bar_in_pixels`): `None` for any other bar.
+    pub(crate) fn px_track(&self, g: &GroupGeom, target: ScrollTarget) -> Option<(Pixels, f32, PxThumb)> {
+        let ScrollTarget::Group(id) = target else {
+            return None;
+        };
+        let bar = self.layouts.get(id)?.bars.as_ref()?.vertical.as_ref()?;
+        let px = bar.px?;
+        let track = cell_bounds(g.editor_origin, &self.metrics, bar.track);
+        Some((track.origin.y, f32::from(track.size.height), px))
+    }
+
     /// The cell inside `g`'s content area under `p` (negative above or left of it).
     pub fn content_cell(&self, g: &GroupGeom, p: Point<Pixels>) -> (i32, i32) {
         g.content_cell(&self.metrics, p)
@@ -542,7 +560,30 @@ impl Frame {
                 .map(|(_, action)| *action);
             return MouseTarget::Banner(g.id, action);
         }
-        let mut target = app.group_content_target(g.id, self.layouts.get(g.id), col, row);
+        let hits = self.layouts.get(g.id);
+        let mut target = app.group_content_target(g.id, hits, col, row);
+        // A partly scrolled text region is hit `top_frac` of a row further down (the bars and
+        // banner are not scrolled).
+        if let Some(h) = hits
+            && h.top_frac > 0.
+            && matches!(target, MouseTarget::Editor(_))
+        {
+            let y = (p.y - g.editor_origin.y) / self.metrics.line_height + h.top_frac;
+            target = app.group_content_target(g.id, hits, col, y.floor() as i32);
+        }
+        // The pixel bar: the pointer along the track in pixels, and whether the pixel thumb is under it.
+        if let MouseTarget::ScrollBar(bar) = &mut target
+            && let Some((top, len, px)) = self.px_track(g, bar.target)
+        {
+            let along = f32::from(p.y - top).clamp(0., len);
+            bar.along = along as u16;
+            bar.len = len as u16;
+            bar.thumb = px
+                .scroll
+                .thumb_px(px.frac, len, MIN_THUMB_PX)
+                .map(|(start, l)| along >= start && along <= start + l)
+                .filter(|_| px.scroll.shown);
+        }
         // The lightbulb is hit in the pixels its gutter cells are painted at: its cells are the
         // group's editor-local ones, from where its rows start (below the banner and find pad).
         if let MouseTarget::Editor(hit) = &mut target
@@ -1009,8 +1050,11 @@ impl EditorElement {
         window.on_mouse_event(move |ev: &ScrollEvent, phase, _window, cx| {
             if phase == DispatchPhase::Bubble && whole.contains(&ev.position) {
                 // Positive is content moving down (scrolling up).
-                let (dx, dy) = scroll_lines(ev.delta, advance, line_height);
-                root.update(cx, |r, cx| r.wheel(dx, dy, ev.position, ev.modifiers, cx));
+                root.update(cx, |r, cx| {
+                    let notch = r.app.settings.mouse_wheel_scroll_lines;
+                    let (dx, dy) = scroll_lines_with(ev.delta, advance, line_height, notch);
+                    r.wheel(dx, dy, ev.position, ev.modifiers, cx)
+                });
             }
         });
     }
@@ -1367,6 +1411,19 @@ impl Element for EditorElement {
 
         let m = &frame.metrics;
         let editor_bg = laid.editor.bg.map_or_else(Hsla::default, hsla);
+        // The pixel thumb's colour per look (`Look` as an index: normal, hover, active).
+        let slider = {
+            let theme = &self.root.read(cx).app.theme;
+            [
+                "scrollbarSlider.background",
+                "scrollbarSlider.hoverBackground",
+                "scrollbarSlider.activeBackground",
+            ]
+            .map(|k| {
+                let s = theme.neutral(k);
+                s.bg.or(s.fg).map_or_else(Hsla::default, hsla)
+            })
+        };
         for g in &laid.groups {
             let Some(geom) = frame.area.group(g.id) else {
                 continue;
@@ -1432,6 +1489,16 @@ impl Element for EditorElement {
                 if let Some(bar) = &bars.vertical {
                     let area = cell_bounds(geom.editor_origin, m, bar.area);
                     paint_cells(&bar.base, &bar.rows, None, area, m, laid, window, cx);
+                    // A text tab's thumb is placed in pixels (the cells above are its track).
+                    if let Some(pt) = &bar.px {
+                        let track = cell_bounds(geom.editor_origin, m, bar.track);
+                        let len = f32::from(track.size.height);
+                        if let Some((start, l)) = pt.scroll.thumb_px(pt.frac, len, MIN_THUMB_PX) {
+                            let thumb =
+                                Bounds::new(track.origin + point(px(0.), px(start)), size(track.size.width, px(l)));
+                            window.paint_quad(fill(thumb, slider[pt.look as usize]));
+                        }
+                    }
                 }
                 if let Some(marks) = &bars.marks {
                     let area = cell_bounds(geom.editor_origin, m, marks.area);
@@ -1678,10 +1745,24 @@ fn char_at(run: &Run, col: usize) -> Option<&str> {
 
 /// Paints the whole layout: backgrounds, gutter, rulers, runs, then the primary cursor.
 fn paint_rows(rows: &EditorRows, area: Bounds<Pixels>, m: &Metrics, laid: &Laid, window: &mut Window, cx: &mut App) {
-    let origin = area.origin;
+    window.paint_quad(fill(area, rows.base.bg.map_or_else(Hsla::default, hsla)));
+    // A partly scrolled view draws every row `top_frac` of a row up: the first row is clipped at
+    // the area's top, the extra one at its bottom (`View::draw_rows`).
+    window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| {
+        paint_rows_in(rows, area, m, laid, window, cx);
+    });
+}
+
+/// Where the first laid-out row is painted: `top_frac` of a row above the area's top, which the
+/// content mask clips (and `Frame::target` hit-tests the same shift).
+fn rows_origin(area: Bounds<Pixels>, line_height: Pixels, top_frac: f32) -> Point<Pixels> {
+    point(area.origin.x, area.origin.y - line_height * top_frac)
+}
+
+fn paint_rows_in(rows: &EditorRows, area: Bounds<Pixels>, m: &Metrics, laid: &Laid, window: &mut Window, cx: &mut App) {
+    let origin = rows_origin(area, m.line_height, rows.top_frac);
     let width = area.size.width;
     let text_x = origin.x + m.advance * rows.gutter_cols as f32;
-    window.paint_quad(fill(area, rows.base.bg.map_or_else(Hsla::default, hsla)));
     let ruler_color = rows.ruler_style.fg.or(rows.ruler_style.bg).map(hsla);
     for (i, row) in rows.rows.iter().enumerate() {
         let y = origin.y + m.line_height * i as f32;
@@ -1842,6 +1923,13 @@ pub(crate) fn paint_cells_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partly_scrolled_view_paints_its_rows_up_by_the_fraction() {
+        let area = Bounds::new(point(px(10.), px(100.)), size(px(300.), px(200.)));
+        assert_eq!(rows_origin(area, px(20.), 0.0), point(px(10.), px(100.)));
+        assert_eq!(rows_origin(area, px(20.), 0.25), point(px(10.), px(95.)));
+    }
 
     #[test]
     fn plain_text_is_one_piece_and_wide_chars_stand_alone() {

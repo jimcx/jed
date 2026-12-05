@@ -31,6 +31,7 @@
 //! | `spell_check_language` | str | `"en_AU"` | The dictionary (Hunspell name; docs/spell-check.md)      |
 //! | `spell_check_ignore_words` | str list | `[]` | Extra words accepted everywhere (case-insensitive)   |
 //! | `spell_check_off_languages` | str list | `[]` | Language ids not spell-checked, e.g. `["log"]`       |
+//! | `mouse_wheel_scroll_lines` | int | 3 | Lines one wheel notch scrolls, 1 to 100 (jed-gui only) |
 //! | `scrollback_compression` | bool | true  | Keep old scrollback lines zstd-compressed (less memory)     |
 //! | `font_family` | str | `"monospace"` | The GUI's editor font (jed-gui only; a family name, or `monospace` for the system's monospace font; a missing family falls back to it; ligatures off) |
 //! | `font_size` | float | 14 | The GUI's editor font size in points, 6 to 96 (jed-gui only) |
@@ -126,6 +127,8 @@ pub struct SettingsOverrides {
     pub spell_check_off_languages: Option<Vec<String>>,
     /// Keep old scrollback lines compressed (less memory, a little CPU), read when the run is created.
     pub scrollback_compression: Option<bool>,
+    /// Lines one wheel notch scrolls in the GUI (1 to 100), `mouse_wheel_scroll_lines`.
+    pub mouse_wheel_scroll_lines: Option<usize>,
     /// Saved review comments go to the forge's pending review.
     pub review_drafts_on_forge: Option<bool>,
     /// The GUI's editor font family.
@@ -233,6 +236,9 @@ impl SettingsOverrides {
         }
         if let Some(n) = self.scrollback {
             s.scrollback = n;
+        }
+        if let Some(n) = self.mouse_wheel_scroll_lines {
+            s.mouse_wheel_scroll_lines = n.clamp(1, 100);
         }
         if let Some(scope) = self.spell_check_scope {
             s.spell_check_scope = scope;
@@ -477,6 +483,7 @@ pub const TEMPLATE: &str = "\
 # spell_check_language = \"en_AU\"  # the dictionary: en_AU ships, others via scripts/fetch-dictionary
 # spell_check_ignore_words = []  # extra accepted words, e.g. [\"tokio\"]; more in dictionary.txt
 # spell_check_off_languages = []  # language ids not checked, e.g. [\"log\"]
+# mouse_wheel_scroll_lines = 3  # jed-gui only: lines one wheel notch scrolls (1 to 100)
 # scrollback_compression = true  # keep old scrollback lines compressed: less memory, a little CPU
 # review_drafts_on_forge = true  # a saved review comment goes to the forge's pending review
 # font_family = \"monospace\"  # jed-gui only: the editor font
@@ -619,6 +626,7 @@ mod tests {
                 rulers: Some(vec![80, 100]),
                 scrollback: Some(50),
                 scrollback_compression: None,
+                mouse_wheel_scroll_lines: None,
                 review_drafts_on_forge: None,
                 font_family: None,
                 font_size: None,
@@ -905,6 +913,7 @@ mod tests {
             rulers: Some(Vec::new()),
             scrollback: Some(5_000),
             scrollback_compression: Some(false),
+            mouse_wheel_scroll_lines: Some(5),
             review_drafts_on_forge: Some(true),
             font_family: Some("Menlo".into()),
             font_size: Some(13.5),

@@ -4226,27 +4226,16 @@ fn gui_k2_hovering_and_dragging_the_thumb_change_its_colour(cx: &mut TestAppCont
     let bar = group_bars(&root, &cx).vertical.expect("a bar");
     let thumb = bar.hit.thumb.expect("a thumb");
     let at = workspace_cell(&root, &cx, bar.track.x, bar.track.y + thumb.start);
-    let colour = |root: &Entity<Root>, cx: &VisualTestContext, key: &str| {
-        root.read_with(cx, |r, _| {
-            let c = r.app.theme.neutral(key);
-            c.bg.or(c.fg).unwrap()
-        })
-    };
-    let lit = |bar: &jed::gui::BarView, c: jed::gui::jtui::style::Rgb| {
-        bar.rows
-            .iter()
-            .flatten()
-            .any(|run| run.style.bg == Some(c) || run.style.fg == Some(c))
-    };
+    // A text tab's thumb is a pixel one (`BarView::px`): its look says which colour the element
+    // paints it in (`scrollbarSlider.{background,hoverBackground,activeBackground}`).
+    use jed::gui::jtui::scrollbar_draw::Look;
+    let lit = |bar: &jed::gui::BarView, look: Look| bar.px.is_some_and(|p| p.look == look);
     // The pointer over the thumb: the hover colour.
     pointer(&root, &mut cx, Pointer::Moved, at);
     cx.run_until_parked();
     assert_eq!(root.read_with(&cx, |r, _| r.app.ui.scrollbar_hover), Some(bar.target));
     let bar = group_bars(&root, &cx).vertical.expect("a bar");
-    assert!(
-        lit(&bar, colour(&root, &cx, "scrollbarSlider.hoverBackground")),
-        "the thumb takes the hover colour"
-    );
+    assert!(lit(&bar, Look::Hover), "the thumb takes the hover colour");
     // Held: the active colour.
     press(&mut cx, at, 1);
     assert!(
@@ -4255,10 +4244,7 @@ fn gui_k2_hovering_and_dragging_the_thumb_change_its_colour(cx: &mut TestAppCont
     );
     cx.run_until_parked();
     let bar = group_bars(&root, &cx).vertical.expect("a bar");
-    assert!(
-        lit(&bar, colour(&root, &cx, "scrollbarSlider.activeBackground")),
-        "the dragged thumb takes the active colour"
-    );
+    assert!(lit(&bar, Look::Active), "the dragged thumb takes the active colour");
     release(&mut cx, at);
 }
 
@@ -4495,12 +4481,10 @@ fn gui_k3_each_area_paints_its_tui_theme_key(cx: &mut TestAppContext) {
         // A scroll bar's thumb: `scrollbarSlider.background`.
         let bar = views.vertical.as_ref().expect("a long file's vertical bar");
         assert!(bar.hit.thumb.is_some(), "a thumb to paint");
-        let slider = key("scrollbarSlider.background");
+        // The text bar's thumb is painted in pixels, in the normal look's `scrollbarSlider.background`.
         assert!(
-            bar.rows
-                .iter()
-                .flatten()
-                .any(|run| run.style.bg == slider.bg || run.style.fg == slider.fg),
+            bar.px
+                .is_some_and(|p| p.look == jed::gui::jtui::scrollbar_draw::Look::Normal),
             "the thumb paints the slider's colour"
         );
     });
@@ -6259,4 +6243,124 @@ fn review_fixes_core_a_press_beside_the_banners_buttons_runs_nothing(cx: &mut Te
         );
     });
     assert!(layout(&root, &cx).groups[0].banner.is_some());
+}
+
+// gui_smooth_scroll-a: pixel scrolling in the editor.
+
+fn view_top(root: &Entity<Root>, cx: &mut VisualTestContext) -> (usize, f32) {
+    root.update(cx, |r, _| {
+        r.app
+            .active_mut()
+            .map_or((0, 0.), |(_, v)| (v.top_line(), v.top_frac()))
+    })
+}
+
+fn line_height(root: &Entity<Root>, cx: &VisualTestContext) -> gpui::Pixels {
+    root.read_with(cx, |r, _| r.frame.as_ref().unwrap().metrics.line_height)
+}
+
+/// A trackpad's pixel delta scrolls the editor by exactly that many pixels (a row is
+/// `line_height`); a notch (`ScrollDelta::Lines`) is `mouse_wheel_scroll_lines` rows.
+#[gpui::test]
+fn gui_smooth_scroll_a_pixel_and_line_deltas_set_top_line_and_top_frac(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"line\n".repeat(200));
+    let at = cell_point(&root, &cx, 1, 1);
+    let lh = line_height(&root, &cx);
+    let scroll = |cx: &mut VisualTestContext, delta: gpui::ScrollDelta| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    // Content moving up (negative gpui y) scrolls down.
+    scroll(&mut cx, gpui::ScrollDelta::Pixels(point(gpui::px(0.), -lh * 2.25)));
+    let (line, frac) = view_top(&root, &mut cx);
+    assert_eq!(line, 2);
+    assert!((frac - 0.25).abs() < 0.01, "a quarter of a row: {frac}");
+    scroll(&mut cx, gpui::ScrollDelta::Lines(point(0., -1.)));
+    let (line, frac) = view_top(&root, &mut cx);
+    assert_eq!(line, 5, "a notch is three rows more");
+    assert!((frac - 0.25).abs() < 0.01);
+    scroll(&mut cx, gpui::ScrollDelta::Pixels(point(gpui::px(0.), lh * 5.5)));
+    assert_eq!(view_top(&root, &mut cx), (0, 0.0), "clamped at the top");
+    // The frame lays out the partly visible row: one more than fit.
+    scroll(&mut cx, gpui::ScrollDelta::Pixels(point(gpui::px(0.), -lh * 0.5)));
+    root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().unwrap();
+        let hits = f.layouts.get(r.app.groups.active).unwrap();
+        assert!((hits.top_frac - 0.5).abs() < 0.01);
+        assert_eq!(hits.grid.rows, f.area.groups[0].editor.height as usize + 1);
+    });
+}
+
+/// Clicks land on the row drawn under the pointer while the text is partly scrolled up.
+#[gpui::test]
+fn gui_smooth_scroll_a_clicks_hit_the_row_drawn_under_the_pointer(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"abcd\n".repeat(200));
+    let lh = line_height(&root, &cx);
+    let top_left = cell_point(&root, &cx, 2, 0) - point(gpui::px(0.), lh * 0.5);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: top_left,
+        delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), -lh * 0.5)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    // Row 0 shows from 0 to 0.5 of a row below the area's top, row 1 from 0.5 to 1.5.
+    click_at(&mut cx, top_left + point(gpui::px(0.), lh * 0.2));
+    assert_eq!(selection(&root, &cx), (2, 2), "the clipped first row: line 0");
+    click_at(&mut cx, top_left + point(gpui::px(0.), lh * 0.7));
+    assert_eq!(selection(&root, &cx), (7, 7), "the second line");
+    click_at(&mut cx, top_left + point(gpui::px(0.), lh * 1.4));
+    assert_eq!(selection(&root, &cx), (7, 7), "still the second line");
+    click_at(&mut cx, top_left + point(gpui::px(0.), lh * 1.6));
+    assert_eq!(selection(&root, &cx), (12, 12), "past its bottom edge: the third");
+}
+
+/// The text bar's thumb is placed and dragged in pixels: the pointer moving 37 px moves the
+/// thumb 37 px, and the view's `top_frac` is whatever puts it there.
+#[gpui::test]
+fn gui_smooth_scroll_a_a_scroll_bar_drag_follows_the_pointer_in_pixels(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"line\n".repeat(400));
+    let track = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            let f = r.frame.as_ref().unwrap();
+            let id = r.app.groups.active;
+            let g = f.area.group(id).unwrap();
+            let (top, len, px) = f.px_track(g, jed::gui::ScrollTarget::Group(id)).expect("a pixel bar");
+            let bar = f
+                .layouts
+                .get(id)
+                .unwrap()
+                .bars
+                .as_ref()
+                .unwrap()
+                .vertical
+                .as_ref()
+                .unwrap();
+            let x = crate::editor::cell_bounds(g.editor_origin, &f.metrics, bar.track)
+                .origin
+                .x;
+            let (start, _) = px.scroll.thumb_px(px.frac, len, jed::gui::MIN_THUMB_PX).unwrap();
+            (x, top, len, start)
+        })
+    };
+    let (x, top, len, start) = track(&root, &cx);
+    assert_eq!(start, 0.0);
+    let grab = point(x + gpui::px(2.), top + gpui::px(start + 3.));
+    press(&mut cx, grab, 1);
+    drag_to(&mut cx, grab + point(gpui::px(0.), gpui::px(37.)));
+    let (_, _, len2, start2) = track(&root, &cx);
+    assert_eq!(len, len2);
+    assert!((start2 - 37.0).abs() < 1.5, "the thumb moved 37 px: {start2}");
+    let (line, frac) = view_top(&root, &mut cx);
+    assert!(line > 0 && (0.0..1.0).contains(&frac), "{line} {frac}");
+    release(&mut cx, grab);
 }
