@@ -45,6 +45,9 @@ pub struct HexRows {
     pub cursor: Option<(u16, u16)>,
     /// The byte rows' rect (`GroupHit::text`, for the mouse).
     pub text: crate::layout::CellRect,
+    /// How far the rows are scrolled up, as a fraction of a row (`HexTab::top_frac`): `rows`
+    /// holds one more row than `text` while it is above 0 (the frontend clips it).
+    pub top_frac: f32,
     /// The data inspector's click targets, when drawn.
     pub hit: Option<HexHit>,
 }
@@ -207,7 +210,18 @@ pub fn hex_rows(tab: &mut HexTab, theme: &Theme, max: usize, overlay: Overlay, f
         Some(_) => split(full, tab.len(), max, overlay.grouping),
         None => (full, None),
     };
+    // The inspector below the rows has no room for a partly visible bottom row; beside them it
+    // stays put while the rows (the frontend scrolls the columns left of `text`) move.
+    if matches!(panel, Some((_, Placement::Below))) {
+        tab.top_frac = 0.0;
+    }
     tab.fit(area.width as usize, area.height as usize, max, overlay.grouping);
+    // A partly scrolled tab (a pixel frontend) lays one more row out, which the frontend clips.
+    let extra = u16::from(tab.top_frac > 0.0);
+    let rows_area = Rect {
+        height: area.height + extra,
+        ..area
+    };
     let base = theme.neutral("editor");
     let offset_style = base.patch(theme.neutral("hexEditor.offset"));
     let border = base.patch(theme.neutral("hexEditor.border"));
@@ -217,7 +231,10 @@ pub fn hex_rows(tab: &mut HexTab, theme: &Theme, max: usize, overlay: Overlay, f
     let find_highlight = theme.neutral("editor.findMatchHighlight");
     let find_match = theme.neutral("editor.findMatch");
     let pending = theme.neutral("hexEditor.pending");
-    let mut canvas = Canvas::new(full);
+    let mut canvas = Canvas::new(Rect {
+        height: full.height + extra,
+        ..full
+    });
     let out = &mut canvas;
     let inspected = overlay
         .inspector
@@ -230,7 +247,7 @@ pub fn hex_rows(tab: &mut HexTab, theme: &Theme, max: usize, overlay: Overlay, f
     let n = layout.bytes_per_row();
     let len = tab.len();
     let selected = tab.selection().unwrap_or(0..0);
-    let visible = tab.top..(tab.top + area.height as usize * n).min(len);
+    let visible = tab.top..(tab.top + rows_area.height as usize * n).min(len);
     // A match may start up to its length - 1 bytes above the rows and end as far below.
     let reach = overlay.find.map_or(0, |q| q.len().saturating_sub(1));
     let window = tab
@@ -246,7 +263,7 @@ pub fn hex_rows(tab: &mut HexTab, theme: &Theme, max: usize, overlay: Overlay, f
         }
     };
     let rows = layout.rows(len as u64);
-    for screen in 0..area.height {
+    for screen in 0..rows_area.height {
         let row = tab.top_row() + screen as usize;
         if row >= rows {
             break;
@@ -327,6 +344,7 @@ pub fn hex_rows(tab: &mut HexTab, theme: &Theme, max: usize, overlay: Overlay, f
         rows: canvas.runs(base),
         cursor: cursor_cell,
         text: area.into(),
+        top_frac: tab.top_frac,
         hit,
     }
 }

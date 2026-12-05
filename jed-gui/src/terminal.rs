@@ -14,8 +14,9 @@ use jed::gui::{
 };
 
 use crate::editor::{
-    AreaGeom, ChromeColors, GroupGeom, LaidMarkdown, Metrics, TabFont, bar_target_at, cell_bounds, hsla,
-    lay_group_chrome, layout_tree, paint_cells_with, paint_tab_bar, paint_text, scroll_lines, splash_rows,
+    AreaGeom, CellShift, ChromeColors, GroupGeom, LaidMarkdown, Metrics, TabFont, bar_target_at, cell_bounds, hsla,
+    lay_group_chrome, layout_tree, paint_cells_shifted, paint_cells_with, paint_tab_bar, paint_text, scroll_lines,
+    splash_rows,
 };
 use crate::root::Root;
 use crate::style;
@@ -52,8 +53,14 @@ pub(crate) fn target(app: &mut jed::gui::App, state: &TerminalState, p: Point<Pi
     let Some(g) = state.view.group_at(p) else {
         return MouseTarget::Nothing;
     };
-    let (col, row) = g.content_cell(&state.metrics, p);
-    app.group_content_target(g.id, state.layouts.get(g.id), col, row)
+    let (col, mut row) = g.content_cell(&state.metrics, p);
+    let hits = state.layouts.get(g.id);
+    // A shell scrolled back by a fraction of a row is hit where it is drawn.
+    if let Some(h) = hits.filter(|h| h.top_frac > 0.) {
+        let y = (p.y - g.editor_origin.y) / state.metrics.line_height;
+        row = (y + h.top_frac).floor() as i32;
+    }
+    app.group_content_target(g.id, hits, col, row)
 }
 
 /// One group as `prepaint` resolved it for `paint`.
@@ -298,7 +305,7 @@ impl Element for TerminalElement {
                 (Some(md), _) => md
                     .layout
                     .paint(geom.rect, md.sx, md.sy, md.selection, md.colors, window, cx),
-                (None, Some(term)) => paint_cells_with(
+                (None, Some(term)) => paint_cells_shifted(
                     &term.base,
                     &term.rows,
                     term.cursor.filter(|_| laid.show_cursor),
@@ -306,6 +313,10 @@ impl Element for TerminalElement {
                     &m,
                     laid.cursor_style,
                     laid.cursor_color,
+                    CellShift {
+                        frac: term.top_frac,
+                        ..CellShift::default()
+                    },
                     window,
                     cx,
                 ),

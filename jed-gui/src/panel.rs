@@ -11,7 +11,7 @@ use gpui::{
 };
 use jed::gui::{Button, CellRect, CursorStyle, PanelView, PointerKind};
 
-use crate::editor::{Metrics, cell_bounds, hsla, paint_cells_with, scroll_lines};
+use crate::editor::{CellShift, Metrics, cell_bounds, hsla, paint_cells_shifted, paint_cells_with, scroll_lines};
 use crate::root::Root;
 
 /// Where the last panel paint laid the panel, kept by the `Root` to turn pixels into cells.
@@ -28,13 +28,18 @@ pub struct PanelState {
 }
 
 impl PanelState {
-    /// The panel-local cell under `p` (negative above or left of the panel).
+    /// The panel-local cell under `p` (negative above or left of the panel). Over a task
+    /// terminal scrolled back by a fraction of a row, the row is the one drawn there.
     pub fn local_cell(&self, p: Point<Pixels>) -> (i32, i32) {
         let d = p - self.origin;
-        (
-            (d.x / self.metrics.advance).floor() as i32,
-            (d.y / self.metrics.line_height).floor() as i32,
-        )
+        let (x, mut y) = (d.x / self.metrics.advance, d.y / self.metrics.line_height);
+        if let Some(term) = self.view.term.as_ref().filter(|t| t.top_frac > 0.)
+            && y >= f32::from(term.area.y)
+            && y < f32::from(term.area.y + term.area.height)
+        {
+            y += term.top_frac;
+        }
+        (x.floor() as i32, y.floor() as i32)
     }
 }
 
@@ -216,7 +221,7 @@ impl Element for PanelElement {
             );
             if let Some(term) = &view.term {
                 let area = cell_bounds(laid.origin, &m, term.area);
-                paint_cells_with(
+                paint_cells_shifted(
                     &term.base,
                     &term.rows,
                     term.cursor.filter(|_| laid.show_cursor),
@@ -224,6 +229,10 @@ impl Element for PanelElement {
                     &m,
                     laid.cursor_style,
                     laid.cursor_color,
+                    CellShift {
+                        frac: term.top_frac,
+                        ..CellShift::default()
+                    },
                     window,
                     cx,
                 );

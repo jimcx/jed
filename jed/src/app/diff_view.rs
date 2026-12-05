@@ -1077,16 +1077,23 @@ impl App {
                 } else {
                     (0.0, y)
                 };
-                Some(self.wheel_frac.take(ScrollKey::Group(g), dx, dy))
+                // A pixel frontend's rows scroll by the fraction (`DiffTab::top_frac`).
+                let (cols, rows) = self
+                    .wheel_frac
+                    .take(ScrollKey::Group(g), dx, if self.gui { 0.0 } else { dy });
+                Some((cols, rows, if self.gui { dy } else { 0.0 }))
             }
             _ => None,
         };
         let Some(d) = self.groups.get_mut(g).and_then(|g| g.active_diff_mut()) else {
             return false;
         };
-        if let Some((cols, rows)) = frac {
+        if let Some((cols, rows, pixels)) = frac {
             d.scroll_columns(cols);
             d.scroll_by(rows);
+            if pixels != 0.0 {
+                d.scroll_by_frac(pixels);
+            }
             return true;
         }
         match a.kind {

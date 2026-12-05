@@ -979,6 +979,9 @@ pub struct HexTab {
     pub column: Column,
     /// The top row's first byte (a multiple of the layout's bytes per row).
     pub top: usize,
+    /// How far the top row is scrolled up, as a fraction of a row in `[0, 1)`: a pixel
+    /// frontend's wheel sets it (`scroll_by_frac`); any move of the top row zeroes it.
+    pub top_frac: f32,
     /// The layout drawn last (16 bytes per row until the first frame).
     pub layout: Layout,
     /// Rows on screen, as drawn last.
@@ -1004,6 +1007,7 @@ impl HexTab {
             anchor: None,
             column: Column::Hex,
             top: 0,
+            top_frac: 0.0,
             layout,
             height: 1,
             reveal: false,
@@ -1066,7 +1070,20 @@ impl HexTab {
     /// Puts row `row` at the top, clamped so the last page stays full.
     fn set_top_row(&mut self, row: usize) {
         let max = self.rows().saturating_sub(self.height);
-        self.top = row.min(max) * self.layout.bytes_per_row();
+        let top = row.min(max) * self.layout.bytes_per_row();
+        if top != self.top || row >= max {
+            self.top_frac = 0.0;
+        }
+        self.top = top;
+    }
+
+    /// Scrolls by `delta` rows, fractional (a pixel wheel): whole rows into the top, the rest in
+    /// `top_frac`, with no offset at either end.
+    pub fn scroll_by_frac(&mut self, delta: f32) {
+        let max = self.rows().saturating_sub(self.height);
+        let (row, frac) = crate::scrollbar::carry_frac(self.top_row().min(max), self.top_frac, delta, max);
+        self.top = row * self.layout.bytes_per_row();
+        self.top_frac = frac;
     }
 
     /// Scrolls by `rows` (the wheel), the cursor staying where it is.

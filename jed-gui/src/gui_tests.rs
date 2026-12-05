@@ -6510,3 +6510,160 @@ fn gui_smooth_scroll_b_a_hover_follows_the_offset_and_closes_with_its_anchor(cx:
         "its line scrolled off: no popup"
     );
 }
+
+// gui_smooth_scroll-c: diff and terminal scrollback by pixels.
+
+/// `open_diff` over a 100-line file whose line 50 changed (so the diff scrolls).
+fn open_long_diff(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    let original: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(root.join("a.txt"), &original).unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "first"]);
+    std::fs::write(root.join("a.txt"), original.replace("line 50\n", "line FIFTY\n")).unwrap();
+    let (root, mut cx) = open_dir(cx, dir.path(), &dir.path().join("a.txt"));
+    run(&root, &mut cx, Command::FocusScm);
+    until(&root, &mut cx, |a| {
+        !a.git.running() && a.git.status.as_ref().is_some_and(|s| !s.entries.is_empty())
+    });
+    run(&root, &mut cx, Command::OpenChange);
+    until(&root, &mut cx, |a| {
+        a.group().active_diff().is_some_and(|d| d.doc.is_some())
+    });
+    cx.run_until_parked();
+    (root, cx, dir)
+}
+
+fn diff_top(root: &Entity<Root>, cx: &VisualTestContext) -> (usize, f32, usize) {
+    root.read_with(cx, |r, _| {
+        let d = r.app.group().active_diff().unwrap();
+        (d.top, d.top_frac, d.caret.head.0)
+    })
+}
+
+/// A pixel delta over a diff scrolls both sides by exactly that, the frame lays one more row out,
+/// and a click lands on the row drawn under the pointer.
+#[gpui::test]
+fn gui_smooth_scroll_c_a_diff_follows_pixel_deltas_and_clicks_hit_the_drawn_row(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_long_diff(cx);
+    let (_, hit) = diff_hit(&root, &cx);
+    let lh = line_height(&root, &cx);
+    let at = editor_cell(&root, &cx, hit.text_x[1] + 1, hit.rows.y + 2);
+    let (top0, ..) = diff_top(&root, &cx);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), -lh * 2.5)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (top, frac, _) = diff_top(&root, &cx);
+    assert_eq!(top, top0 + 2);
+    assert!((frac - 0.5).abs() < 0.01, "half a row: {frac}");
+    root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().unwrap();
+        let hits = f.layouts.get(r.app.groups.active).unwrap();
+        assert!((hits.top_frac - 0.5).abs() < 0.01, "the hit data carries the offset");
+    });
+    // The first body row is drawn half a row up, so only its lower half shows under the header:
+    // a point 0.25 rows below the header's bottom edge is in it, one at 0.75 in the next row
+    // (`editor_cell` is the middle of the cell).
+    let body = editor_cell(&root, &cx, hit.text_x[1] + 1, hit.rows.y);
+    click_at(&mut cx, body - point(gpui::px(0.), lh * 0.25));
+    let first = diff_top(&root, &cx).2;
+    click_at(&mut cx, body + point(gpui::px(0.), lh * 0.25));
+    let second = diff_top(&root, &cx).2;
+    assert_eq!(second, first + 1, "the rows are {first} and {second}");
+    // The header stays put: a click on it is no body row's, whatever the offset.
+    let header = editor_cell(&root, &cx, hit.text_x[1] + 1, hit.rows.y - 1);
+    click_at(&mut cx, header);
+    assert_eq!(
+        diff_top(&root, &cx).2,
+        second,
+        "the header click moved the cursor to a body row"
+    );
+}
+
+/// A pixel delta over a shell scrolls its scrollback by that many pixels, the offset counted from
+/// the live screen's bottom row.
+#[gpui::test]
+fn gui_smooth_scroll_c_a_shell_scrollback_follows_pixel_deltas(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_shell(cx);
+    root.update(&mut cx, |r, _| {
+        r.app.group().active_shell().unwrap().run.write(b"seq 0 199\n");
+    });
+    until(&root, &mut cx, |a| {
+        let run = &a.group().active_shell().unwrap().run;
+        let s = run.screen();
+        s.screen().contents().lines().any(|l| l.trim_end() == "199")
+    });
+    cx.run_until_parked();
+    let lh = line_height(&root, &cx);
+    let l = layout(&root, &cx);
+    let at = cell_point(&root, &cx, 3, 3);
+    assert_eq!(l.groups[0].content, jed::gui::GroupContent::Shell);
+    let back = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| {
+            let run = &r.app.group().active_shell().unwrap().run;
+            let back = run.screen().screen().scrollback();
+            (back, run.scroll_frac())
+        })
+    };
+    // Content moving down (positive gpui y) scrolls back: a quarter of a row from the live screen.
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), lh * 0.25)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (b, frac) = back(&root, &cx);
+    assert_eq!(b, 1);
+    assert!((frac - 0.75).abs() < 0.01, "the older row's last quarter shows: {frac}");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), -lh * 0.25)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(back(&root, &cx), (0, 0.0), "back on the row-aligned live screen");
+}
+
+/// A drag in a shell scrolled back by a fraction of a row selects the rows drawn under the
+/// pointer, as the press does: the head lands as many rows under the anchor as the pointer moved.
+#[gpui::test]
+fn gui_smooth_scroll_c_a_shell_drag_selects_the_drawn_rows(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_shell(cx);
+    root.update(&mut cx, |r, _| {
+        r.app.group().active_shell().unwrap().run.write(b"seq 0 199\n");
+    });
+    until(&root, &mut cx, |a| {
+        let run = &a.group().active_shell().unwrap().run;
+        let s = run.screen();
+        s.screen().contents().lines().any(|l| l.trim_end() == "199")
+    });
+    cx.run_until_parked();
+    let lh = line_height(&root, &cx);
+    let from = cell_point(&root, &cx, 3, 3);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: from,
+        delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), lh * 0.25)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let frac = root.read_with(&cx, |r, _| r.app.group().active_shell().unwrap().run.scroll_frac());
+    assert!(frac > 0.5, "scrolled by a fraction: {frac}");
+    let to = cell_point(&root, &cx, 6, 6);
+    press(&mut cx, from, 1);
+    drag_to(&mut cx, to);
+    let sel = root.read_with(&cx, |r, _| r.app.group().active_shell().unwrap().run.selection());
+    release(&mut cx, to);
+    let sel = sel.expect("the drag selects");
+    assert_eq!(sel.head.0, sel.anchor.0 + 3, "{sel:?}");
+}

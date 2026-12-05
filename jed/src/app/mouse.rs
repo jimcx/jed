@@ -966,9 +966,10 @@ impl App {
         let Some(key) = ScrollKey::of(target) else {
             return;
         };
-        // A pixel frontend scrolls a text editor by exactly the fractional rows (`View::top_frac`);
-        // the rest keeps whole rows and carries the fraction (`WheelFrac`).
-        let dy = if self.gui && dy != 0.0 && self.scroll_text_frac(target, dy) {
+        // A pixel frontend scrolls a text editor, a diff, a hex tab and a shell's or task's
+        // scrollback by exactly the fractional rows (each view's own `top_frac`); the rest keeps
+        // whole rows and carries the fraction (`WheelFrac`).
+        let dy = if self.gui && dy != 0.0 && self.scroll_frac_surface(target, dy) {
             0.0
         } else {
             dy
@@ -991,9 +992,23 @@ impl App {
         }
     }
 
-    /// Scrolls the text editor under `target` (its editor area or either of its bars) by `dy`
-    /// fractional rows; whether `target` is one.
-    fn scroll_text_frac(&mut self, target: &MouseTarget, dy: f32) -> bool {
+    /// Scrolls the surface under `target` that keeps a sub-row offset by `dy` fractional rows
+    /// (negative up): a text editor, diff or hex tab (the editor area or either of its bars), a
+    /// shell tab's or the shown task's scrollback; whether `target` is one.
+    fn scroll_frac_surface(&mut self, target: &MouseTarget, dy: f32) -> bool {
+        if matches!(
+            target,
+            MouseTarget::Panel(_) | MouseTarget::PanelTab(_) | MouseTarget::PanelTabClose(_) | MouseTarget::PanelBorder
+        ) || matches!(target, MouseTarget::ScrollBar(bar) if matches!(bar.target, ScrollTarget::Panel(PanelTab::Task(_))))
+        {
+            return match self.shown_task().and_then(|id| self.tasks.get(id)) {
+                Some(run) if matches!(self.ui.panel_tab, PanelTab::Task(_)) => {
+                    run.scroll_by_frac(dy);
+                    true
+                }
+                _ => false,
+            };
+        }
         let group = match target {
             MouseTarget::Editor(e) => e.group,
             MouseTarget::ScrollBar(bar) => match bar.target {
@@ -1002,11 +1017,27 @@ impl App {
             },
             _ => return false,
         };
-        // The terminal area's text tabs scroll by whole rows (their drawing has no offset).
-        if is_terminal_group(group) {
-            return false;
+        if let Some(shell) = self.any_group(group).and_then(|g| g.active_shell()) {
+            shell.run.scroll_by_frac(dy);
+            return true;
         }
-        let Some(tab) = self.groups.get_mut(group).and_then(|g| g.active_tab_mut()) else {
+        let groups = if is_terminal_group(group) {
+            &mut self.terminals
+        } else {
+            &mut self.groups
+        };
+        let Some(g) = groups.get_mut(group) else {
+            return false;
+        };
+        if let Some(d) = g.active_diff_mut() {
+            d.scroll_by_frac(dy);
+            return true;
+        }
+        if let Some(h) = g.active_hex_mut() {
+            h.scroll_by_frac(dy);
+            return true;
+        }
+        let Some(tab) = g.active_tab_mut() else {
             return false;
         };
         let Some(buf) = self.buffers.get(tab.buffer) else {

@@ -620,15 +620,18 @@ impl App {
             return false;
         };
         // The wheel's whole rows, from its fraction; taken before borrowing the tab.
-        let rows = match a.kind {
-            PointerKind::Wheel { y, .. } => self.wheel_frac.take(ScrollKey::Group(g), 0.0, y).1,
-            _ => 0,
+        let (rows, pixels) = match a.kind {
+            // A pixel frontend's rows scroll by the fraction (`HexTab::top_frac`).
+            PointerKind::Wheel { y, .. } if self.gui => (0, y),
+            PointerKind::Wheel { y, .. } => (self.wheel_frac.take(ScrollKey::Group(g), 0.0, y).1, 0.0),
+            _ => (0, 0.0),
         };
         let order = self.hex_order();
         let Some(h) = self.groups.get_mut(g).and_then(|g| g.active_hex_mut()) else {
             return false;
         };
         match a.kind {
+            PointerKind::Wheel { .. } if pixels != 0.0 => h.scroll_by_frac(pixels),
             PointerKind::Wheel { .. } => h.scroll_by(rows),
             PointerKind::Down(Button::Left) => {
                 // The data inspector: the header's byte order, a row (selected for Copy Value).

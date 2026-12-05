@@ -37,6 +37,9 @@ pub struct TermRows {
     pub cursor: Option<(u16, u16)>,
     /// The screen's scrollback rows (0 = the live screen).
     pub back: usize,
+    /// How far the rows are scrolled up, as a fraction of a row (`Run::scroll_frac`): `rows` holds
+    /// one more row than `area` while it is above 0 (the frontend clips it).
+    pub top_frac: f32,
 }
 
 /// The search bar's width at most (`" query  Aa  12 of 345 "`).
@@ -49,13 +52,46 @@ const SEARCH_WIDTH: u16 = 44;
 /// and takes the cursor.
 pub fn term_rows(run: &TermRun, theme: &Theme, focused: bool, search: Option<&TermSearch>, area: Rect) -> TermRows {
     let running = run.status().is_running();
-    let parser = run.screen();
+    let frac = run.scroll_frac();
+    let mut parser = run.screen();
+    // A partly scrolled screen (a pixel frontend's wheel, only while scrolled back) lays one more
+    // row out at the bottom, the next newer one, which the frontend clips; the rows are all
+    // drawn `frac` of a row up.
+    let extra = u16::from(frac > 0.0 && area.height > 0 && parser.screen().scrollback() > 0);
+    let below: Vec<(Option<String>, Style)> = if extra == 1 {
+        let back = parser.screen().scrollback();
+        parser.screen_mut().set_scrollback(back - 1);
+        let row = top_row(parser.screen(), area.height) + area.height - 1;
+        let cells = (0..area.width)
+            .map(|col| match parser.screen().cell(row, col) {
+                Some(c) => (
+                    c.has_contents().then(|| c.contents().to_string()),
+                    theme.terminal_neutral(c),
+                ),
+                None => (None, theme.terminal_default()),
+            })
+            .collect();
+        parser.screen_mut().set_scrollback(back);
+        cells
+    } else {
+        Vec::new()
+    };
     let screen = parser.screen();
     let top = top_row(screen, area.height);
     let base = theme.neutral("editor").patch(theme.neutral("terminal.background"));
     let default = theme.terminal_default();
-    let mut canvas = Canvas::new(area);
+    let mut canvas = Canvas::new(Rect {
+        height: area.height + extra,
+        ..area
+    });
     let out = &mut canvas;
+    for (col, (contents, style)) in below.iter().enumerate() {
+        let (x, y) = (area.x + col as u16, area.y + area.height);
+        out.set_stringn(x, y, " ", 1, *style);
+        if let Some(contents) = contents {
+            out.set_stringn(x, y, contents, 2, *style);
+        }
+    }
     for row in 0..area.height {
         for col in 0..area.width {
             let x = area.x + col;
@@ -112,6 +148,7 @@ pub fn term_rows(run: &TermRun, theme: &Theme, focused: bool, search: Option<&Te
         rows: canvas.runs(base),
         cursor,
         back,
+        top_frac: if extra == 1 { frac } else { 0.0 },
     }
 }
 

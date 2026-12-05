@@ -42,7 +42,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -859,6 +859,9 @@ struct Shared {
     /// A left drag is held on this screen (`Run::set_dragging`): output then moves only the
     /// selection's anchor, and `drag_lines` counts the lines it scrolled meanwhile.
     dragging: AtomicBool,
+    /// The scrolled-up fraction of the top row while scrolled back, as `f32` bits
+    /// (`Run::scroll_by_frac`); read as 0 on the live screen.
+    scroll_frac: AtomicU32,
     drag_lines: AtomicUsize,
     /// Output arrived since the last `Event::Output`.
     pending: AtomicBool,
@@ -942,6 +945,7 @@ impl Run {
             }),
             selection: Mutex::new(None),
             dragging: AtomicBool::new(false),
+            scroll_frac: AtomicU32::new(0),
             drag_lines: AtomicUsize::new(0),
             state: Mutex::new(State {
                 status: Status::Starting,
@@ -1112,9 +1116,41 @@ impl Run {
     /// clamped; 0 rows back is the live screen. The selection stays on its text (its cells are
     /// scroll-independent).
     pub fn scroll(&self, lines: isize) {
+        self.shared.scroll_frac.store(0, Ordering::Relaxed);
         let mut parser = self.screen();
         let back = parser.screen().scrollback();
         parser.screen_mut().set_scrollback(back.saturating_add_signed(-lines));
+    }
+
+    /// How far the scrollback's first row is scrolled up, as a fraction of a row in `[0, 1)` (a
+    /// pixel frontend's wheel, `scroll_by_frac`); 0 on the live screen. The frontend draws the
+    /// rows that far up, one more at the bottom (`term_rows`).
+    pub fn scroll_frac(&self) -> f32 {
+        let back = self.screen().screen().scrollback();
+        if back == 0 {
+            return 0.0;
+        }
+        f32::from_bits(self.shared.scroll_frac.load(Ordering::Relaxed))
+    }
+
+    /// Scrolls the view by `rows`, fractional (negative: up, to older output), through the
+    /// scrollback's whole rows plus [`Self::scroll_frac`]; clamped, with no offset on the live
+    /// screen or at the oldest row. Scrolling back from the live screen starts at the bottom
+    /// row's edge: the first older row appears at the top, partly. Output arriving while
+    /// scrolled back moves the rows, not the fraction.
+    pub fn scroll_by_frac(&self, rows: f32) {
+        let mut parser = self.screen();
+        let back = parser.screen().scrollback();
+        let n = parser.screen().scrollback_len();
+        let frac = if back == 0 {
+            0.0
+        } else {
+            f32::from_bits(self.shared.scroll_frac.load(Ordering::Relaxed))
+        };
+        // The first row shown counts from the oldest row, so the live screen is `n` and down.
+        let (top, frac) = jtui::scrollbar::carry_frac(n.saturating_sub(back), frac, rows, n);
+        parser.screen_mut().set_scrollback(n - top);
+        self.shared.scroll_frac.store(frac.to_bits(), Ordering::Relaxed);
     }
 
     /// Terminal: Clear. At a shell's prompt with a prompt mark (`OSC 133;A` from the shell

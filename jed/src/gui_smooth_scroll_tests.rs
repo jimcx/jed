@@ -318,3 +318,213 @@ async fn gui_smooth_scroll_b_a_whole_row_wheel_marks_the_pointer() {
     assert!(top(&mut app).0 > 0, "the wheel scrolled");
     assert!(text_of(&mut app, group).target_by_pointer);
 }
+
+// ---- gui_smooth_scroll-c: tab content and terminals ----
+
+use crate::mouse_target::{EditorHit, Special, ViewPoint};
+
+/// The pointer over group `group`'s content, as far as the wheel cares (the surface decides).
+fn over_group(group: crate::layout::GroupId) -> MouseTarget {
+    MouseTarget::Editor(EditorHit {
+        group,
+        view: ViewPoint::Text(None),
+        special: Special::None,
+    })
+}
+
+/// Opens the unstaged diff of a 100-line `f.txt` whose line 50 changed.
+async fn big_diff(root: &std::path::Path, state: &std::path::Path) -> App {
+    let original = crate::milestone10_tests::numbered(100);
+    let changed = original.replace("line 50\n", "line FIFTY\n");
+    crate::gui_i_tests::open(root, state, &original, &changed).await
+}
+
+fn diff_of(app: &App) -> (usize, f32) {
+    let d = app.group().active_diff().expect("a diff tab");
+    (d.top, d.top_frac)
+}
+
+/// The pointer over the open diff's rows.
+fn over_diff(app: &mut App) -> MouseTarget {
+    let f = crate::gui_native_chrome_tests::test_frame(app, 120, 24);
+    let g = f
+        .groups
+        .iter()
+        .find(|g| g.content == crate::app::GroupContent::Diff)
+        .unwrap();
+    f.content_target(app, i32::from(g.editor.x) + 8, i32::from(g.editor.y) + 5)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_c_a_diff_scrolls_both_sides_by_fractions_in_lock_step() {
+    let (_d, root, state) = crate::milestone10_tests::dirs();
+    let mut app = big_diff(&root, &state).await;
+    app.gui = true;
+    let t = over_diff(&mut app);
+    // Opening revealed the first change: scroll from where it landed.
+    let (t0, f0) = diff_of(&app);
+    assert!(t0 > 0 && f0 == 0.0);
+    app.mouse_on(t.clone(), wheel(0.0, 0.25));
+    assert_eq!(diff_of(&app), (t0, 0.25));
+    app.mouse_on(t.clone(), wheel(0.0, 2.75));
+    let (top, frac) = diff_of(&app);
+    assert_eq!(top, t0 + 3, "the carried rows");
+    assert!(frac.abs() < 1e-5, "exactly 3 rows: {frac}");
+    app.mouse_on(t.clone(), wheel(0.0, -0.5));
+    let (top, frac) = diff_of(&app);
+    assert!(top == t0 + 2 && (frac - 0.5).abs() < 1e-5, "{top} {frac}");
+    // One more body row is laid out while partly scrolled; both sides share the one offset.
+    let layout = app.group_diff(app.groups.active, 120, 24).unwrap();
+    let crate::app::GroupRows::Diff(rows) = layout.rows else {
+        panic!("a diff layout")
+    };
+    assert_eq!(rows.rows.len(), 25, "the 24 rows and the partly visible one");
+    assert!((rows.top_frac - 0.5).abs() < 1e-5);
+    assert!((layout.hit.top_frac - 0.5).abs() < 1e-5, "the pointer's shift");
+    // A bounded wheel: clamped at the first row, and at the last page with no offset.
+    app.mouse_on(t.clone(), wheel(0.0, -100.0));
+    assert_eq!(diff_of(&app), (0, 0.0));
+    app.mouse_on(t.clone(), wheel(0.0, 5000.5));
+    let (top, frac) = diff_of(&app);
+    assert!(top > 50 && frac == 0.0, "{top} {frac}");
+    // A whole-row scroll leaves no offset.
+    app.mouse_on(t.clone(), wheel(0.0, -10.25));
+    assert!(diff_of(&app).1 > 0.0);
+    // So does a reveal that moves the top: the cursor's row is off screen above.
+    let before = diff_of(&app).0;
+    let d = app.group_mut().active_diff_mut().unwrap();
+    d.cursor = 0;
+    d.reveal = true;
+    d.scroll_to_cursor(24);
+    assert!(d.top < before, "the reveal scrolled up");
+    assert_eq!(d.top_frac, 0.0, "a reveal leaves no offset");
+    app.mouse_on(t, wheel(0.0, 0.5));
+    assert!(diff_of(&app).1 > 0.0);
+    app.group_mut().active_diff_mut().unwrap().scroll_by(1);
+    assert_eq!(diff_of(&app).1, 0.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_c_the_terminal_frontends_diff_wheel_keeps_whole_rows() {
+    let (_d, root, state) = crate::milestone10_tests::dirs();
+    let mut app = big_diff(&root, &state).await;
+    let t = over_diff(&mut app);
+    let t0 = diff_of(&app).0;
+    app.mouse_on(t, wheel(0.0, 2.6));
+    assert_eq!(diff_of(&app), (t0 + 2, 0.0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_c_a_hex_tab_scrolls_by_fractions() {
+    let (_d, _root, mut app) = crate::hex_tests::hex_app().await;
+    crate::hex_tests::quick_open(&mut app, "bin.dat").await;
+    app.gui = true;
+    crate::hex_tests::draw(&mut app, 100, 12);
+    let group = app.groups.active;
+    let t = over_group(group);
+    let state = |app: &App| {
+        let h = app.active_hex().unwrap();
+        (h.top_row(), h.top_frac)
+    };
+    app.mouse_on(t.clone(), wheel(0.0, 0.5));
+    assert_eq!(state(&app), (0, 0.5));
+    app.mouse_on(t.clone(), wheel(0.0, 3.0));
+    assert_eq!(state(&app), (3, 0.5));
+    let crate::app::GroupRows::Hex(rows) = app.group_hex(group, 100, 10).unwrap().rows else {
+        panic!("a hex layout")
+    };
+    assert!((rows.top_frac - 0.5).abs() < 1e-5);
+    assert_eq!(rows.rows.len(), usize::from(rows.text.height) + 1, "one more row");
+    app.mouse_on(t.clone(), wheel(0.0, -50.0));
+    assert_eq!(state(&app), (0, 0.0));
+    app.mouse_on(t.clone(), wheel(0.0, 5000.5));
+    let (top, frac) = state(&app);
+    assert!(top > 10 && frac == 0.0, "{top} {frac}");
+    // A cursor move that scrolls the tab leaves no offset.
+    app.mouse_on(t.clone(), wheel(0.0, -5000.0));
+    app.mouse_on(t.clone(), wheel(0.0, 3.5));
+    assert_eq!(state(&app), (3, 0.5));
+    app.group_mut().active_hex_mut().unwrap().move_to(0, false);
+    crate::hex_tests::draw(&mut app, 100, 12);
+    assert_eq!(state(&app), (0, 0.0));
+    // The terminal frontend: whole rows only.
+    app.gui = false;
+    app.mouse_on(t, wheel(0.0, -2.6));
+    assert_eq!(app.active_hex().unwrap().top_frac, 0.0);
+}
+
+/// A shell whose output went well past the screen.
+async fn full_shell(root: &std::path::Path, state: &std::path::Path) -> App {
+    use crate::shell_tests::*;
+    let mut app = shell_app(root, state);
+    app.tasks.shell = jterm::testing::fake_shell();
+    app.new_shell_in_editor();
+    app.group()
+        .active_shell()
+        .unwrap()
+        .run
+        .write(format!("{COUNT_TO_200}\n").as_bytes());
+    assert!(
+        app.settle(|a| screen_text(a).lines().any(|l| l.trim_end() == "199"))
+            .await
+    );
+    app
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_c_a_shell_scrolls_back_from_the_bottom_rows_edge() {
+    let (_d, root, state) = crate::shell_tests::dirs();
+    let mut app = full_shell(&root, &state).await;
+    app.gui = true;
+    crate::shell_tests::draw(&mut app, 100, 30);
+    let group = app.groups.active;
+    let t = over_group(group);
+    let run = |app: &App| {
+        let r = &app.group().active_shell().unwrap().run;
+        let back = r.screen().screen().scrollback();
+        (back, r.scroll_frac())
+    };
+    assert_eq!(run(&app), (0, 0.0), "the live screen is row-aligned");
+    app.group_shell(group, 100, 20).unwrap(); // fits the run to the size once
+    // 0.25 of a row up from live: the first older row shows its bottom quarter at the top.
+    app.mouse_on(t.clone(), wheel(0.0, -0.25));
+    let (back, frac) = run(&app);
+    assert_eq!(back, 1);
+    assert!((frac - 0.75).abs() < 1e-5, "{frac}");
+    let layout = app.group_shell(group, 100, 20).unwrap();
+    let crate::app::GroupRows::Shell(rows) = layout.rows else {
+        panic!("a shell layout")
+    };
+    assert_eq!(rows.rows.len(), 21, "one more row, the next newer one");
+    assert!((rows.top_frac - 0.75).abs() < 1e-5);
+    // Back down onto the live screen: the offset is gone.
+    app.mouse_on(t.clone(), wheel(0.0, 0.25));
+    assert_eq!(run(&app), (0, 0.0));
+    app.mouse_on(t.clone(), wheel(0.0, -4.75));
+    let (back, frac) = run(&app);
+    assert_eq!(back, 5);
+    assert!((frac - 0.25).abs() < 1e-5);
+    // Output arriving while scrolled back keeps the position.
+    let len = |app: &App| {
+        app.group()
+            .active_shell()
+            .unwrap()
+            .run
+            .screen()
+            .screen()
+            .scrollback_len()
+    };
+    let kept = len(&app);
+    app.group().active_shell().unwrap().run.write(b"seq 0 19\n");
+    assert!(
+        app.settle(|a| len(a) > kept).await,
+        "more lines went into the scrollback"
+    );
+    let (now, frac) = run(&app);
+    assert!(now >= back, "still scrolled back, further as the output grew");
+    assert!((frac - 0.25).abs() < 1e-5, "the fraction is kept: {frac}");
+    // The terminal frontend never sets one.
+    app.gui = false;
+    app.mouse_on(t, wheel(0.0, 3.5));
+    assert_eq!(run(&app).1, 0.0, "whole rows only without a pixel frontend");
+}

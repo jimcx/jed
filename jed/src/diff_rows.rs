@@ -61,6 +61,9 @@ pub struct DiffRows {
     /// One entry per row of the area, its runs in increasing column order (`Run::col` from the
     /// area's left); blank cells of the base style are left out.
     pub rows: Vec<Vec<Run>>,
+    /// How far the body's first row is scrolled up, as a fraction of a row (`DiffTab::top_frac`):
+    /// `rows` holds one more row than `area` while it is above 0, and the header stays put.
+    pub top_frac: f32,
     /// The caret's cell (absolute, as `area`), when focused and in view.
     pub cursor: Option<(u16, u16)>,
     /// The buttons, columns and blocks for the mouse (absolute, as `area`).
@@ -79,11 +82,30 @@ pub fn diff_rows(
     blame: Option<&Buffer>,
     area: Rect,
 ) -> DiffRows {
-    let mut canvas = Canvas::new(area);
-    let (hit, cursor) = lay_out(&mut canvas, area, d, theme, tab_width, focused, find, now, blame);
+    // A partly scrolled tab (a pixel frontend) lays one more body row out, the partly visible
+    // bottom one; the frontend clips it to `area`.
+    let extra = u16::from(d.top_frac > 0.0 && area.height > 1);
+    let drawn = Rect {
+        height: area.height + extra,
+        ..area
+    };
+    let mut canvas = Canvas::new(drawn);
+    let (hit, cursor) = lay_out(
+        &mut canvas,
+        drawn,
+        extra,
+        d,
+        theme,
+        tab_width,
+        focused,
+        find,
+        now,
+        blame,
+    );
     let base = theme.neutral("editor");
     DiffRows {
         area: area.into(),
+        top_frac: d.top_frac,
         base,
         rows: canvas.runs(base),
         cursor: cursor.map(|p| (p.x, p.y)),
@@ -199,6 +221,7 @@ struct Line<'a> {
 fn lay_out(
     out: &mut Canvas,
     area: Rect,
+    extra: u16,
     d: &mut DiffTab,
     theme: &Theme,
     tab_width: usize,
@@ -234,7 +257,7 @@ fn lay_out(
     if area.height == 0 || area.width < 4 {
         return (hit, None);
     }
-    let inline = d.fit(area.width, area.height, tab_width);
+    let inline = d.fit(area.width, area.height - extra, tab_width);
     let caret = d.caret;
     let blame = blame.and_then(|buf| blame_label(d, buf));
     let body = Rect {

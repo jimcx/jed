@@ -201,6 +201,20 @@ impl GroupGeom {
         ((d.x / m.advance).floor() as i32, (d.y / m.line_height).floor() as i32)
     }
 
+    /// `content_cell` for a drag's point: the row is the one drawn under `p` when the group's
+    /// rows are scrolled by a fraction (`hits.top_frac`). A diff's header row stays put; a drag
+    /// point is clamped by the core, so a hex tab's inspector side needs no care.
+    pub(crate) fn drag_cell(&self, m: &Metrics, p: Point<Pixels>, hits: Option<&jed::gui::GroupHits>) -> (i32, i32) {
+        let (col, mut row) = self.content_cell(m, p);
+        if let Some(h) = hits.filter(|h| h.top_frac > 0.) {
+            let y = (p.y - self.editor_origin.y) / m.line_height;
+            if h.diff.is_none() || y >= 1. {
+                row = (y + h.top_frac).floor() as i32;
+            }
+        }
+        (col, row)
+    }
+
     /// The gap a tab dropped at window x `x` lands in: after every laid-out tab whose whole
     /// (unclipped) midpoint is left of `x`, counted from the first laid-out tab's index (a
     /// scrolled strip's earlier tabs are before it); the bar's empty end is after the last tab.
@@ -559,6 +573,11 @@ impl Frame {
         g.content_cell(&self.metrics, p)
     }
 
+    /// `content_cell` for a drag's point (`GroupGeom::drag_cell`).
+    pub fn drag_cell(&self, g: &GroupGeom, p: Point<Pixels>) -> (i32, i32) {
+        g.drag_cell(&self.metrics, p, self.layouts.get(g.id))
+    }
+
     /// What the pointer at `p` is over: a divider, a tab's close / the tab / its bar, a banner's
     /// action, a scroll bar, or a group's content (through the core's `group_content_target`).
     /// The find widget and the popups are their own elements and resolve their own presses.
@@ -598,8 +617,16 @@ impl Frame {
             && h.top_frac > 0.
             && matches!(target, MouseTarget::Editor(_))
         {
-            let y = (p.y - g.editor_origin.y) / self.metrics.line_height + h.top_frac;
-            target = app.group_content_target(g.id, hits, col, y.floor() as i32);
+            let y = (p.y - g.editor_origin.y) / self.metrics.line_height;
+            // A diff's header row and a hex tab's inspector (right of the rows) are not scrolled.
+            let pinned = h.diff.is_some() && y < 1.;
+            let aside = h
+                .hex
+                .as_ref()
+                .is_some_and(|(text, _)| col >= i32::from(text.x + text.width));
+            if !pinned && !aside {
+                target = app.group_content_target(g.id, hits, col, (y + h.top_frac).floor() as i32);
+            }
         }
         // The pixel bar: the pointer along the track in pixels, and whether the pixel thumb is under it.
         if let MouseTarget::ScrollBar(bar) = &mut target
@@ -1495,13 +1522,27 @@ impl Element for EditorElement {
                     .paint(geom.rect, md.sx, md.sy, md.selection, md.colors, window, cx),
                 (None, Some(rows), ..) => paint_rows(rows, editor, m, laid, window, cx),
                 (None, None, Some(diff), _, _) => {
-                    paint_cells(&diff.base, &diff.rows, diff.cursor, editor, m, laid, window, cx)
+                    let shift = CellShift {
+                        frac: diff.top_frac,
+                        pinned: 1,
+                        cols: None,
+                    };
+                    paint_cells(&diff.base, &diff.rows, diff.cursor, editor, m, laid, shift, window, cx)
                 }
                 (None, None, None, Some(hex), _) => {
-                    paint_cells(&hex.base, &hex.rows, hex.cursor, editor, m, laid, window, cx)
+                    let shift = CellShift {
+                        frac: hex.top_frac,
+                        pinned: 0,
+                        cols: Some(hex.text.x + hex.text.width),
+                    };
+                    paint_cells(&hex.base, &hex.rows, hex.cursor, editor, m, laid, shift, window, cx)
                 }
                 (None, None, None, None, Some(term)) => {
-                    paint_cells(&term.base, &term.rows, term.cursor, editor, m, laid, window, cx)
+                    let shift = CellShift {
+                        frac: term.top_frac,
+                        ..CellShift::default()
+                    };
+                    paint_cells(&term.base, &term.rows, term.cursor, editor, m, laid, shift, window, cx)
                 }
                 // No text: the splash for an empty group.
                 (None, None, None, None, None) => {
@@ -1542,7 +1583,17 @@ impl Element for EditorElement {
             if let Some(bars) = frame.layouts.get(g.id).and_then(|h| h.bars.as_ref()) {
                 if let Some(bar) = &bars.vertical {
                     let area = cell_bounds(geom.editor_origin, m, bar.area);
-                    paint_cells(&bar.base, &bar.rows, None, area, m, laid, window, cx);
+                    paint_cells(
+                        &bar.base,
+                        &bar.rows,
+                        None,
+                        area,
+                        m,
+                        laid,
+                        CellShift::default(),
+                        window,
+                        cx,
+                    );
                     // A text tab's thumb is placed in pixels (the cells above are its track).
                     if let Some(pt) = &bar.px {
                         let track = cell_bounds(geom.editor_origin, m, bar.track);
@@ -1556,11 +1607,31 @@ impl Element for EditorElement {
                 }
                 if let Some(marks) = &bars.marks {
                     let area = cell_bounds(geom.editor_origin, m, marks.area);
-                    paint_cells(&marks.base, &marks.rows, None, area, m, laid, window, cx);
+                    paint_cells(
+                        &marks.base,
+                        &marks.rows,
+                        None,
+                        area,
+                        m,
+                        laid,
+                        CellShift::default(),
+                        window,
+                        cx,
+                    );
                 }
                 if let Some(bar) = &bars.horizontal {
                     let area = cell_bounds(geom.editor_origin, m, bar.area);
-                    paint_cells(&bar.base, &bar.rows, None, area, m, laid, window, cx);
+                    paint_cells(
+                        &bar.base,
+                        &bar.rows,
+                        None,
+                        area,
+                        m,
+                        laid,
+                        CellShift::default(),
+                        window,
+                        cx,
+                    );
                 }
             }
         }
@@ -1923,10 +1994,11 @@ fn paint_cells(
     area: Bounds<Pixels>,
     m: &Metrics,
     laid: &Laid,
+    shift: CellShift,
     window: &mut Window,
     cx: &mut App,
 ) {
-    paint_cells_with(
+    paint_cells_shifted(
         base,
         rows,
         cursor.filter(|_| laid.show_cursor),
@@ -1934,9 +2006,23 @@ fn paint_cells(
         m,
         laid.cursor_style,
         laid.cursor_color,
+        shift,
         window,
         cx,
     );
+}
+
+/// How a cell grid is scrolled by a fraction of a row (a diff, hex or shell tab under a pixel
+/// wheel): the body rows are painted `frac` of a row up and clipped to the area, so the extra row
+/// the model laid out shows at the bottom.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct CellShift {
+    /// The scrolled-up fraction of a row, in `[0, 1)`.
+    pub frac: f32,
+    /// The rows at the top that stay put (a diff's header).
+    pub pinned: usize,
+    /// Only the columns left of this are scrolled (a hex tab's rows beside its inspector).
+    pub cols: Option<u16>,
 }
 
 /// `paint_cells`, with the caret's style and colour given (a panel's task terminal and the editor's
@@ -1953,24 +2039,91 @@ pub(crate) fn paint_cells_with(
     window: &mut Window,
     cx: &mut App,
 ) {
+    paint_cells_shifted(
+        base,
+        rows,
+        cursor,
+        area,
+        m,
+        cursor_style,
+        cursor_color,
+        CellShift::default(),
+        window,
+        cx,
+    );
+}
+
+/// `paint_cells_with` with the body rows scrolled up by `shift` (the caret moves with them).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_cells_shifted(
+    base: &Style,
+    rows: &[Vec<Run>],
+    cursor: Option<(u16, u16)>,
+    area: Bounds<Pixels>,
+    m: &Metrics,
+    cursor_style: CursorStyle,
+    cursor_color: Hsla,
+    shift: CellShift,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let origin = area.origin;
     window.paint_quad(fill(area, base.bg.map_or_else(Hsla::default, hsla)));
-    for (i, row) in rows.iter().enumerate() {
-        let y = origin.y + m.line_height * i as f32;
-        for run in row {
-            paint_text(&run.text, run.col, &run.style, base, (origin.x, y), m, window, cx);
+    let up = m.line_height * shift.frac;
+    // Rows `from..to` painted `dy` above their place, in the part of the area `mask` covers.
+    let mut paint = |window: &mut Window, from: usize, to: usize, dy: Pixels, mask: Bounds<Pixels>| {
+        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+            for (i, row) in rows.iter().enumerate().take(to).skip(from) {
+                let y = origin.y + m.line_height * i as f32 - dy;
+                for run in row {
+                    paint_text(&run.text, run.col, &run.style, base, (origin.x, y), m, window, cx);
+                }
+            }
+        });
+    };
+    if shift.frac <= 0.0 {
+        paint(window, 0, rows.len(), px(0.), area);
+    } else {
+        let head = m.line_height * shift.pinned as f32;
+        let split = shift
+            .cols
+            .map_or(area.size.width, |c| (m.advance * f32::from(c)).min(area.size.width));
+        let body = |x: Pixels, w: Pixels| {
+            Bounds::new(
+                point(x, area.origin.y + head),
+                size(w, (area.size.height - head).max(px(0.))),
+            )
+        };
+        paint(window, 0, shift.pinned, px(0.), area);
+        paint(window, shift.pinned, rows.len(), up, body(origin.x, split));
+        if split < area.size.width {
+            // Beside the scrolled columns (the inspector): the rows as laid out.
+            paint(
+                window,
+                shift.pinned,
+                rows.len(),
+                px(0.),
+                body(origin.x + split, area.size.width - split),
+            );
         }
     }
     if let Some((col, row)) = cursor {
+        let moved = if usize::from(row) >= shift.pinned && shift.cols.is_none_or(|c| col < c) {
+            up
+        } else {
+            px(0.)
+        };
         let at = point(
             origin.x + m.advance * f32::from(col),
-            origin.y + m.line_height * f32::from(row),
+            origin.y + m.line_height * f32::from(row) - moved,
         );
         let (offset, extent) = match cursor_style {
             CursorStyle::Underline => (point(px(0.), m.line_height - px(2.)), size(m.advance, px(2.))),
             _ => (point(px(0.), px(0.)), size(px(2.), m.line_height)),
         };
-        window.paint_quad(fill(gpui::Bounds::new(at + offset, extent), cursor_color));
+        window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| {
+            window.paint_quad(fill(gpui::Bounds::new(at + offset, extent), cursor_color));
+        });
     }
 }
 

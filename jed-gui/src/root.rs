@@ -1225,7 +1225,7 @@ impl Root {
                 let id = self.app.groups.active;
                 match frame.area.group(id) {
                     Some(g) => {
-                        let (col, row) = frame.content_cell(g, position);
+                        let (col, row) = frame.drag_cell(g, position);
                         self.app.content_drag_point(id, frame.layouts.get(id), col, row)
                     }
                     None => DragPoint::None,
@@ -1233,7 +1233,7 @@ impl Root {
             }
             Drag::Diff(id) | Drag::Hex(id) => match frame.area.group(*id) {
                 Some(g) => {
-                    let (col, row) = frame.content_cell(g, position);
+                    let (col, row) = frame.drag_cell(g, position);
                     self.app.content_drag_point(*id, frame.layouts.get(*id), col, row)
                 }
                 None => DragPoint::None,
@@ -1243,12 +1243,12 @@ impl Root {
                     return DragPoint::None;
                 };
                 if let Some(g) = frame.area.group(id) {
-                    let (col, row) = frame.content_cell(g, position);
+                    let (col, row) = frame.drag_cell(g, position);
                     self.app.content_drag_point(id, frame.layouts.get(id), col, row)
                 } else if let Some(t) = &self.terminal
                     && let Some(g) = t.view.group(id)
                 {
-                    let (col, row) = g.content_cell(&t.metrics, position);
+                    let (col, row) = g.drag_cell(&t.metrics, position, t.layouts.get(id));
                     self.app.content_drag_point(id, t.layouts.get(id), col, row)
                 } else {
                     DragPoint::None

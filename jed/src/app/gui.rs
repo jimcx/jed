@@ -590,6 +590,7 @@ impl App {
         let hit = GroupHits {
             group,
             hex: Some((hex.text, hex.hit.clone())),
+            top_frac: hex.top_frac,
             ..GroupHits::default()
         };
         Some(GroupLayout {
@@ -624,6 +625,7 @@ impl App {
         let hit = GroupHits {
             group,
             shell: Some(term.area),
+            top_frac: term.top_frac,
             ..GroupHits::default()
         };
         Some(GroupLayout {
@@ -1025,6 +1027,7 @@ impl App {
         let hit = GroupHits {
             group,
             diff: Some(diff.hit.clone()),
+            top_frac: diff.top_frac,
             blame_hash: diff.hit.blame_hash.as_ref().cloned(),
             ..GroupHits::default()
         };
@@ -1498,8 +1501,9 @@ pub struct GroupHits {
     pub group: GroupId,
     /// A text tab's grid (gutter and text columns, rows), as `group_layout` fitted it.
     pub grid: EditorGrid,
-    /// How far the text is scrolled up, as a fraction of a row (`View::top_frac`): the pixel
-    /// frontend shifts the text region's hit tests by it (`grid.rows` counts the partial row).
+    /// How far the text is scrolled up, as a fraction of a row (`View::top_frac`, a diff's, hex
+    /// tab's or shell's own): the pixel frontend shifts the rows' hit tests by it (`grid.rows`
+    /// counts the partial row; a diff's header and a hex tab's inspector stay put).
     pub top_frac: f32,
     /// The bars and marks column (`group_bar_views`' result, as `group_content` laid them out).
     pub bars: Option<GroupBarViews>,

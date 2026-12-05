@@ -986,6 +986,10 @@ pub struct DiffTab {
     /// The first row shown and the current row (of the layout last drawn), the first display
     /// column shown.
     pub top: usize,
+    /// How far the first row is scrolled up, as a fraction of a row in `[0, 1)`: only a pixel
+    /// frontend's wheel sets it (`scroll_by_frac`); both sides share it, so they stay in step.
+    /// Anything that moves `top` by command zeroes it.
+    pub top_frac: f32,
     pub cursor: usize,
     pub left_col: usize,
     /// Written by drawing: the rows that fit, and whether it drew one column.
@@ -1047,6 +1051,7 @@ impl crate::scrollbar::Scrollable for DiffTab {
     /// The pointer decides where the view is: no reveal of the cursor's row.
     fn set_top(&mut self, top: usize) {
         self.top = top;
+        self.top_frac = 0.0;
         self.reveal = false;
     }
 }
@@ -1060,6 +1065,7 @@ impl DiffTab {
             doc: None,
             error: None,
             top: 0,
+            top_frac: 0.0,
             cursor: 0,
             left_col: 0,
             height: 0,
@@ -1206,6 +1212,7 @@ impl DiffTab {
             doc: self.doc.clone(),
             error: self.error.clone(),
             top: self.top,
+            top_frac: self.top_frac,
             cursor: self.cursor,
             left_col: self.left_col,
             height: self.height,
@@ -1460,6 +1467,7 @@ impl DiffTab {
             && self.threads.blocks().is_empty()
         {
             self.top = self.aligned().row_of(right, line);
+            self.top_frac = 0.0;
         }
         self.clamp();
     }
@@ -1512,6 +1520,16 @@ impl DiffTab {
         let mut l = self.list();
         l.scroll_by_raw(self.visual_len(), delta);
         self.top = l.top;
+        if delta != 0 {
+            self.top_frac = 0.0;
+        }
+    }
+
+    /// Scrolls by `delta` rows, fractional (a pixel wheel): whole rows into `top`, the rest in
+    /// `top_frac`, stopping at the first row and the last page with no offset there.
+    pub fn scroll_by_frac(&mut self, delta: f32) {
+        let max = self.list().max_top(self.visual_len());
+        (self.top, self.top_frac) = crate::scrollbar::carry_frac(self.top.min(max), self.top_frac, delta, max);
     }
 
     /// Scrolls sideways by `delta` columns, stopping when the widest line drawn so far ends in
@@ -1523,6 +1541,14 @@ impl DiffTab {
     /// The scroll for `height` rows on screen: the cursor's row shown if asked (centred when it
     /// was off screen), the last page full.
     pub fn scroll_to_cursor(&mut self, height: usize) {
+        let before = self.top;
+        self.scroll_to_cursor_rows(height);
+        if self.top != before {
+            self.top_frac = 0.0;
+        }
+    }
+
+    fn scroll_to_cursor_rows(&mut self, height: usize) {
         self.height = height;
         let height = height.max(1);
         if self.reveal {
@@ -1552,7 +1578,11 @@ impl DiffTab {
     fn clamp(&mut self) {
         let n = self.rows().len();
         self.cursor = self.cursor.min(n.saturating_sub(1));
-        self.top = self.list().scroll(self.visual_len());
+        let top = self.list().scroll(self.visual_len());
+        if top != self.top || top >= self.list().max_top(self.visual_len()) {
+            self.top_frac = 0.0;
+        }
+        self.top = top;
     }
 
     /// The rows on screen when scrolling: the aligned rows plus the blocks'.

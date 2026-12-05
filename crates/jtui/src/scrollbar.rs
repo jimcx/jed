@@ -81,6 +81,29 @@ impl ListScroll {
     }
 }
 
+/// Scrolls a pixel-scrolled list: first row `top` with `frac` (in `[0, 1)`) of a row already
+/// scrolled past it, moved by `delta` rows (fractional, either way) and clamped to `0..=max_top`
+/// (the list's `ListScroll::max_top`). Whole rows carry into the row, the rest stays the
+/// fraction; at either end the fraction is 0 (no partly shown row before the first or after
+/// the last). The one carry / clamp every pixel-scrolled view uses.
+pub fn carry_frac(top: usize, frac: f32, delta: f32, max_top: usize) -> (usize, f32) {
+    let total = frac + delta;
+    let mut whole = total.floor();
+    let mut rest = total - whole;
+    if rest >= 1.0 {
+        // A tiny negative total rounds `1 - x` up to 1 in f32: that is the next row.
+        (whole, rest) = (whole + 1.0, 0.0);
+    }
+    let at = top as f64 + f64::from(whole);
+    if at < 0.0 {
+        (0, 0.0)
+    } else if at >= max_top as f64 {
+        (max_top, 0.0)
+    } else {
+        (at as usize, rest)
+    }
+}
+
 /// A scroll position: the first row shown, the rows on screen and the largest first row the
 /// view can scroll to. The thumb's length is the screen's share of `max_top + height` (every
 /// row the viewport can cover), its position `top`'s share of `max_top`.
@@ -342,6 +365,21 @@ impl Scrollable for Columns<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn carry_frac_carries_whole_rows_and_zeroes_the_ends() {
+        assert_eq!(carry_frac(0, 0.0, 0.5, 10), (0, 0.5));
+        assert_eq!(carry_frac(0, 0.5, 2.75, 10), (3, 0.25));
+        assert_eq!(carry_frac(3, 0.25, -0.5, 10), (2, 0.75));
+        assert_eq!(carry_frac(0, 0.25, -0.5, 10), (0, 0.0));
+        assert_eq!(carry_frac(2, 0.0, -50.0, 10), (0, 0.0));
+        assert_eq!(carry_frac(9, 0.5, 0.25, 10), (9, 0.75));
+        assert_eq!(carry_frac(9, 0.5, 0.5, 10), (10, 0.0));
+        assert_eq!(carry_frac(9, 0.5, 100.0, 10), (10, 0.0));
+        assert_eq!(carry_frac(0, 0.0, 0.5, 0), (0, 0.0));
+        // A tiny negative step rounds to the previous row's edge, not to 1.
+        assert_eq!(carry_frac(4, 0.0, -1e-9, 10), (4, 0.0));
+    }
+
     use super::ListScroll;
 
     fn ls(top: usize, height: usize) -> ListScroll {

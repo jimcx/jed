@@ -21,7 +21,7 @@ const ORIGINAL: &str = "alpha one\nbeta two\ngamma three\n";
 const CHANGED: &str = "alpha one\nbeta TWO\ngamma three\ndelta four\n";
 
 /// An app with the unstaged diff of `f.txt` open (`original` committed, `changed` in the tree).
-async fn open(root: &Path, state: &Path, original: &str, changed: &str) -> App {
+pub(crate) async fn open(root: &Path, state: &Path, original: &str, changed: &str) -> App {
     repo_with(root, &[("f.txt", original)], &[("f.txt", changed)]);
     let mut app = open_file_app(root, state, "f.txt");
     assert!(settle_markers(&mut app).await);
