@@ -1604,14 +1604,18 @@ pub(crate) fn paint_text(
         if underline.is_none() && piece.trim().is_empty() {
             continue;
         }
-        if let Some(c) = piece.chars().next().filter(|&c| cell_glyphs::drawn(c)) {
+        let drawn = drawn_char(piece);
+        if let Some(c) = drawn {
             paint_drawn(c, (text_x + m.advance * (col + cell) as f32, y), fg, m, window);
-            continue;
+            if underline.is_none() && strikethrough.is_none() {
+                continue;
+            }
         }
         let run = TextRun {
             len: piece.len(),
             font: font.clone(),
-            color: fg,
+            // A drawn char's glyph is hidden: only its underline or strikethrough shows.
+            color: if drawn.is_some() { gpui::transparent_black() } else { fg },
             background_color: None,
             underline,
             strikethrough,
@@ -1626,6 +1630,15 @@ pub(crate) fn paint_text(
         // A paint failure is a missing glyph at worst; the frame goes on.
         let _ = line.paint(at, m.line_height, TextAlign::Left, None, window, cx);
     }
+}
+
+/// The char `piece` is when it is exactly one `cell_glyphs::drawn` char (a cluster with a
+/// combining mark stays with the font).
+fn drawn_char(piece: &str) -> Option<char> {
+    let mut chars = piece.chars();
+    chars
+        .next()
+        .filter(|&c| chars.next().is_none() && cell_glyphs::drawn(c))
 }
 
 /// Paints a `cell_glyphs::drawn` char in the cell at `left`, `top`: its rectangles snapped to
@@ -1848,6 +1861,11 @@ mod tests {
                 (3, "b", 1, true)
             ]
         );
+        assert_eq!(drawn_char("█"), Some('█'));
+        // With a combining mark it is a cluster, shaped by the font so the mark shows.
+        assert_eq!(pieces("─\u{301}x"), vec![(0, "─\u{301}", 1, false), (1, "x", 1, true)]);
+        assert_eq!(drawn_char("─\u{301}"), None);
+        assert_eq!(drawn_char("a"), None);
         // A combining mark makes a cluster of its own, one cell wide.
         assert_eq!(pieces("e\u{301}x"), vec![(0, "e\u{301}", 1, false), (1, "x", 1, true)]);
     }
