@@ -413,7 +413,10 @@ fn list(
     let (fg, bg, border) = box_colors(theme, &content.chrome);
     let row_h = ui.row();
     let marks = usize::from(content.more_above) + usize::from(content.more_below);
-    let height = box_height(content.rows.len() + marks, style::LIST_ROW_GAP);
+    // A pixel wheel's partly scrolled first row: the model gave one more row below it.
+    let shifted = content.frac > 0.;
+    let shown = content.rows.len() - usize::from(shifted);
+    let height = box_height(shown + marks, style::LIST_ROW_GAP);
     let (top, above) = place_vertical(at.y, metrics.line_height, height, area);
     let target = if completion {
         MouseTarget::Completion { row: None }
@@ -441,6 +444,8 @@ fn list(
         .chrome
         .selected
         .and_then(|k| colors(theme, &[content.chrome.background, content.chrome.foreground, k]).1);
+    let mut lines =
+        crate::side::shifted_rows(content.frac, f32::from(row_h) + style::LIST_ROW_GAP).gap(px(style::LIST_ROW_GAP));
     for (r, row) in content.rows.iter().enumerate() {
         let mut line = div()
             .id(("popup-row", r))
@@ -485,7 +490,13 @@ fn list(
         line = record(line, pieces, piece)
             .on_mouse_down(MouseButton::Left, press(root.clone(), target.clone()))
             .on_mouse_move(moved(root.clone(), target));
-        b = b.child(line);
+        lines = lines.child(line);
+    }
+    if shifted {
+        let clip = row_h * shown as f32 + px(style::LIST_ROW_GAP * shown.saturating_sub(1) as f32);
+        b = b.child(div().flex_none().w_full().h(clip).overflow_hidden().child(lines));
+    } else {
+        b = b.child(lines);
     }
     if content.more_below {
         b = b.child(ellipsis(row_h, border));

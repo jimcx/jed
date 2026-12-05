@@ -137,41 +137,46 @@ impl App {
         }
     }
 
-    /// Whether `target`'s bar is measured in pixels: the GUI's vertical bar of a text tab
+    /// Whether `target`'s bar is measured in pixels: the GUI's vertical bar of a text, diff, hex or shell tab
     /// (`along` / `len` of its [`BarPoint`] and drag points, and the grab, are pixels, and the
     /// thumb follows the pointer exactly, as `Scroll::thumb_px` places it).
     pub fn bar_in_pixels(&self, target: ScrollTarget) -> bool {
         let ScrollTarget::Group(g) = target else {
             return false;
         };
-        self.gui && self.any_group(g).is_some_and(|g| g.active_tab().is_some())
+        // The bottom terminal area draws its bars as cells (its own pixel layout: deferred).
+        self.gui
+            && !is_terminal_group(g)
+            && self.any_group(g).is_some_and(|g| {
+                g.active_tab().is_some()
+                    || g.active_diff().is_some()
+                    || g.active_hex().is_some()
+                    || g.active_shell().is_some()
+            })
     }
 
-    /// Runs `f` on group `g`'s active text tab's scroll.
-    fn with_text_scroll<R>(&mut self, g: crate::layout::GroupId, f: impl FnOnce(&mut TextScroll) -> R) -> Option<R> {
+    /// Runs `f` on group `g`'s active text tab's view (none for a diff, hex or shell tab).
+    fn with_text_scroll_view(&mut self, g: crate::layout::GroupId, f: impl FnOnce(&mut crate::view::View)) {
         let groups = if is_terminal_group(g) {
             &mut self.terminals
         } else {
             &mut self.groups
         };
-        let t = groups.get_mut(g)?.active_tab_mut()?;
-        let rope = &self.buffers.get(t.buffer)?.rope;
-        Some(f(&mut TextScroll {
-            view: &mut t.view,
-            rope,
-        }))
+        if let Some(t) = groups.get_mut(g).and_then(|g| g.active_tab_mut()) {
+            f(&mut t.view);
+        }
     }
 
     /// A press on a pixel bar (`bar_in_pixels`): the thumb is grabbed where it is held; the
     /// track centres it on the pointer.
     fn scrollbar_click_px(&mut self, bar: &BarPoint, on_thumb: bool) {
-        let ScrollTarget::Group(g) = bar.target else {
+        let ScrollTarget::Group(_) = bar.target else {
             return;
         };
         let (pos, len) = (f32::from(bar.along), f32::from(bar.len));
         let grab = self
-            .with_text_scroll(g, |t| {
-                let (scroll, frac) = (t.scroll(), t.top_frac());
+            .with_scrollable(bar.target, |t| {
+                let (scroll, frac) = (t.scroll(), t.frac());
                 let (start, thumb) = Scroll { shown: true, ..scroll }
                     .thumb_px(frac, len, MIN_THUMB_PX)
                     .unwrap_or((0.0, 0.0));
@@ -226,13 +231,13 @@ impl App {
             && self.bar_in_pixels(target)
         {
             let start = along as f32 - f32::from(grab);
-            self.with_text_scroll(g, |t| {
+            self.with_scrollable(target, |t| {
                 let top = t.scroll().top_at_px(f32::from(len), MIN_THUMB_PX, start);
                 t.set_top_f(top);
-                // A drag follows the pointer: it never animates (a track click, which does, is
-                // the press that started it).
-                t.view.mark_pointer_scroll();
             });
+            // A drag follows the pointer: it never animates (a track click, which does, is the
+            // press that started it).
+            self.with_text_scroll_view(g, |v| v.mark_pointer_scroll());
             return;
         }
         let Some(scroll) = self.target_scroll(target) else {

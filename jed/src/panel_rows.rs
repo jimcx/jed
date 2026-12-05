@@ -76,6 +76,20 @@ pub struct PanelView {
     pub info: Option<(String, CellRect)>,
     /// The shown tab's scroll bar (the list's last column, or the task's).
     pub scrollbar: Option<(ScrollTarget, BarHit)>,
+    /// The list's rows while a pixel wheel has it partly scrolled (`frac` above 0): they are
+    /// not in `rows`, the frontend paints them `frac` of a row up inside `area`.
+    pub list_shift: Option<ShiftedList>,
+}
+
+/// A list's rows scrolled up by a fraction of a row (`PanelView::list_shift`).
+#[derive(Debug, Clone)]
+pub struct ShiftedList {
+    /// The rows' place (the list, not its scroll bar's column).
+    pub area: CellRect,
+    pub base: Style,
+    /// One entry per row of `area` and one more below it, as `PanelView::rows`.
+    pub rows: Vec<Vec<Run>>,
+    pub frac: f32,
 }
 
 /// Everything `panel_view` needs from the app, borrowed.
@@ -104,6 +118,9 @@ pub struct PanelInput<'a> {
     /// The scroll bar being dragged and the one under the pointer (`scrollbar::look`).
     pub dragged: Option<ScrollTarget>,
     pub hover: Option<ScrollTarget>,
+    /// How far the shown list is scrolled up past its first row, as a fraction of a row
+    /// (`App::list_frac`; 0 in the terminal UI).
+    pub frac: f32,
 }
 
 /// How `target`'s scroll bar thumb looks.
@@ -133,6 +150,7 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
         tab_width,
         dragged,
         hover,
+        frac,
     } = input;
     let base = theme.neutral("panel");
     let dim = base.patch(theme.neutral("panel.dim"));
@@ -150,6 +168,7 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
         term: None,
         info: None,
         scrollbar: None,
+        list_shift: None,
     };
     if area.height < 2 {
         view.rows = out.runs(base);
@@ -326,8 +345,10 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
                 base,
                 theme,
                 root,
+                frac,
             );
-            view.list = Some(list);
+            view.list = Some(list.0);
+            view.list_shift = list.1;
             view.scrollbar = bar.map(|b| (ScrollTarget::Panel(PanelTab::Locations), b.into()));
             view.rows = out.runs(base);
             return view;
@@ -391,21 +412,23 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
         icons: plain.icons.map(|s| s.patch(bg)),
     };
 
-    let shown = grouped::rows(files, top, list.height as usize);
+    let mut lc = (frac > 0.0).then(|| shifted_canvas(list, base));
+    let rows_out: &mut Canvas = lc.as_mut().unwrap_or(&mut out);
+    let shown = grouped::rows(files, top, list.height as usize + usize::from(frac > 0.0));
     // The problems on screen, fetched once per file (a closed file with several servers merges
     // its sets per fetch).
     let mut fetched: Option<(usize, usize, Vec<Problem>)> = None;
     for (r, &(i, offset)) in shown.iter().enumerate() {
         let y = list.y + r as u16;
         let s = if selected_row == Some(top + r) {
-            out.set_style(Rect { y, height: 1, ..list }, on_selection.base);
+            rows_out.set_style(Rect { y, height: 1, ..list }, on_selection.base);
             &on_selection
         } else {
             &plain
         };
         let file = &files[i];
         if offset == 0 {
-            draw_file(&mut out, list.x, y, list.width, file.path, file.count(), root, s);
+            draw_file(rows_out, list.x, y, list.width, file.path, file.count(), root, s);
             continue;
         }
         let k = offset - 1;
@@ -420,7 +443,7 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
         if let Some(p) = v.get(k - from) {
             let (line, col) = p.place.line_col(file.rope(), tab_width);
             draw_problem(
-                &mut out,
+                rows_out,
                 list.x + INDENT,
                 y,
                 list.width.saturating_sub(INDENT + 1),
@@ -438,6 +461,7 @@ pub fn panel_view(input: PanelInput<'_>, area: Rect) -> PanelView {
         list: list.into(),
         rows,
     });
+    view.list_shift = lc.map(|c| shifted_list(&c, list, base, frac));
     view.rows = out.runs(base);
     view
 }
@@ -454,7 +478,8 @@ fn locations_list(
     base: Style,
     theme: &Theme,
     root: &Path,
-) -> (ListHit, Option<ScrollBarHit>) {
+    frac: f32,
+) -> ((ListHit, Option<ShiftedList>), Option<ScrollBarHit>) {
     let dim = base.patch(theme.neutral("panel.dim"));
     let Some(l) = locations else {
         out.set_stringn(
@@ -465,10 +490,13 @@ fn locations_list(
             dim,
         );
         return (
-            ListHit {
-                list: list.into(),
-                rows: Vec::new(),
-            },
+            (
+                ListHit {
+                    list: list.into(),
+                    rows: Vec::new(),
+                },
+                None,
+            ),
             None,
         );
     };
@@ -504,7 +532,10 @@ fn locations_list(
         icons: [base; 4],
     };
     let matched = theme.neutral("search.match");
-    let shown = grouped::rows(files, top, list.height as usize);
+    // Partly scrolled: the rows (and one more) go on a canvas of their own.
+    let mut lc = (frac > 0.0).then(|| shifted_canvas(list, base));
+    let out: &mut Canvas = lc.as_mut().unwrap_or(out);
+    let shown = grouped::rows(files, top, list.height as usize + usize::from(frac > 0.0));
     for (r, &(i, offset)) in shown.iter().enumerate() {
         let y = list.y + r as u16;
         let s = if selected_row == Some(top + r) {
@@ -532,13 +563,37 @@ fn locations_list(
         .iter()
         .map(|&(i, offset)| (files[i].path.clone(), offset))
         .collect();
+    let shifted = lc.map(|c| shifted_list(&c, list, base, frac));
     (
-        ListHit {
-            list: list.into(),
-            rows,
-        },
+        (
+            ListHit {
+                list: list.into(),
+                rows,
+            },
+            shifted,
+        ),
         bar,
     )
+}
+
+/// A canvas for a partly scrolled `list`'s rows: its area and one row more, in `base`.
+fn shifted_canvas(list: Rect, base: Style) -> Canvas {
+    let area = Rect {
+        height: list.height + 1,
+        ..list
+    };
+    let mut c = Canvas::new(area);
+    c.set_style(area, base);
+    c
+}
+
+fn shifted_list(c: &Canvas, list: Rect, base: Style, frac: f32) -> ShiftedList {
+    ShiftedList {
+        area: list.into(),
+        base,
+        rows: c.runs(base),
+        frac,
+    }
 }
 
 struct Styles {

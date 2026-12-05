@@ -151,9 +151,20 @@ impl SideLayout {
             if n < region.first || n >= region.first + region.rows {
                 continue;
             }
-            let k = n - region.first;
+            let mut k = n - region.first;
+            // A pixel-scrolled list's rows sit `shift` px higher than its row grid: the row under
+            // `p` counts from where the list's rows start in the region.
+            let (skip, shift) = match region.kind {
+                RegionKind::Tree { shift, .. } | RegionKind::SearchList { shift } => (0, shift),
+                RegionKind::FileHistory { shift, .. } | RegionKind::GitHistory { shift, .. } if k >= 2 => (2, shift),
+                _ => (0, 0),
+            };
+            if shift > 0 {
+                let within = f32::from(p.y - self.body_top) - ROW_H * (region.first + skip) as f32 + f32::from(shift);
+                k = skip + (within / ROW_H).floor().max(0.) as usize;
+            }
             return match region.kind {
-                RegionKind::Tree { scroll, count } if scroll + k < count => MouseTarget::ExplorerRow(scroll + k),
+                RegionKind::Tree { scroll, count, .. } if scroll + k < count => MouseTarget::ExplorerRow(scroll + k),
                 RegionKind::Tree { .. } => blank(),
                 RegionKind::Scm | RegionKind::Tools | RegionKind::ReviewBody => blank(),
                 RegionKind::ReviewFiles => MouseTarget::SidePanel(SideHit::Review(Some(ReviewPart::Elsewhere))),
@@ -161,7 +172,7 @@ impl SideLayout {
                     MouseTarget::SidePanel(SideHit::Review(Some(ReviewPart::ConvList(Some((top + k / 2, len))))))
                 }
                 RegionKind::ReviewConv { .. } => blank(),
-                RegionKind::SearchList => search(Some(k)),
+                RegionKind::SearchList { .. } => search(Some(k)),
                 RegionKind::FileHistory { .. } | RegionKind::GitHistory { .. } if k == 0 => {
                     if matches!(region.kind, RegionKind::FileHistory { .. }) {
                         MouseTarget::FileHistoryDivider
@@ -171,8 +182,10 @@ impl SideLayout {
                 }
                 RegionKind::FileHistory { .. } if k == 1 => MouseTarget::FileHistoryHeader,
                 RegionKind::GitHistory { .. } if k == 1 => MouseTarget::HistoryHeader,
-                RegionKind::FileHistory { top, len } if top + k - 2 < len => MouseTarget::FileHistoryRow(top + k - 2),
-                RegionKind::GitHistory { top, len } if top + k - 2 < len => MouseTarget::HistoryRow(top + k - 2),
+                RegionKind::FileHistory { top, len, .. } if top + k - 2 < len => {
+                    MouseTarget::FileHistoryRow(top + k - 2)
+                }
+                RegionKind::GitHistory { top, len, .. } if top + k - 2 < len => MouseTarget::HistoryRow(top + k - 2),
                 RegionKind::FileHistory { .. } | RegionKind::GitHistory { .. } => blank(),
             };
         }
@@ -180,27 +193,51 @@ impl SideLayout {
     }
 }
 
+/// A pixel-scrolled list's offset in whole pixels, for its `Region`'s hit test.
+pub(crate) fn shift_px(frac: f32) -> u16 {
+    (frac * ROW_H).round() as u16
+}
+
+/// The column a pixel-scrolled list's rows go in: it sits `frac` of a row (`row_h` px) up inside
+/// the list's clipped container, and the model gave one more row for the bottom. `frac` 0 leaves
+/// it where it is.
+pub(crate) fn shifted_rows(frac: f32, row_h: f32) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w_full()
+        .relative()
+        .top(px(-row_h * frac))
+}
+
 /// What a band of body rows holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionKind {
-    /// The Explorer's tree: its first visible row and how many rows it has.
+    /// The Explorer's tree: its first visible row, how many rows it has and how many pixels
+    /// (whole) a pixel wheel has scrolled it up past that row.
     Tree {
         scroll: usize,
         count: usize,
+        shift: u16,
     },
     /// A history section: divider, header, then its list from `top` (of `len` rows).
     FileHistory {
         top: usize,
         len: usize,
+        shift: u16,
     },
     GitHistory {
         top: usize,
         len: usize,
+        shift: u16,
     },
     /// Source Control's list (and its note).
     Scm,
     /// The Search view's results list (under its header rows).
-    SearchList,
+    SearchList {
+        shift: u16,
+    },
     /// The Tools view's rows.
     Tools,
     /// The Code Review panel under its summary lines: where its dividers' drags are measured.
@@ -380,13 +417,28 @@ pub fn side_panel(
             RegionKind::Tree {
                 scroll: explorer.scroll,
                 count: explorer.count,
+                shift: shift_px(explorer.frac),
             },
         );
         if let Some(h) = &explorer.file_history {
-            put(h.height, RegionKind::FileHistory { top: h.top, len: h.len });
+            put(
+                h.height,
+                RegionKind::FileHistory {
+                    top: h.top,
+                    len: h.len,
+                    shift: shift_px(h.frac),
+                },
+            );
         }
         if let Some(h) = &explorer.history {
-            put(h.height, RegionKind::GitHistory { top: h.top, len: h.len });
+            put(
+                h.height,
+                RegionKind::GitHistory {
+                    top: h.top,
+                    len: h.len,
+                    shift: shift_px(h.frac),
+                },
+            );
         }
         explorer_view(theme, explorer, layout.cols, cx)
     } else if let Some(scm) = scm {
@@ -399,7 +451,11 @@ pub fn side_panel(
             state.regions[1] = Some(Region {
                 first: scm.list_rows,
                 rows: h.height,
-                kind: RegionKind::GitHistory { top: h.top, len: h.len },
+                kind: RegionKind::GitHistory {
+                    top: h.top,
+                    len: h.len,
+                    shift: shift_px(h.frac),
+                },
             });
         }
         scm_view(theme, scm, layout.cols, cx)
@@ -413,7 +469,9 @@ pub fn side_panel(
                 search.warning.is_some(),
             ),
             rows: search.list_rows,
-            kind: RegionKind::SearchList,
+            kind: RegionKind::SearchList {
+                shift: shift_px(search.frac),
+            },
         });
         search_view(theme, search, &fields, cx)
     } else if let Some(tools) = tools {
@@ -581,7 +639,7 @@ impl Region {
             RegionKind::FileHistory { .. } => (ScrollTarget::FileHistory, 2),
             RegionKind::GitHistory { .. } => (ScrollTarget::History, 2),
             RegionKind::Scm => (ScrollTarget::Side(SidePanel::SourceControl), 0),
-            RegionKind::SearchList => (ScrollTarget::Side(SidePanel::Search), 0),
+            RegionKind::SearchList { .. } => (ScrollTarget::Side(SidePanel::Search), 0),
             RegionKind::Tools => (ScrollTarget::Side(SidePanel::Tools), 0),
             RegionKind::ReviewFiles => (ScrollTarget::Side(SidePanel::Review), 0),
             RegionKind::ReviewConv { .. } | RegionKind::ReviewBody => return None,
@@ -673,9 +731,12 @@ fn explorer_view(theme: &Theme, explorer: SideExplorer, cols: u16, cx: &mut Cont
         .w_full()
         .h(px(ROW_H * explorer.tree_rows as f32))
         .overflow_hidden();
+    // A pixel wheel's partly scrolled first row: the rows sit that far up (one more is below).
+    let mut inner = shifted_rows(explorer.frac, ROW_H);
     for row in &explorer.rows {
-        list = list.child(explorer_row(theme, row, explorer.focused, cx));
+        inner = inner.child(explorer_row(theme, row, explorer.focused, cx));
     }
+    list = list.child(inner);
     let mut body = div().flex().flex_col().flex_1().min_h_0().child(header).child(list);
     if let Some(h) = &explorer.file_history {
         body = body.child(history_section(theme, h, true, cols, cx));
@@ -789,9 +850,11 @@ fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &m
                 .child(note.clone()),
         );
     }
+    let mut rows = shifted_rows(h.frac, ROW_H);
     for row in &h.rows {
-        list = list.child(history_row(theme, row, h.focused, file, cols, cx));
+        rows = rows.child(history_row(theme, row, h.focused, file, cols, cx));
     }
+    list = list.child(rows);
     div()
         .flex()
         .flex_col()
@@ -946,9 +1009,11 @@ fn scm_view(theme: &Theme, scm: SideScm, cols: u16, cx: &mut Context<Root>) -> A
                 .child(note),
         );
     }
+    let mut rows = shifted_rows(scm.frac, ROW_H);
     for row in &scm.rows {
-        list = list.child(scm_row(theme, row, scm.focused, cx));
+        rows = rows.child(scm_row(theme, row, scm.focused, cx));
     }
+    list = list.child(rows);
     let mut body = div().flex().flex_col().flex_1().min_h_0().child(branch).child(list);
     if let Some(h) = &scm.history {
         body = body.child(history_section(theme, h, false, cols, cx));
@@ -1298,6 +1363,56 @@ mod tests {
     }
 
     #[test]
+    fn target_at_counts_a_pixel_scrolled_lists_rows_from_where_they_are_drawn() {
+        let layout = layout();
+        let region = |first, rows, kind| Some(Region { first, rows, kind });
+        let state = SideState {
+            layout,
+            panel: SidePanel::Explorer,
+            regions: [
+                region(
+                    0,
+                    10,
+                    RegionKind::Tree {
+                        scroll: 5,
+                        count: 40,
+                        shift: 10,
+                    },
+                ),
+                region(
+                    10,
+                    6,
+                    RegionKind::GitHistory {
+                        top: 2,
+                        len: 20,
+                        shift: 10,
+                    },
+                ),
+                None,
+                None,
+                None,
+                None,
+            ],
+        };
+        let y = |n: f32| px(59. + ROW_H * n);
+        let at = |n: f32| layout.target_at(gpui::point(px(100.), y(n)), &state);
+        // The first drawn row is 10 px up: row 5's last ROW_H - 10 px are at the top.
+        assert_eq!(at(0.), MouseTarget::ExplorerRow(5));
+        assert_eq!(
+            layout.target_at(gpui::point(px(100.), px(59. + ROW_H - 9.)), &state),
+            MouseTarget::ExplorerRow(6)
+        );
+        // A history's divider and header don't shift; its rows do.
+        assert_eq!(at(10.), MouseTarget::HistoryDivider);
+        assert_eq!(at(11.), MouseTarget::HistoryHeader);
+        assert_eq!(at(12.), MouseTarget::HistoryRow(2));
+        assert_eq!(
+            layout.target_at(gpui::point(px(100.), px(59. + ROW_H * 13. - 9.)), &state),
+            MouseTarget::HistoryRow(3)
+        );
+    }
+
+    #[test]
     fn target_at_finds_history_dividers_headers_and_rows() {
         let layout = layout();
         let state = SideState {
@@ -1307,17 +1422,29 @@ mod tests {
                 Some(Region {
                     first: 0,
                     rows: 10,
-                    kind: RegionKind::Tree { scroll: 0, count: 4 },
+                    kind: RegionKind::Tree {
+                        scroll: 0,
+                        count: 4,
+                        shift: 0,
+                    },
                 }),
                 Some(Region {
                     first: 10,
                     rows: 4,
-                    kind: RegionKind::FileHistory { top: 0, len: 1 },
+                    kind: RegionKind::FileHistory {
+                        top: 0,
+                        len: 1,
+                        shift: 0,
+                    },
                 }),
                 Some(Region {
                     first: 14,
                     rows: 6,
-                    kind: RegionKind::GitHistory { top: 3, len: 9 },
+                    kind: RegionKind::GitHistory {
+                        top: 3,
+                        len: 9,
+                        shift: 0,
+                    },
                 }),
                 None,
                 None,
@@ -1405,7 +1532,11 @@ mod tests {
                 Some(Region {
                     first: 0,
                     rows: 10,
-                    kind: RegionKind::Tree { scroll: 5, count: 7 },
+                    kind: RegionKind::Tree {
+                        scroll: 5,
+                        count: 7,
+                        shift: 0,
+                    },
                 }),
                 None,
                 None,
@@ -1435,12 +1566,20 @@ mod tests {
                 Some(Region {
                     first: 0,
                     rows: 10,
-                    kind: RegionKind::Tree { scroll: 0, count: 40 },
+                    kind: RegionKind::Tree {
+                        scroll: 0,
+                        count: 40,
+                        shift: 0,
+                    },
                 }),
                 Some(Region {
                     first: 10,
                     rows: 4,
-                    kind: RegionKind::FileHistory { top: 0, len: 9 },
+                    kind: RegionKind::FileHistory {
+                        top: 0,
+                        len: 9,
+                        shift: 0,
+                    },
                 }),
                 Some(Region {
                     first: 14,

@@ -255,6 +255,12 @@ impl Palette {
         }
     }
 
+    /// The first row shown and the last such top (what a pixel wheel carries a fraction over).
+    pub fn scroll_extent(&self) -> (usize, usize) {
+        let max = self.rows.len().saturating_sub(self.height.max(1));
+        (self.scroll.min(max), max)
+    }
+
     pub fn scroll_by(&mut self, delta: isize) {
         let mut l = ListScroll {
             top: self.scroll,

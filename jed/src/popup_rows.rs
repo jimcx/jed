@@ -680,9 +680,12 @@ pub fn hover_content(popup: &mut hover::Popup, mut rows_of: impl FnMut(&str, boo
 
 /// A list popup's content (completion, code actions): its rows, the first shown and whether
 /// rows are cut above / below.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ListContent {
     pub chrome: Chrome,
+    /// The fraction of a row the first is scrolled up (a pixel wheel, `App::list_frac`); `rows`
+    /// has one more while it is above 0.
+    pub frac: f32,
     pub rows: Vec<ListRow>,
     pub top: usize,
     pub more_above: bool,
@@ -695,14 +698,21 @@ pub fn completion_content(
     filter: &mut Filter,
     rope: &Rope,
     head: ByteIdx,
+    frac: f32,
 ) -> Option<ListContent> {
     if popup.shown.is_empty() {
         return None;
     }
     let count = popup.shown.len().min(completion::MAX_ROWS);
     popup.fit(count);
+    // Partly scrolled: one more row below, the offset counting only while the list scrolls.
+    let frac = if frac > 0.0 && popup.shown.len() > count {
+        frac
+    } else {
+        0.0
+    };
     let mut rows = Vec::new();
-    for r in 0..count {
+    for r in 0..count + usize::from(frac > 0.0) {
         let Some(&index) = popup.shown.get(popup.top + r) else {
             break;
         };
@@ -711,10 +721,11 @@ pub fn completion_content(
     }
     Some(ListContent {
         chrome: SUGGEST,
+        frac,
         rows,
         top: popup.top,
         more_above: popup.top > 0,
-        more_below: popup.top + count < popup.shown.len(),
+        more_below: popup.top + count + usize::from(frac > 0.0) < popup.shown.len(),
     })
 }
 
@@ -736,6 +747,7 @@ pub fn code_actions_content(popup: &mut code_action::Popup) -> Option<ListConten
     }
     Some(ListContent {
         chrome: ACTIONS,
+        frac: 0.0,
         rows,
         top: popup.top,
         more_above: popup.top > 0,

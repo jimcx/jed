@@ -5,7 +5,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::config::ConfigEvent;
-use super::mouse::ScrollKey;
+use super::mouse::ListSurface;
 use super::{App, AppEvent};
 use crate::config::keymap::KeyCombo;
 use crate::keys::KeysView;
@@ -127,7 +127,7 @@ impl App {
         }
         match a.kind {
             PointerKind::Wheel { y, .. } if y != 0.0 => {
-                let delta = self.wheel_frac.take(ScrollKey::Keys, 0.0, y).1;
+                let delta = self.list_wheel(ListSurface::Keys, y);
                 if let Some(view) = &mut self.keys {
                     view.scroll_by(delta);
                 }

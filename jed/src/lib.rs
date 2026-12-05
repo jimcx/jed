@@ -804,8 +804,8 @@ pub mod gui {
     pub use crate::app::MarkdownView;
     pub use crate::app::{
         ActivityItem, App, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent,
-        GroupContentFrame, GroupHits, GroupLayout, GroupLayouts, GroupRows, HoverPop, ListPop, Mode, PanelPoint,
-        PeekPop, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TabTipPop, Wake,
+        GroupContentFrame, GroupHits, GroupLayout, GroupLayouts, GroupRows, HoverPop, ListPop, ListSurface, Mode,
+        PanelPoint, PeekPop, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TabTipPop, Wake,
     };
     pub use crate::app::{TabDrop, can_dock};
     pub use crate::buffer::Buffer;

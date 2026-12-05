@@ -4,7 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::App;
-use super::mouse::ScrollKey;
+use super::mouse::ListSurface;
 use crate::cheatsheet::CheatSheet;
 use crate::command::Command;
 use crate::mouse_target::{Button, MouseAction, MouseTarget, OverlayPart, PointerKind};
@@ -55,7 +55,7 @@ impl App {
         }
         match a.kind {
             PointerKind::Wheel { y, .. } if y != 0.0 => {
-                let delta = self.wheel_frac.take(ScrollKey::CheatSheet, 0.0, y).1;
+                let delta = self.list_wheel(ListSurface::CheatSheet, y);
                 if let Some(sheet) = &mut self.cheat_sheet {
                     sheet.scroll_by(delta);
                 }

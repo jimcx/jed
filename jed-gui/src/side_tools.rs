@@ -10,7 +10,8 @@ use crate::side::{ROW_H, ROW_PR, colors};
 
 /// The Tools view's body: a row per tool.
 pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> AnyElement {
-    let mut list = div().flex().flex_col().flex_1().min_h_0().w_full().overflow_hidden();
+    let list = div().flex().flex_col().flex_1().min_h_0().w_full().overflow_hidden();
+    let mut rows = crate::side::shifted_rows(tools.frac, ROW_H);
     for (i, row) in tools.rows.iter().enumerate() {
         let fill: &[&str] = if row.selected && tools.focused {
             &["list.active"]
@@ -71,7 +72,7 @@ pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> An
             el = el.child(badge);
         }
         let over = MouseTarget::SidePanel(SideHit::Tools(Some(Some(key.clone()))));
-        list = list.child(
+        rows = rows.child(
             el.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
@@ -91,5 +92,5 @@ pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> An
             })),
         );
     }
-    list.into_any_element()
+    list.child(rows).into_any_element()
 }

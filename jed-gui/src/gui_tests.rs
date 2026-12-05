@@ -1640,7 +1640,7 @@ fn gui_g_wheel_scrolls_search_results_and_the_bar_drags(cx: &mut TestAppContext)
         })
     };
     assert_eq!(top(&root, &cx), 0);
-    let region = region_of(&root, &cx, |k| matches!(k, side::RegionKind::SearchList));
+    let region = region_of(&root, &cx, |k| matches!(k, side::RegionKind::SearchList { .. }));
     let list = row_point(&root, &cx, region.first + 2);
     root.update_in(&mut cx, |r, _, cx| r.side_wheel(0., -12., list, cx));
     cx.run_until_parked();
@@ -6666,4 +6666,169 @@ fn gui_smooth_scroll_c_a_shell_drag_selects_the_drawn_rows(cx: &mut TestAppConte
     release(&mut cx, to);
     let sel = sel.expect("the drag selects");
     assert_eq!(sel.head.0, sel.anchor.0 + 3, "{sel:?}");
+}
+
+/// A pixel delta over the Explorer scrolls it by exactly that, the tree draws one more row and a
+/// click lands on the row drawn under the pointer.
+#[gpui::test]
+fn gui_smooth_scroll_d_the_explorer_follows_pixel_deltas_and_clicks_hit_the_drawn_row(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = many_files(cx, 120);
+    until(&root, &mut cx, |a| a.explorer.row_count() == 120);
+    cx.run_until_parked();
+    let s = side_state(&root, &cx);
+    let row_h = crate::side::ROW_H;
+    let at = point(s.layout.left + gpui::px(60.), s.layout.body_top + gpui::px(row_h * 3.));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), gpui::px(-row_h * 2.5))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (scroll, frac, drawn) = root.update(&mut cx, |r, _| {
+        let v = r.app.side_explorer(s.layout.rows);
+        (r.app.explorer.scroll, v.frac, v.rows.len())
+    });
+    assert_eq!(scroll, 2);
+    assert!((frac - 0.5).abs() < 0.01, "half a row: {frac}");
+    assert!(drawn > 1);
+    // The first drawn row (2) is half up: its lower half is under the body's top edge, the
+    // next row starts half a row below it.
+    let state = side_state(&root, &cx);
+    let top = state.layout.body_top;
+    let selected = |root: &Entity<Root>, cx: &VisualTestContext| {
+        root.read_with(cx, |r, _| r.app.explorer.selected.clone().unwrap())
+    };
+    click_at(&mut cx, point(at.x, top + gpui::px(row_h * 0.25)));
+    let first = selected(&root, &cx);
+    click_at(&mut cx, point(at.x, top + gpui::px(row_h * 0.75)));
+    let second = selected(&root, &cx);
+    let rows = root.read_with(&cx, |r, _| {
+        r.app
+            .explorer
+            .rows()
+            .iter()
+            .map(|r| r.entry.path.clone())
+            .collect::<Vec<_>>()
+    });
+    let at_row = |p: &std::path::PathBuf| rows.iter().position(|r| r == p).unwrap();
+    assert_eq!(at_row(&first), 2);
+    assert_eq!(at_row(&second), 3, "{first:?} {second:?}");
+}
+
+/// A pixel delta over the palette scrolls its list by that many pixels, with one more row drawn.
+#[gpui::test]
+fn gui_smooth_scroll_d_the_palette_follows_pixel_deltas(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    run(&root, &mut cx, Command::ShowCommands);
+    let boxed = piece_bounds(&root, &cx, crate::overlay::Piece::Palette);
+    let row = crate::style::UI_ROW_H;
+    cx.simulate_event(gpui::ScrollEvent {
+        position: boxed.origin + point(gpui::px(10.), gpui::px(10.)),
+        delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), gpui::px(-row * 1.5))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let v = palette_view(&root, &mut cx);
+    assert_eq!(root.read_with(&cx, |r, _| r.app.palette.as_ref().unwrap().scroll), 1);
+    assert!((v.frac - 0.5).abs() < 0.01, "half a row: {}", v.frac);
+    assert_eq!(v.rows.len(), 15, "the 14 rows and the partly visible one");
+    assert_eq!(v.rows[0].index, 1);
+    // Typing filters: the offset is gone.
+    type_in(&root, &mut cx, "Keyboard Cheat");
+    assert_eq!(palette_view(&root, &mut cx).frac, 0.0);
+}
+
+/// A pixel delta over Search's results shifts the list (the model draws one more row), and a click
+/// lands on the row drawn under the pointer.
+#[gpui::test]
+fn gui_smooth_scroll_d_search_results_follow_pixel_deltas_and_clicks_hit_the_drawn_row(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..80 {
+        std::fs::write(dir.path().join(format!("m{i:02}.txt")), "foo\n").unwrap();
+    }
+    let (root, mut cx) = open_dir(cx, dir.path(), &dir.path().join("m00.txt"));
+    run(&root, &mut cx, Command::FindInFiles);
+    cx.simulate_input("foo");
+    until(&root, &mut cx, |a| {
+        a.search.as_ref().is_some_and(|r| r.done && r.total == 80) && a.search_view.deadline().is_none()
+    });
+    cx.run_until_parked();
+    let region = region_of(&root, &cx, |k| matches!(k, side::RegionKind::SearchList { .. }));
+    let list = row_point(&root, &cx, region.first + 2);
+    let row_h = ROW_H;
+    cx.simulate_event(gpui::ScrollEvent {
+        position: list,
+        delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), gpui::px(-row_h * 2.5))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (top, frac) = root.update(&mut cx, |r, _| {
+        let rows = r.side.unwrap().layout.rows;
+        (r.app.side_search(rows).scroll, r.app.side_search(rows).frac)
+    });
+    assert_eq!(top, 2);
+    assert!((frac - 0.5).abs() < 0.01, "half a row: {frac}");
+    // The region knows the offset: a point 0.75 rows into the list is the second drawn row.
+    let region = region_of(&root, &cx, |k| matches!(k, side::RegionKind::SearchList { .. }));
+    assert!(matches!(region.kind, side::RegionKind::SearchList { shift } if shift == 11));
+    let s = side_state(&root, &cx);
+    let at = point(
+        s.layout.left + gpui::px(60.),
+        s.layout.body_top + gpui::px(row_h * (region.first as f32 + 0.75)),
+    );
+    click_at(&mut cx, at);
+    let selected = root.read_with(&cx, |r, _| {
+        r.app
+            .search
+            .as_ref()
+            .and_then(|results| r.app.search_view.selected_row(results))
+    });
+    assert_eq!(selected, Some(3), "the row drawn there, not the unshifted grid's row 2");
+}
+
+/// A pixel delta over the Problems list shifts it, and a click selects the problem drawn there.
+#[gpui::test]
+fn gui_smooth_scroll_d_problems_follow_pixel_deltas_and_clicks_hit_the_drawn_row(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let text: String = (0..80).map(|i| format!("line {i}\n")).collect();
+    let (root, mut cx, _dir) = open(cx, &text);
+    root.update_in(&mut cx, |r, _, cx| {
+        r.app.demo_many_diagnostics(60);
+        r.turn(cx);
+    });
+    run(&root, &mut cx, Command::ToggleProblems);
+    cx.run_until_parked();
+    let state = root.read_with(&cx, |r, _| r.panel.clone()).expect("the panel painted");
+    let list = state.view.list.clone().expect("the problems list").list;
+    let lh = state.metrics.line_height;
+    let x = state.origin.x + state.metrics.advance * 12.;
+    let y = |rows: f32| state.origin.y + lh * (f32::from(list.y) + rows);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(x, y(2.5)),
+        delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), -lh * 2.5)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let state = root.read_with(&cx, |r, _| r.panel.clone()).unwrap();
+    let shift = state
+        .view
+        .list_shift
+        .as_ref()
+        .expect("the partly scrolled list is drawn apart");
+    assert!((shift.frac - 0.5).abs() < 0.01, "half a row: {}", shift.frac);
+    assert_eq!(shift.rows.len(), usize::from(list.height) + 1, "one more row");
+    // The first drawn row is the third (top 2) half up: 0.75 rows into the list is the next one.
+    click_at(&mut cx, point(x, y(0.75)));
+    let line = root.update(&mut cx, |r, _| {
+        let (buf, view) = r.app.active_mut().unwrap();
+        jed::gui::pos::line_of(&buf.rope, view.selections.primary().head)
+    });
+    assert_eq!(line, 2, "row 3 is the problem on line 2 (row 0 is the file)");
 }

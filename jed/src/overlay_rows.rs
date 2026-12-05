@@ -120,24 +120,27 @@ pub struct PaletteRowView {
 
 /// The open palette as content: its input, hint and the visible rows (from its scroll). The
 /// frontend sizes and places the box itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PaletteView {
     pub field: FieldText,
     pub placeholder: &'static str,
     pub hint: Option<String>,
+    /// The fraction of a row the first one is scrolled up (a pixel wheel, `App::list_frac`); with
+    /// it `rows` has one more.
+    pub frac: f32,
     pub rows: Vec<PaletteRowView>,
 }
 
 /// The palette's content with room for `max_rows` list rows, its list fitted (the scroll clamped,
-/// the page size set).
-pub fn palette_view(p: &mut Palette, max_rows: u16) -> PaletteView {
+/// the page size set), with one more row when the first is scrolled up by `frac` of a row.
+pub fn palette_view(p: &mut Palette, max_rows: u16, frac: f32) -> PaletteView {
     p.fit(max_rows);
     let rows = p
         .rows
         .iter()
         .enumerate()
         .skip(p.scroll)
-        .take(usize::from(max_rows))
+        .take(usize::from(max_rows) + usize::from(frac > 0.0))
         .map(|(index, r)| PaletteRowView {
             index,
             label: runs(&r.label, &r.label_hits),
@@ -150,6 +153,7 @@ pub fn palette_view(p: &mut Palette, max_rows: u16) -> PaletteView {
         field: field_text(&p.field),
         placeholder: palette_placeholder(p),
         hint: p.hint.clone(),
+        frac,
         rows,
     }
 }
@@ -191,10 +195,12 @@ pub struct CheatColumn {
 
 /// The open cheat sheet as content: its columns' visible lines (from the scroll, as many as the
 /// box's inner height allows). The frontend draws the box and its bar.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CheatView {
     /// `CHEAT_TITLE`, for the frontend's frame.
     pub title: &'static str,
+    /// The fraction of a line the first is scrolled up (a pixel wheel); each column has one more.
+    pub frac: f32,
     pub columns: Vec<CheatColumn>,
 }
 
@@ -296,7 +302,7 @@ pub struct KeysRowView {
 
 /// The open Keyboard Shortcuts view as content: the search line's text and the visible rows. The
 /// frontend lays out the box, its columns and its bar.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct KeysPane {
     /// `KEYS_TITLE`, `KEYS_PROMPT` and `KEYS_EMPTY`, for the frontend's box.
     pub title: &'static str,
@@ -304,6 +310,8 @@ pub struct KeysPane {
     pub empty: &'static str,
     pub query: String,
     pub record: bool,
+    /// The fraction of a row the first is scrolled up (a pixel wheel); `rows` has one more.
+    pub frac: f32,
     pub rows: Vec<KeysRowView>,
 }
 
@@ -316,14 +324,19 @@ impl KeysPane {
 
 /// The view's content with room for `max_rows` rows, fitted (the scroll clamped, the page size
 /// set).
-pub fn keys_pane(view: &mut KeysView, max_rows: usize) -> KeysPane {
+pub fn keys_pane(view: &mut KeysView, max_rows: usize, frac: f32) -> KeysPane {
     view.fit(max_rows);
+    let frac = if frac > 0.0 && view.rows.len() > max_rows {
+        frac
+    } else {
+        0.0
+    };
     let rows = view
         .rows
         .iter()
         .enumerate()
         .skip(view.top)
-        .take(max_rows)
+        .take(max_rows + usize::from(frac > 0.0))
         .map(|(index, r)| KeysRowView {
             index,
             key: r.key.clone(),
@@ -339,6 +352,7 @@ pub fn keys_pane(view: &mut KeysView, max_rows: usize) -> KeysPane {
         empty: KEYS_EMPTY,
         query: view.query.clone(),
         record: view.record,
+        frac,
         rows,
     }
 }

@@ -108,6 +108,61 @@ impl WheelFrac {
     }
 }
 
+/// A list a pixel frontend scrolls by fractions of a row (`App::list_frac`): the surfaces whose
+/// row models keep a whole `top` and whose sub-row offset the core keeps here instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListSurface {
+    /// The side panel's list (Explorer tree, Search results, Source Control, Tools).
+    Side,
+    History,
+    FileHistory,
+    /// The bottom panel's Problems or Locations list.
+    Panel,
+    Palette,
+    CheatSheet,
+    Keys,
+    Completion,
+}
+
+impl ListSurface {
+    fn key(self) -> ScrollKey {
+        match self {
+            Self::Side => ScrollKey::Side,
+            Self::History => ScrollKey::History,
+            Self::FileHistory => ScrollKey::FileHistory,
+            Self::Panel => ScrollKey::Panel,
+            Self::Palette => ScrollKey::Palette,
+            Self::CheatSheet => ScrollKey::CheatSheet,
+            Self::Keys => ScrollKey::Keys,
+            Self::Completion => ScrollKey::Completion,
+        }
+    }
+}
+
+/// Each list's sub-row offset after a pixel wheel, with the top row it was stored at: it counts
+/// only while the list's top is still that row (any command, key move, reveal or filter that
+/// moved it drops the offset) and the list isn't at its last page.
+#[derive(Debug, Default)]
+pub(super) struct ListFracs {
+    at: HashMap<ScrollKey, (f32, usize)>,
+}
+
+impl ListFracs {
+    /// The offset of `key`'s list whose top is `top` of at most `max_top`.
+    /// A stale entry (the top moved, or the last page) is dropped, so it can't come back to life
+    /// if the top later returns to that row.
+    fn get(&mut self, key: ScrollKey, top: usize, max_top: usize) -> f32 {
+        match self.at.get(&key) {
+            Some(&(frac, at)) if at == top && top < max_top => frac,
+            Some(_) => {
+                self.at.remove(&key);
+                0.0
+            }
+            None => 0.0,
+        }
+    }
+}
+
 /// The (anchor, head) of a word-wise drag in an editor: the anchor word `anchor` stays selected
 /// and the far end is the end (forwards) or start (backwards) of the word under `at`.
 fn round_word_drag(rope: &Rope, anchor: (ByteIdx, ByteIdx), at: ByteIdx) -> (ByteIdx, ByteIdx) {
@@ -958,6 +1013,88 @@ impl App {
         }
     }
 
+    /// The list surface and bar target a pixel wheel over `target` scrolls by fractions: the
+    /// side panel's list (not the Code Review panel's regions), a history section, the bottom
+    /// panel's Problems or Locations.
+    fn list_surface(&self, target: &MouseTarget) -> Option<(ListSurface, ScrollTarget)> {
+        use MouseTarget as T;
+        let side = |p: SidePanel| (p != SidePanel::Review).then_some((ListSurface::Side, ScrollTarget::Side(p)));
+        let panel = |t: PanelTab| match t {
+            PanelTab::Task(_) => None,
+            t => Some((ListSurface::Panel, ScrollTarget::Panel(t))),
+        };
+        match target {
+            T::HistoryRow(_) | T::HistoryHeader => Some((ListSurface::History, ScrollTarget::History)),
+            T::FileHistoryRow(_) | T::FileHistoryHeader => Some((ListSurface::FileHistory, ScrollTarget::FileHistory)),
+            T::ExplorerRow(_) | T::SidePanel(_) => side(self.ui.side_panel),
+            T::Panel(_) | T::PanelTab(_) | T::PanelTabClose(_) | T::PanelBorder => panel(self.ui.panel_tab),
+            T::ScrollBar(bar) => match bar.target {
+                ScrollTarget::Side(p) => side(p),
+                ScrollTarget::Panel(t) => panel(t),
+                ScrollTarget::History => Some((ListSurface::History, ScrollTarget::History)),
+                ScrollTarget::FileHistory => Some((ListSurface::FileHistory, ScrollTarget::FileHistory)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Where `surface`'s list is: its top row and the last top (`None` when it isn't shown).
+    fn list_extent(&mut self, surface: ListSurface) -> Option<(usize, usize)> {
+        let target = match surface {
+            ListSurface::Side => ScrollTarget::Side(self.ui.side_panel),
+            ListSurface::History => ScrollTarget::History,
+            ListSurface::FileHistory => ScrollTarget::FileHistory,
+            ListSurface::Panel => ScrollTarget::Panel(self.ui.panel_tab),
+            ListSurface::CheatSheet => ScrollTarget::CheatSheet,
+            ListSurface::Keys => ScrollTarget::Keys,
+            ListSurface::Palette => return self.palette.as_ref().map(|p| p.scroll_extent()),
+            ListSurface::Completion => return self.completion.popup.as_ref().map(|p| p.scroll_extent()),
+        };
+        if matches!(
+            target,
+            ScrollTarget::Side(SidePanel::Review) | ScrollTarget::Panel(PanelTab::Task(_))
+        ) {
+            return None;
+        }
+        self.with_scrollable(target, |s| {
+            let s = s.scroll();
+            (s.top.min(s.max_top), s.max_top)
+        })
+    }
+
+    /// The fraction of a row `surface`'s first row is scrolled up by a pixel wheel (`0` in the
+    /// terminal UI, after any move of the list's top, and on its last page): a pixel frontend
+    /// draws the rows that far up, with one more row below.
+    pub fn list_frac(&mut self, surface: ListSurface) -> f32 {
+        if !self.gui {
+            return 0.0;
+        }
+        match self.list_extent(surface) {
+            Some((top, max)) => self.list_fracs.get(surface.key(), top, max),
+            None => 0.0,
+        }
+    }
+
+    /// A wheel of `dy` lines over `surface`'s list: the whole rows to scroll by (the list's own
+    /// `scroll_by` applies them, keeping its clamping), with the rest kept as `list_frac`. Without
+    /// a pixel frontend, or for a list that isn't shown, the whole rows of `WheelFrac`.
+    pub(super) fn list_wheel(&mut self, surface: ListSurface, dy: f32) -> isize {
+        let key = surface.key();
+        let extent = if self.gui && dy != 0.0 {
+            self.list_extent(surface)
+        } else {
+            None
+        };
+        let Some((top, max)) = extent else {
+            return self.wheel_frac.take(key, 0.0, dy).1;
+        };
+        let frac = self.list_fracs.get(key, top, max);
+        let (new, frac) = jtui::scrollbar::carry_frac(top, frac, dy, max);
+        self.list_fracs.at.insert(key, (frac, new));
+        new as isize - top as isize
+    }
+
     /// Scrolls the surface under `target` by `dx` columns and `dy` rows in fractional lines. The
     /// whole rows go through the whole-row dispatcher [`Self::wheel`]; a group's whole columns
     /// to `scroll_group_columns`; the fraction waits for the next event (`WheelFrac`). A pixel
@@ -974,6 +1111,16 @@ impl App {
         } else {
             dy
         };
+        if self.gui
+            && dy != 0.0
+            && let Some((surface, _)) = self.list_surface(target)
+        {
+            let rows = self.list_wheel(surface, dy);
+            if rows != 0 {
+                self.wheel(target, rows);
+            }
+            return;
+        }
         let (cols, rows) = self.wheel_frac.take(key, dx, dy);
         if cols != 0 {
             match target {
@@ -1548,6 +1695,21 @@ fn alt_click(view: &mut View, at: ByteIdx, range: (ByteIdx, ByteIdx), count: u8)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_fracs_count_only_while_the_top_is_the_stored_one_and_not_on_the_last_page() {
+        let mut f = ListFracs::default();
+        f.at.insert(ScrollKey::Side, (0.5, 3));
+        assert_eq!(f.get(ScrollKey::Side, 3, 10), 0.5);
+        assert_eq!(f.get(ScrollKey::Side, 3, 10), 0.5, "reading doesn't consume it");
+        // The top moved: dropped, and not back when the top returns to the stored row.
+        assert_eq!(f.get(ScrollKey::Side, 4, 10), 0.0);
+        assert_eq!(f.get(ScrollKey::Side, 3, 10), 0.0);
+        // The list shrank so that the top is its last page: no offset.
+        f.at.insert(ScrollKey::Side, (0.5, 3));
+        assert_eq!(f.get(ScrollKey::Side, 3, 3), 0.0);
+        assert_eq!(f.get(ScrollKey::Palette, 0, 10), 0.0, "another list has its own");
+    }
 
     #[test]
     fn alt_click_removal_keeps_primary_and_newest_on_their_selections() {

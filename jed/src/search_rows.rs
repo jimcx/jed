@@ -135,7 +135,7 @@ pub struct SearchRow {
 }
 
 /// What the Search view shows, in `list_rows` result rows under its header.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SideSearch {
     pub replacing: bool,
     pub details: bool,
@@ -163,6 +163,8 @@ pub struct SideSearch {
     /// All the list's rows.
     pub count: usize,
     pub scroll: usize,
+    /// The fraction of a row the first is scrolled up (a pixel wheel); `rows` has one more.
+    pub frac: f32,
     pub rows: Vec<SearchRow>,
 }
 

@@ -218,6 +218,14 @@ impl crate::scrollbar::Scrollable for TextScroll<'_> {
         self.view.reveal_range = None;
         self.view.reveal_pos = None;
     }
+
+    fn frac(&self) -> f32 {
+        TextScroll::top_frac(self)
+    }
+
+    fn set_top_f(&mut self, top: f32) {
+        TextScroll::set_top_f(self, top);
+    }
 }
 
 impl View {

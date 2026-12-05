@@ -5,7 +5,7 @@
 //! frontend sends what its overlay elements are pressed on through `overlay_pointer`.
 
 use super::App;
-use super::mouse::{Drag, FieldTarget};
+use super::mouse::{Drag, FieldTarget, ListSurface};
 use crate::cheatsheet;
 use crate::layout::ScrollTarget;
 use crate::mouse_target::{Button, DragPoint, MouseAction, MouseTarget, PointerKind};
@@ -26,8 +26,14 @@ impl App {
 
     /// The open palette's content with room for `max_rows` list rows, its list fitted.
     pub fn palette_view(&mut self, max_rows: u16) -> Option<PaletteView> {
+        let frac = self.list_frac(ListSurface::Palette);
         let p = self.palette.as_mut()?;
-        Some(overlay_rows::palette_view(p, max_rows))
+        let frac = if frac > 0.0 && p.rows.len() > usize::from(max_rows) {
+            frac
+        } else {
+            0.0
+        };
+        Some(overlay_rows::palette_view(p, max_rows, frac))
     }
 
     /// The open cheat sheet's content in at most `max_columns` columns with room for
@@ -40,15 +46,20 @@ impl App {
         let rows = cols.iter().map(|c| c.lines.len()).max().unwrap_or(0);
         let sheet = self.cheat_sheet.as_mut()?;
         sheet.fit(visible_rows, rows);
+        let top = sheet.top;
+        // A pixel wheel's partly scrolled first line: one more line below it.
+        let frac = self.list_frac(ListSurface::CheatSheet);
         Some(CheatView {
             title: overlay_rows::CHEAT_TITLE,
-            columns: overlay_rows::cheat_columns(&cols, sheet.top, visible_rows),
+            frac,
+            columns: overlay_rows::cheat_columns(&cols, top, visible_rows + usize::from(frac > 0.0)),
         })
     }
 
     /// The open Keyboard Shortcuts view's content with room for `visible_rows` rows, fitted.
     pub fn keys_pane(&mut self, visible_rows: usize) -> Option<KeysPane> {
-        Some(overlay_rows::keys_pane(self.keys.as_mut()?, visible_rows))
+        let frac = self.list_frac(ListSurface::Keys);
+        Some(overlay_rows::keys_pane(self.keys.as_mut()?, visible_rows, frac))
     }
 
     /// A pointer drag that began on an overlay (its input's selection, a bar's thumb) is in

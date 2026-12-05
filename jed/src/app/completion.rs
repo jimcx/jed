@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use super::hex::ViewEvent;
 use super::lsp::{Pending, Request};
-use super::mouse::ScrollKey;
+use super::mouse::ListSurface;
 use super::{App, AppEvent, Focus, Level};
 use crate::buffer::BufferId;
 use crate::buffer::change::{Assoc, ChangeSet};
@@ -727,7 +727,7 @@ impl App {
         let over = matches!(target, MouseTarget::Completion { .. });
         match a.kind {
             PointerKind::Wheel { y, .. } if over && y != 0.0 => {
-                let delta = self.wheel_frac.take(ScrollKey::Completion, 0.0, y).1;
+                let delta = self.list_wheel(ListSurface::Completion, y);
                 if let Some(p) = &mut self.completion.popup {
                     p.scroll_by(delta);
                 }

@@ -1302,6 +1302,23 @@ impl Scrollable for TerminalScroll<'_> {
     fn set_top(&mut self, top: usize) {
         self.run.set_scrollback_from_top(top);
     }
+
+    fn frac(&self) -> f32 {
+        self.run.scroll_frac()
+    }
+
+    /// A pixel bar's drag: the whole rows through the scrollback, the rest as `scroll_frac`
+    /// (none on the live screen).
+    fn set_top_f(&mut self, top: f32) {
+        let top = top.max(0.0);
+        self.run.set_scrollback_from_top(top.floor() as usize);
+        let frac = if self.run.scrollbar_extent().0 == 0 {
+            0.0
+        } else {
+            (top - top.floor()).min(0.999)
+        };
+        self.run.shared.scroll_frac.store(frac.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// Test hooks (always compiled, `cfg(test)` doesn't cross crates) for how a run was killed, and for

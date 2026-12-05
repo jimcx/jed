@@ -813,6 +813,12 @@ impl Popup {
         self.top = self.top.min(self.shown.len().saturating_sub(rows));
     }
 
+    /// The first row shown and the last such top (what a pixel wheel carries a fraction over).
+    pub fn scroll_extent(&self) -> (usize, usize) {
+        let max = self.shown.len().saturating_sub(self.page());
+        (self.top.min(max), max)
+    }
+
     /// Scrolls the rows (the wheel) without moving the selection.
     pub fn scroll_by(&mut self, delta: isize) {
         let rows = self.page();

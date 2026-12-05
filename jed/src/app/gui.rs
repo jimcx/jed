@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use ratatui::layout::Rect;
 
-use super::mouse::Drag;
+use super::mouse::{Drag, ListSurface};
 use super::mouse_hit::{diff_cell, diff_point_in, hex_point_in, rel_cell, term_point, text_point_at};
 use super::tab_drag::TabDrop;
 use super::{App, AppEvent, Focus, Level, Timer};
@@ -424,9 +424,9 @@ impl App {
                 let scroll = d.scroll();
                 let marks = crate::scrollbar_rows::diff_marks(d);
                 let hscroll = Scroll::columns(&d.scroll_width, d.text_width, d.left_col);
-                (scroll, Some(marks), Some(hscroll), true, false, None, 0.0)
+                (scroll, Some(marks), Some(hscroll), true, false, None, d.top_frac)
             } else if let Some(h) = g.active_hex_mut() {
-                (h.scroll(), None, None, false, false, None, 0.0)
+                (h.scroll(), None, None, false, false, None, h.top_frac)
             } else if let Some(s) = g.active_shell() {
                 (
                     TerminalScroll { run: &s.run }.scroll(),
@@ -435,7 +435,7 @@ impl App {
                     false,
                     true,
                     None,
-                    0.0,
+                    s.run.scroll_frac(),
                 )
             } else {
                 return GroupBarViews::default();
@@ -645,6 +645,7 @@ impl App {
         let tab = self.ui.panel_tab;
         let focused = self.ui.focus == Focus::Panel && self.prompt.is_none() && self.palette.is_none();
         let term_focused = focused && self.cheat_sheet.is_none();
+        let frac = self.list_frac(ListSurface::Panel);
         let files = problems::files(&self.lsp.diagnostics, &self.buffers);
         let dragged = self.scrollbar_dragged();
         let hover = self.ui.scrollbar_hover;
@@ -662,6 +663,7 @@ impl App {
             tab_width: self.settings.tab_width,
             dragged,
             hover,
+            frac,
         };
         Some(panel_view(input, area.into()))
     }
@@ -691,10 +693,19 @@ impl App {
                 thumb: bar.thumb.map(|t| t.contains(along)),
             });
         }
+        // A partly scrolled list also shows the part of one more row below its area.
+        let more = |h: &crate::layout::ListHit| {
+            let below = CellRect {
+                y: h.list.y + h.list.height,
+                height: 1,
+                ..h.list
+            };
+            view.list_shift.is_some() && below.contains(at)
+        };
         let row = view
             .list
             .as_ref()
-            .filter(|h| h.list.contains(at))
+            .filter(|h| h.list.contains(at) || more(h))
             .and_then(|h| h.rows.get((py.saturating_sub(h.list.y)) as usize).cloned());
         let term = match (self.ui.panel_tab, &view.term) {
             (PanelTab::Task(_), Some(_)) => Some(term_point(task_area(view.area.into()), px, py)),
@@ -1067,6 +1078,12 @@ impl App {
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn demo_diagnostics(&mut self) {
+        self.demo_many_diagnostics(2);
+    }
+
+    /// `n` demo warnings (the first an error) on the active file, one per line, for a long
+    /// Problems list.
+    pub fn demo_many_diagnostics(&mut self, n: usize) {
         use crate::buffer::pos::{LspPos, PosEncoding};
         use crate::diagnostics::{Diagnostic, Severity};
         use crate::lsp::ServerId;
@@ -1074,9 +1091,9 @@ impl App {
         let Some(path) = self.active_buffer().map(|b| b.path.clone()) else {
             return;
         };
-        let item = |severity| Item {
-            start: LspPos { line: 0, character: 0 },
-            end: LspPos { line: 0, character: 1 },
+        let item = |severity, line| Item {
+            start: LspPos { line, character: 0 },
+            end: LspPos { line, character: 1 },
             diag: std::sync::Arc::new(Diagnostic {
                 severity,
                 message: "demo".into(),
@@ -1091,9 +1108,20 @@ impl App {
             Published {
                 path,
                 version: None,
-                items: vec![item(Severity::Error), item(Severity::Warning)],
+                items: (0..n)
+                    .map(|i| item(if i == 0 { Severity::Error } else { Severity::Warning }, i as u32))
+                    .collect(),
             },
         );
+        // The open buffer lists them (as a server's publish places them).
+        if let Some(buf) = self
+            .group()
+            .active_tab()
+            .map(|t| t.buffer)
+            .and_then(|id| self.buffers.get_mut(id))
+        {
+            self.lsp.load_diagnostics(buf);
+        }
     }
 
     /// A shell tab in the active editor group, for jed-gui's tests (the command opens one in the
@@ -1862,6 +1890,9 @@ pub struct SideExplorer {
     pub header: String,
     /// The visible rows (`scroll..`), each with its absolute index.
     pub rows: Vec<ExplorerRow>,
+    /// The fraction of a row the first one is scrolled up (a pixel wheel, `App::list_frac`): the
+    /// frontend draws the rows that far up, and `rows` has one more.
+    pub frac: f32,
     pub count: usize,
     pub scroll: usize,
     /// The side panel has the keyboard (the selection shows in its active colour).
@@ -1887,6 +1918,8 @@ pub struct SideScm {
     pub rows: Vec<ScmRow>,
     pub count: usize,
     pub scroll: usize,
+    /// The fraction of a row the first is scrolled up (a pixel wheel); `rows` has one more.
+    pub frac: f32,
     /// The side panel has the keyboard (the selection shows in its active colour).
     pub focused: bool,
     /// The COMMITS pane under the list.
@@ -1900,6 +1933,8 @@ pub struct SideTools {
     pub rows: Vec<ToolRow>,
     pub count: usize,
     pub scroll: usize,
+    /// The fraction of a row the first is scrolled up (a pixel wheel); `rows` has one more.
+    pub frac: f32,
     /// The side panel has the keyboard (the selection shows in its active colour).
     pub focused: bool,
 }
@@ -1984,6 +2019,8 @@ impl App {
         self.explorer.fit(tree_rows);
         let drop = self.explorer_drop_target();
         let scroll = self.explorer.scroll;
+        // A pixel wheel's partly scrolled first row: one more row below it.
+        let frac = self.list_frac(ListSurface::Side);
         let panel_focus = self.side_panel_focused();
         let file_history = (heights[0] > 0).then(|| self.side_file_history(usize::from(heights[0]), panel_focus));
         let history = (heights[1] > 0).then(|| self.side_git_history(false, usize::from(heights[1]), panel_focus));
@@ -1995,8 +2032,9 @@ impl App {
                 self.inline_rename.as_ref(),
                 drop.as_deref(),
                 scroll,
-                self.explorer.height,
+                self.explorer.height + usize::from(frac > 0.0),
             ),
+            frac,
             count: self.explorer.row_count(),
             scroll,
             focused: panel_focus,
@@ -2008,6 +2046,7 @@ impl App {
 
     /// The File History section in `height` rows (its divider and header included).
     fn side_file_history(&mut self, height: usize, panel_focus: bool) -> SideHistory {
+        let frac = self.list_frac(ListSurface::FileHistory);
         let view = &mut self.file_history_view;
         let mut out = SideHistory {
             title: "FILE HISTORY",
@@ -2016,6 +2055,7 @@ impl App {
             height,
             top: 0,
             len: view.entries.len(),
+            frac: 0.0,
             rows: Vec::new(),
             note: None,
         };
@@ -2030,12 +2070,18 @@ impl App {
         }
         let now = history::now_ms();
         let selected = view.selected_row();
+        let frac = if frac > 0.0 && view.entries.len() > height - 2 {
+            frac
+        } else {
+            0.0
+        };
+        out.frac = frac;
         out.rows = view
             .entries
             .iter()
             .enumerate()
             .skip(out.top)
-            .take(height - 2)
+            .take(height - 2 + usize::from(frac > 0.0))
             .map(|(index, e)| HistoryRow {
                 index,
                 selected: selected == Some(index),
@@ -2047,6 +2093,7 @@ impl App {
 
     /// The Git History section (or, with `branch`, Source Control's COMMITS pane) in `height` rows.
     fn side_git_history(&mut self, branch: bool, height: usize, panel_focus: bool) -> SideHistory {
+        let frac = self.list_frac(ListSurface::History);
         let view = if branch {
             &mut self.branch_history
         } else {
@@ -2059,6 +2106,7 @@ impl App {
             height,
             top: 0,
             len: view.row_count(),
+            frac: 0.0,
             rows: Vec::new(),
             note: None,
         };
@@ -2075,7 +2123,13 @@ impl App {
         }
         let now = history::now_ms();
         let selected = view.selected_row();
-        out.rows = (out.top..view.row_count().min(out.top + height - 2))
+        let frac = if frac > 0.0 && view.row_count() > height - 2 {
+            frac
+        } else {
+            0.0
+        };
+        out.frac = frac;
+        out.rows = (out.top..view.row_count().min(out.top + height - 2 + usize::from(frac > 0.0)))
             .map(|index| HistoryRow {
                 index,
                 selected: selected == Some(index),
@@ -2092,6 +2146,7 @@ impl App {
     /// and gives what it shows: the GUI's `ui::scm`.
     pub fn side_scm(&mut self, body: usize) -> SideScm {
         let panel_focus = self.side_panel_focused();
+        let frac = self.list_frac(ListSurface::Side);
         let Some(status) = self.git.status.as_ref() else {
             return SideScm {
                 branch: None,
@@ -2104,6 +2159,7 @@ impl App {
                 rows: Vec::new(),
                 count: 0,
                 scroll: 0,
+                frac: 0.0,
                 focused: panel_focus,
                 history: None,
             };
@@ -2118,6 +2174,7 @@ impl App {
             rows: Vec::new(),
             count: 0,
             scroll: 0,
+            frac: 0.0,
             focused: panel_focus,
             history: None,
         };
@@ -2129,9 +2186,15 @@ impl App {
             view.fit(&rows, list_rows);
             let top = view.scroll(&rows);
             let selected = view.selected_row(&rows);
-            out.rows = scm_rows(view, &rows, selected, top, list_rows);
+            let frac = if frac > 0.0 && rows.len() > list_rows {
+                frac
+            } else {
+                0.0
+            };
+            out.rows = scm_rows(view, &rows, selected, top, list_rows + usize::from(frac > 0.0));
             out.count = rows.len();
             out.scroll = top;
+            out.frac = frac;
         }
         if heights[0] > 0 {
             out.history = Some(self.side_git_history(true, usize::from(heights[0]), panel_focus));
@@ -2180,8 +2243,10 @@ impl App {
             list_rows,
             count: 0,
             scroll: 0,
+            frac: 0.0,
             rows: Vec::new(),
         };
+        let frac = self.list_frac(ListSurface::Side);
         let (Some(results), true) = (self.search.as_ref().filter(|_| out.error.is_none()), list_rows > 0) else {
             return out;
         };
@@ -2192,10 +2257,11 @@ impl App {
         let preview = with.as_ref().zip(results.matcher.as_ref()).map(|(w, m)| (m, w));
         out.count = crate::grouped::row_count(&results.files);
         out.scroll = top;
+        out.frac = if frac > 0.0 && out.count > list_rows { frac } else { 0.0 };
         out.rows = result_rows(
             results,
             top,
-            list_rows,
+            list_rows + usize::from(out.frac > 0.0),
             view.selected_row(results),
             view.hover.as_ref(),
             preview,
@@ -2215,14 +2281,17 @@ impl App {
         let errors = self.logs.error_counts();
         let all = self.tools_rows();
         self.tools_view.errors_drawn = errors;
+        let frac = self.list_frac(ListSurface::Side);
         let view = &mut self.tools_view;
         view.fit(&all, rows);
         let top = view.scroll(&all);
         let selected = view.selected_row(&all);
+        let frac = if frac > 0.0 && all.len() > rows { frac } else { 0.0 };
         SideTools {
-            rows: tool_rows(&all, top, rows, selected),
+            rows: tool_rows(&all, top, rows + usize::from(frac > 0.0), selected),
             count: all.len(),
             scroll: top,
+            frac,
             focused: panel_focus,
         }
     }

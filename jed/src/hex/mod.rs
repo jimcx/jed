@@ -1252,6 +1252,22 @@ impl crate::scrollbar::Scrollable for HexTab {
         self.set_top_row(top);
         self.reveal = false;
     }
+
+    fn frac(&self) -> f32 {
+        self.top_frac
+    }
+
+    /// A pixel bar's drag: whole rows into the top, the rest in `top_frac` (none at the end).
+    fn set_top_f(&mut self, top: f32) {
+        let top = top.max(0.0);
+        let max = self.rows().saturating_sub(self.height);
+        self.set_top(top.floor() as usize);
+        self.top_frac = if self.top_row() >= max {
+            0.0
+        } else {
+            (top - top.floor()).min(0.999)
+        };
+    }
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ use ratatui::layout::Rect;
 
 use super::App;
 use super::gui::{GroupContent, GroupLayouts, PopupArea};
+use super::mouse::ListSurface;
 use crate::buffer::pos::ByteIdx;
 use crate::layout::{CellRect, GroupId};
 use crate::popup_place::{BulbSpot, bulb_rect, cell_of};
@@ -43,7 +44,7 @@ pub struct HoverPop {
 
 /// A completion or code action list: its anchor byte (below it, flipped above when it doesn't
 /// fit), the anchor's cell and the rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ListPop {
     pub group: GroupId,
     pub at: ByteIdx,
@@ -81,6 +82,7 @@ impl App {
     ) -> EditorPopups {
         let mut popups = EditorPopups::default();
         let bulb = self.bulb_line();
+        let frac = self.list_frac(ListSurface::Completion);
         let wrapping = self.word_wrap() == crate::edit::WordWrap::On;
         for g in areas {
             let Some(hit) = layouts.get(g.group) else {
@@ -158,7 +160,7 @@ impl App {
                 let head = tab.view.selections.primary().head;
                 if let Some(cell) = cell_of(&buf.rope, &mut tab.view, text, p.anchor.start, tab_width)
                     && let Some(content) =
-                        popup_rows::completion_content(p, &mut self.completion.filter, &buf.rope, head)
+                        popup_rows::completion_content(p, &mut self.completion.filter, &buf.rope, head, frac)
                 {
                     popups.completion = Some(ListPop {
                         group: g.group,

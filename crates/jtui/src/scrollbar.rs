@@ -14,6 +14,16 @@ pub trait Scrollable {
     fn scroll(&self) -> Scroll;
     /// Puts row `top` at the top, clamped as its own scrolling clamps (the wheel's end).
     fn set_top(&mut self, top: usize);
+    /// The fraction of a row the first row is scrolled up (a pixel frontend's sub-row offset; the
+    /// pixel thumb's top is `scroll().top + frac()`); 0 for a view with none.
+    fn frac(&self) -> f32 {
+        0.0
+    }
+    /// Puts the fractional row `top` at the top (a pixel bar's drag); a view without a sub-row
+    /// offset takes the whole row.
+    fn set_top_f(&mut self, top: f32) {
+        self.set_top(top.max(0.0) as usize);
+    }
 }
 
 /// The scroll of a plain list (rows of one height, the last page kept full): its first row and

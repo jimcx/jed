@@ -363,6 +363,17 @@ pub fn palette(
     if let Some(hint) = &v.hint {
         b = b.child(box_row(div()).text_color(dim).child(hint.clone()));
     }
+    // A pixel wheel's partly scrolled first row: the rows sit that far up inside a clipped
+    // area one row shorter (the view has one more row below).
+    let shifted = v.frac > 0.;
+    let shown = v.rows.len() - usize::from(shifted);
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(style::BOX_ROW_GAP))
+        .relative()
+        .top(px(-v.frac * (style::UI_ROW_H + style::BOX_ROW_GAP)));
     for row in &v.rows {
         let [plain, hit, detail, detail_hit] = if row.selected {
             [
@@ -424,7 +435,13 @@ pub fn palette(
                 }),
             );
         }
-        b = b.child(line);
+        list = list.child(line);
+    }
+    if shifted {
+        let clip = box_height(shown, style::BOX_ROW_GAP) - px(2. * (style::BOX_PAD + style::BOX_BORDER));
+        b = b.child(div().flex_none().h(clip).overflow_hidden().child(list));
+    } else {
+        b = b.child(list);
     }
     if live {
         // The box's own occluding hitbox blocks the backdrop's wheel: it scrolls too.
@@ -541,7 +558,9 @@ pub fn cheat_sheet(
 ) -> (AnyElement, BarGeom) {
     let base = colors(theme, &["dialog"]);
     let border = colors(theme, &["dialog", "dialog.border"]).0;
-    let visible = v.columns.iter().map(|c| c.lines.len()).max().unwrap_or(0);
+    // A pixel wheel's partly scrolled first line: the lines sit that far up (one more is below).
+    let shifted = v.frac > 0.;
+    let visible = v.columns.iter().map(|c| c.lines.len()).max().unwrap_or(0) - usize::from(shifted);
     let title_h = ui.row();
     let width = cheat_width(area.size.width);
     let height = box_height(1 + visible, 0.).min(area.size.height);
@@ -576,7 +595,9 @@ pub fn cheat_sheet(
         .flex_row()
         .items_start()
         .gap(px(style::CHEAT_COL_GAP))
-        .overflow_hidden();
+        .overflow_hidden()
+        .relative()
+        .top(px(-v.frac * f32::from(ui.row())));
     for col in &v.columns {
         let mut c = div().flex().flex_col().flex_none().w(px(style::CHEAT_COL_W));
         for line in &col.lines {
@@ -584,7 +605,17 @@ pub fn cheat_sheet(
         }
         columns = columns.child(c);
     }
-    b = b.child(columns);
+    b = if shifted {
+        b.child(
+            div()
+                .flex_none()
+                .h(ui.row() * visible as f32)
+                .overflow_hidden()
+                .child(columns),
+        )
+    } else {
+        b.child(columns)
+    };
     if live {
         b = wheel(b, Kind::Cheat, ui, cx);
     }
@@ -670,6 +701,7 @@ pub fn keys_view(
     if v.rows.is_empty() {
         list = list.child(box_row(div()).text_color(dim).child(v.empty));
     }
+    let mut rows = crate::side::shifted_rows(v.frac, f32::from(ui.row()));
     for row in &v.rows {
         let row_colors: &[&str] = if row.selected {
             &["dialog", "list.active"]
@@ -712,9 +744,9 @@ pub fn keys_view(
                 }),
             );
         }
-        list = list.child(line);
+        rows = rows.child(line);
     }
-    b = b.child(list);
+    b = b.child(list.child(rows));
     if live {
         b = wheel(b, Kind::Keys, ui, cx);
     }

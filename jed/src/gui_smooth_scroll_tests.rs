@@ -528,3 +528,230 @@ async fn gui_smooth_scroll_c_a_shell_scrolls_back_from_the_bottom_rows_edge() {
     app.mouse_on(t, wheel(0.0, 3.5));
     assert_eq!(run(&app).1, 0.0, "whole rows only without a pixel frontend");
 }
+
+// ---- d: lists and the remaining pixel scroll bars -------------------------------------------
+
+use crate::app::ListSurface;
+
+/// An app in the GUI whose Explorer lists 60 files, fitted to `rows` rows.
+async fn explorer_app(rows: usize) -> (tempfile::TempDir, App) {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..60 {
+        std::fs::write(dir.path().join(format!("f{i:02}.txt")), "x\n").unwrap();
+    }
+    let mut app = crate::milestone_tests::test_app(dir.path(), crate::buffer::Buffer::from_str("x\n"));
+    app.test_start();
+    assert!(app.settle(|a| a.explorer.row_count() >= 60).await);
+    app.gui = true;
+    app.side_explorer(rows);
+    (dir, app)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_d_a_pixel_wheel_keeps_a_fraction_on_the_explorer() {
+    let (_d, mut app) = explorer_app(10).await;
+    let tree = app.side_explorer(10).tree_rows;
+    let last = app.explorer.row_count() - tree;
+    let t = MouseTarget::ExplorerRow(0);
+    app.mouse_on(t.clone(), wheel(0.0, 0.4));
+    assert_eq!((app.explorer.scroll, app.list_frac(ListSurface::Side)), (0, 0.4));
+    app.mouse_on(t.clone(), wheel(0.0, 2.8));
+    let f = app.list_frac(ListSurface::Side);
+    assert_eq!(app.explorer.scroll, 3);
+    assert!((f - 0.2).abs() < 1e-5, "{f}");
+    app.mouse_on(t.clone(), wheel(0.0, -0.5));
+    let f = app.list_frac(ListSurface::Side);
+    assert_eq!(app.explorer.scroll, 2);
+    assert!((f - 0.7).abs() < 1e-5, "{f}");
+    // The row model draws one more row while partly scrolled.
+    assert_eq!(app.side_explorer(10).rows.len(), tree + 1);
+    // A key move (the whole-row path) drops the offset.
+    app.explorer.scroll_by(1);
+    assert_eq!(app.list_frac(ListSurface::Side), 0.0);
+    // The ends: no offset at the first row, or on the last page.
+    app.mouse_on(t.clone(), wheel(0.0, -500.0));
+    assert_eq!((app.explorer.scroll, app.list_frac(ListSurface::Side)), (0, 0.0));
+    app.mouse_on(t.clone(), wheel(0.0, 5000.5));
+    assert_eq!(app.explorer.scroll, last);
+    assert_eq!(app.list_frac(ListSurface::Side), 0.0);
+    assert_eq!(app.side_explorer(10).rows.len(), tree);
+    // A wheel over the scroll bar keeps the same offset.
+    app.mouse_on(t, wheel(0.0, -20.0));
+    let bar = MouseTarget::ScrollBar(BarPoint {
+        target: ScrollTarget::Side(crate::layout::SidePanel::Explorer),
+        along: 4,
+        len: 10,
+        thumb: Some(true),
+    });
+    app.mouse_on(bar, wheel(0.0, 0.25));
+    assert_eq!(app.list_frac(ListSurface::Side), 0.25);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_d_the_terminal_frontend_never_sets_a_list_fraction() {
+    let (_d, mut app) = explorer_app(10).await;
+    app.gui = false;
+    app.mouse_on(MouseTarget::ExplorerRow(0), wheel(0.0, 2.6));
+    assert_eq!(app.explorer.scroll, 2);
+    assert_eq!(app.list_frac(ListSurface::Side), 0.0);
+    app.gui = true;
+    assert_eq!(app.list_frac(ListSurface::Side), 0.0, "nothing was stored");
+    // The overlays call `list_wheel` directly: without a pixel frontend it carries whole rows
+    // (WheelFrac) and stores no offset, so a later GUI read sees none.
+    app.gui = false;
+    let mut p = crate::palette::Palette::new(crate::palette::Picker::LogLevel, "");
+    p.set_rows(crate::palette::log_level_rows("", None));
+    p.height = 2;
+    app.palette = Some(p);
+    let over = MouseTarget::Palette(crate::mouse_target::PalettePart::Inside);
+    app.mouse_on(over, wheel(0.0, 1.5));
+    assert_eq!(app.palette.as_ref().unwrap().scroll, 1);
+    app.gui = true;
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.0, "nothing was stored");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_d_the_palette_and_the_cheat_sheet_scroll_by_fractions() {
+    let over_again = || MouseTarget::Palette(crate::mouse_target::PalettePart::Inside);
+    let (_d, mut app) = explorer_app(10).await;
+    let mut p = crate::palette::Palette::new(crate::palette::Picker::LogLevel, "");
+    p.set_rows(crate::palette::log_level_rows("", None));
+    p.height = 2;
+    app.palette = Some(p);
+    let over = MouseTarget::Palette(crate::mouse_target::PalettePart::Inside);
+    app.mouse_on(over.clone(), wheel(0.0, 1.5));
+    assert_eq!(app.palette.as_ref().unwrap().scroll, 1);
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.5);
+    // Moving the top another way drops it.
+    app.palette.as_mut().unwrap().scroll_by(1);
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.0);
+    // The last page has none.
+    app.mouse_on(over, wheel(0.0, 100.25));
+    assert_eq!(app.palette.as_ref().unwrap().scroll, 4);
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.0);
+    // A frame with room for every row (a resize) draws none of the stored offset, no extra row.
+    app.palette.as_mut().unwrap().scroll = 0;
+    app.mouse_on(over_again(), wheel(0.0, 0.5));
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.5);
+    let all = app.palette.as_ref().unwrap().rows.len();
+    let view = app.palette_view(all as u16).unwrap();
+    assert_eq!((view.frac, view.rows.len()), (0.0, all));
+    app.palette = None;
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.0, "no palette");
+
+    app.test_execute(Command::CheatSheet);
+    app.cheat_sheet.as_mut().unwrap().fit(5, 40);
+    let over = MouseTarget::CheatSheet(crate::mouse_target::OverlayPart::Inside);
+    app.mouse_on(over, wheel(0.0, 2.25));
+    assert_eq!(app.cheat_sheet.as_ref().unwrap().top, 2);
+    assert_eq!(app.list_frac(ListSurface::CheatSheet), 0.25);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_d_a_diff_or_hex_bar_is_in_pixels_and_drags_fractionally() {
+    use crate::scrollbar::{Scroll, Scrollable};
+    let (_d, root, state) = crate::milestone10_tests::dirs();
+    let mut app = big_diff(&root, &state).await;
+    app.gui = true;
+    let target = ScrollTarget::Group(app.groups.active);
+    assert!(app.bar_in_pixels(target));
+    app.gui = false;
+    assert!(!app.bar_in_pixels(target), "the terminal UI's bar is in cells");
+    app.gui = true;
+    // A press on the track centres the thumb on the pointer, then a drag follows it exactly.
+    let scroll = app.group_mut().active_diff_mut().unwrap().scroll();
+    let len = 240.0f32;
+    let bar = BarPoint {
+        target,
+        along: 100,
+        len: len as u16,
+        thumb: Some(false),
+    };
+    app.mouse_on(MouseTarget::ScrollBar(bar), action_down());
+    let (top, frac) = diff_of(&app);
+    let thumb = Scroll { shown: true, ..scroll }
+        .thumb_px(0.0, len, MIN_THUMB_PX)
+        .unwrap()
+        .1;
+    let want = scroll.top_at_px(len, MIN_THUMB_PX, 100.0 - thumb / 2.0);
+    assert!((top as f32 + frac - want).abs() < 1e-3, "{top} {frac} {want}");
+    app.drag_move(
+        &MouseTarget::Nothing,
+        DragPoint::ScrollBar {
+            along: 131,
+            len: len as u16,
+        },
+        wheel(0.0, 0.0),
+    );
+    let (top, frac) = diff_of(&app);
+    let want = scroll.top_at_px(len, MIN_THUMB_PX, 131.0 - thumb / 2.0);
+    assert!((top as f32 + frac - want).abs() < 1e-3, "{top} {frac} {want}");
+    assert_eq!(
+        app.group_mut().active_diff_mut().unwrap().frac(),
+        frac,
+        "the thumb reads the offset"
+    );
+    app.drag_end(&MouseTarget::Nothing, DragPoint::None, wheel(0.0, 0.0));
+
+    // A hex tab.
+    let (_d, _root, mut app) = crate::hex_tests::hex_app().await;
+    crate::hex_tests::quick_open(&mut app, "bin.dat").await;
+    app.gui = true;
+    crate::hex_tests::draw(&mut app, 100, 12);
+    let target = ScrollTarget::Group(app.groups.active);
+    assert!(app.bar_in_pixels(target));
+    app.group_mut().active_hex_mut().unwrap().set_top_f(2.5);
+    let h = app.active_hex().unwrap();
+    assert_eq!((h.top_row(), h.top_frac), (2, 0.5));
+}
+
+fn action_down() -> MouseAction {
+    MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 0)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_d_the_completion_list_keeps_a_fraction_until_it_is_filtered() {
+    use crate::milestone9_tests::{lsp_project, put_cursor};
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, fake, _root) = lsp_project(dir.path(), &[("a.cpp", "int main() {\n    \n}\n")], false).await;
+    let items: Vec<Value> = (0..30)
+        .map(|i| json!({ "label": format!("item{i:02}"), "kind": 6, "sortText": format!("{i:02}") }))
+        .collect();
+    fake.respond(
+        "textDocument/completion",
+        json!({ "isIncomplete": false, "items": Value::Array(items) }),
+    );
+    app.gui = true;
+    put_cursor(&mut app, 17);
+    app.test_execute(Command::TriggerSuggest);
+    assert!(
+        app.settle(|a| a.completion.popup.as_ref().is_some_and(|p| !p.shown.is_empty()))
+            .await
+    );
+    let over = MouseTarget::Completion { row: None };
+    app.mouse_on(over.clone(), wheel(0.0, 2.5));
+    let top = app.completion.popup.as_ref().unwrap().top;
+    assert_eq!(top, 2);
+    assert_eq!(app.list_frac(ListSurface::Completion), 0.5);
+    // The popup draws one more row while partly scrolled.
+    let mut f = crate::gui_native_chrome_tests::test_frame(&mut app, 100, 30);
+    f.fill_popups(&mut app);
+    let pop = f.popups.completion.clone().unwrap();
+    assert_eq!((pop.content.frac, pop.content.rows.len()), (0.5, 13));
+    // A new filter (the list's top goes back to the first row) drops the offset.
+    let rope = app.active_buffer().unwrap().rope.clone();
+    app.completion.popup.as_mut().unwrap().refilter(
+        &rope,
+        crate::buffer::pos::ByteIdx(17),
+        &mut app.completion.filter,
+        true,
+    );
+    assert_eq!(app.completion.popup.as_ref().unwrap().top, 0);
+    assert_eq!(app.list_frac(ListSurface::Completion), 0.0);
+    // The terminal frontend never stores one.
+    app.gui = false;
+    app.mouse_on(over, wheel(0.0, 2.5));
+    app.gui = true;
+    assert_eq!(app.list_frac(ListSurface::Completion), 0.0);
+}

@@ -220,9 +220,11 @@ pub fn search_view(theme: &Theme, search: SideSearch, fields: &Fields, cx: &mut 
         .h(px(ROW_H * search.list_rows as f32))
         .overflow_hidden();
     let focused = search.focused && search.list_focused;
+    let mut rows = crate::side::shifted_rows(search.frac, ROW_H);
     for (i, row) in search.rows.iter().enumerate() {
-        list = list.child(result_row(theme, row, i, search.replacing, focused, cx));
+        rows = rows.child(result_row(theme, row, i, search.replacing, focused, cx));
     }
+    list = list.child(rows);
     body.child(list).into_any_element()
 }
 

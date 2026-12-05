@@ -122,7 +122,7 @@ use crate::workspace::trust::{Trust, TrustStore};
 use crate::{logging, search, ui};
 
 pub use inline_rename::InlineRename;
-pub use mouse::Drag;
+pub use mouse::{Drag, ListSurface};
 pub use mouse_hit::ClickTracker;
 pub use prompt::{InputKind, Prompt};
 
@@ -336,6 +336,8 @@ pub struct App {
     pub screen: (u16, u16),
     /// The wheel's leftover fraction of a line per scroll surface (`app/mouse.rs`).
     wheel_frac: mouse::WheelFrac,
+    /// A pixel wheel's sub-row offset per list surface (`App::list_frac`, GUI only).
+    list_fracs: mouse::ListFracs,
     /// The Explorer row being renamed in place (`app/inline_rename.rs`).
     pub inline_rename: Option<inline_rename::InlineRename>,
     /// The border layer's resolved cells, kept until the layout changes.
@@ -671,6 +673,7 @@ impl App {
             hits: HitMap::default(),
             screen: (0, 0),
             wheel_frac: mouse::WheelFrac::default(),
+            list_fracs: mouse::ListFracs::default(),
             inline_rename: None,
             borders: Default::default(),
             keymap: Keymap::default_for(Platform::current()),

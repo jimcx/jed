@@ -39,6 +39,13 @@ impl PanelState {
         {
             y += term.top_frac;
         }
+        // The same over a list a pixel wheel has partly scrolled (the area and one row more).
+        if let Some(list) = self.view.list_shift.as_ref()
+            && y >= f32::from(list.area.y)
+            && y < f32::from(list.area.y + list.area.height)
+        {
+            y += list.frac;
+        }
         (x.floor() as i32, y.floor() as i32)
     }
 }
@@ -219,6 +226,23 @@ impl Element for PanelElement {
                 window,
                 cx,
             );
+            if let Some(list) = &view.list_shift {
+                paint_cells_shifted(
+                    &list.base,
+                    &list.rows,
+                    None,
+                    cell_bounds(laid.origin, &m, list.area),
+                    &m,
+                    laid.cursor_style,
+                    laid.cursor_color,
+                    CellShift {
+                        frac: list.frac,
+                        ..CellShift::default()
+                    },
+                    window,
+                    cx,
+                );
+            }
             if let Some(term) = &view.term {
                 let area = cell_bounds(laid.origin, &m, term.area);
                 paint_cells_shifted(

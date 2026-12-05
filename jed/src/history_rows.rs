@@ -115,7 +115,7 @@ pub struct HistoryRow {
 
 /// One history section as a frontend draws it: a divider row, a header row and `height - 2` list
 /// rows (none while collapsed).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SideHistory {
     pub title: &'static str,
     pub collapsed: bool,
@@ -127,6 +127,9 @@ pub struct SideHistory {
     pub top: usize,
     /// Rows the list has (the "Reading history…" row included).
     pub len: usize,
+    /// The fraction of a row the first one is scrolled up (a pixel wheel, `App::list_frac`);
+    /// with it `rows` has one more.
+    pub frac: f32,
     /// The visible rows (`top..`).
     pub rows: Vec<HistoryRow>,
     /// Shown instead of the rows when the list is empty.
