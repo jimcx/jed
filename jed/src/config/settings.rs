@@ -32,6 +32,7 @@
 //! | `spell_check_ignore_words` | str list | `[]` | Extra words accepted everywhere (case-insensitive)   |
 //! | `spell_check_off_languages` | str list | `[]` | Language ids not spell-checked, e.g. `["log"]`       |
 //! | `mouse_wheel_scroll_lines` | int | 3 | Lines one wheel notch scrolls, 1 to 100 (jed-gui only) |
+//! | `smooth_scrolling` | bool | true | Animate scrolls a command causes, about 120 ms (jed-gui only) |
 //! | `scrollback_compression` | bool | true  | Keep old scrollback lines zstd-compressed (less memory)     |
 //! | `font_family` | str | `"monospace"` | The GUI's editor font (jed-gui only; a family name, or `monospace` for the system's monospace font; a missing family falls back to it; ligatures off) |
 //! | `font_size` | float | 14 | The GUI's editor font size in points, 6 to 96 (jed-gui only) |
@@ -129,6 +130,8 @@ pub struct SettingsOverrides {
     pub scrollback_compression: Option<bool>,
     /// Lines one wheel notch scrolls in the GUI (1 to 100), `mouse_wheel_scroll_lines`.
     pub mouse_wheel_scroll_lines: Option<usize>,
+    /// Animate command-driven scrolls in the GUI, `smooth_scrolling`.
+    pub smooth_scrolling: Option<bool>,
     /// Saved review comments go to the forge's pending review.
     pub review_drafts_on_forge: Option<bool>,
     /// The GUI's editor font family.
@@ -239,6 +242,9 @@ impl SettingsOverrides {
         }
         if let Some(n) = self.mouse_wheel_scroll_lines {
             s.mouse_wheel_scroll_lines = n.clamp(1, 100);
+        }
+        if let Some(on) = self.smooth_scrolling {
+            s.smooth_scrolling = on;
         }
         if let Some(scope) = self.spell_check_scope {
             s.spell_check_scope = scope;
@@ -484,6 +490,7 @@ pub const TEMPLATE: &str = "\
 # spell_check_ignore_words = []  # extra accepted words, e.g. [\"tokio\"]; more in dictionary.txt
 # spell_check_off_languages = []  # language ids not checked, e.g. [\"log\"]
 # mouse_wheel_scroll_lines = 3  # jed-gui only: lines one wheel notch scrolls (1 to 100)
+# smooth_scrolling = true  # jed-gui only: animate scrolls a command causes (about 120 ms)
 # scrollback_compression = true  # keep old scrollback lines compressed: less memory, a little CPU
 # review_drafts_on_forge = true  # a saved review comment goes to the forge's pending review
 # font_family = \"monospace\"  # jed-gui only: the editor font
@@ -627,6 +634,7 @@ mod tests {
                 scrollback: Some(50),
                 scrollback_compression: None,
                 mouse_wheel_scroll_lines: None,
+                smooth_scrolling: None,
                 review_drafts_on_forge: None,
                 font_family: None,
                 font_size: None,
@@ -701,6 +709,15 @@ mod tests {
         assert_eq!(u.overrides.cursor_blinking, Some(false), "the other key still applies");
         assert_eq!(u.errors.len(), 1, "{:?}", u.errors);
         assert!(u.errors[0].contains("`cursor_style`"), "{:?}", u.errors);
+    }
+
+    #[test]
+    fn smooth_scrolling_is_on_unless_turned_off_and_the_workspace_wins() {
+        assert!(Settings::default().smooth_scrolling);
+        let user = set("[settings]\nsmooth_scrolling = false\n");
+        assert!(!layer(&user, &SettingsOverrides::default()).smooth_scrolling);
+        let ws = set("[settings]\nsmooth_scrolling = true\n");
+        assert!(layer(&user, &ws).smooth_scrolling);
     }
 
     #[test]
@@ -914,6 +931,7 @@ mod tests {
             scrollback: Some(5_000),
             scrollback_compression: Some(false),
             mouse_wheel_scroll_lines: Some(5),
+            smooth_scrolling: Some(false),
             review_drafts_on_forge: Some(true),
             font_family: Some("Menlo".into()),
             font_size: Some(13.5),

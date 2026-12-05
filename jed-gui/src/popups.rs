@@ -230,20 +230,22 @@ pub fn elements(
     tabs_at_bottom: bool,
 ) -> Vec<AnyElement> {
     let mut out = Vec::new();
+    // The anchor cell in pixels, moved with the text (`GroupGeom::row_shift`: the offset and an
+    // animation's distance left); `None` once its row has scrolled off the rows' area, partly
+    // hidden at the top included (the popup closes with its anchor, as the terminal's does).
     let anchor = |g: &GroupGeom, cell: (u16, u16)| {
-        g.editor_origin
-            + Point::new(
-                metrics.advance * f32::from(cell.0),
-                metrics.line_height * f32::from(cell.1),
-            )
-            - origin
+        let top = g.editor_origin.y;
+        let y = top + metrics.line_height * (f32::from(cell.1) + g.row_shift);
+        let bottom = top + metrics.line_height * f32::from(g.editor.height);
+        (y >= top - px(0.5) && y < bottom)
+            .then(|| Point::new(g.editor_origin.x + metrics.advance * f32::from(cell.0), y) - origin)
     };
     let area_of = |g: &GroupGeom| Bounds::new(g.rect.origin - origin, g.rect.size);
     let row_h = ui.row();
     if let Some(h) = &popups.hover
         && let Some(g) = groups.iter().find(|g| g.id == h.group)
+        && let Some(at) = anchor(g, h.cell)
     {
-        let at = anchor(g, h.cell);
         let area = area_of(g);
         let content = &h.content;
         let width = hover_width(g.rect.size.width);
@@ -290,12 +292,13 @@ pub fn elements(
     for (pop, completion) in [(&popups.completion, true), (&popups.code_actions, false)] {
         if let Some(c) = pop
             && let Some(g) = groups.iter().find(|g| g.id == c.group)
+            && let Some(at) = anchor(g, c.cell)
         {
             out.push(list(
                 theme,
                 ui,
                 &c.content,
-                anchor(g, c.cell),
+                at,
                 metrics,
                 area_of(g),
                 root.clone(),
@@ -307,12 +310,13 @@ pub fn elements(
     }
     if let Some(p) = &popups.peek
         && let Some(g) = groups.iter().find(|g| g.id == p.group)
+        && let Some(at) = anchor(g, p.cell)
     {
         out.push(peek(
             theme,
             ui,
             &p.content,
-            anchor(g, p.cell),
+            at,
             metrics,
             area_of(g),
             root.clone(),

@@ -86,6 +86,8 @@ pub struct Settings {
     pub scrollback: usize,
     /// Lines one notch of a wheel scrolls in the GUI: `[settings] mouse_wheel_scroll_lines`.
     pub mouse_wheel_scroll_lines: usize,
+    /// Animate a scroll a command causes in the GUI: `[settings] smooth_scrolling`.
+    pub smooth_scrolling: bool,
     /// What the spell checker checks (`spell_scope`): `[settings] spell_check_scope`.
     pub spell_check_scope: SpellScope,
     /// Words shorter than this are not checked: `[settings] spell_check_min_length`.
@@ -216,6 +218,7 @@ impl Default for Settings {
             rulers: None,
             scrollback: crate::tasks::run::SCROLLBACK,
             mouse_wheel_scroll_lines: 3,
+            smooth_scrolling: true,
             spell_check_scope: SpellScope::All,
             spell_check_min_length: 3,
             spell_check_problems: false,

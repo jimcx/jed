@@ -186,3 +186,135 @@ async fn gui_smooth_scroll_a_a_text_bar_is_pixel_precise() {
     );
     assert_eq!(top(&mut app), (0, 0, 0.0));
 }
+
+// gui_smooth_scroll-b ("the animation"): the model's half. A scroll a command causes is at its
+// target at once; the frontend animates by laying the rows out at the row it draws
+// (`App::draw_scroll_at`), which leaves the model alone. jed-gui's `gui_smooth_scroll_b_*`
+// `#[gpui::test]`s show the easing, the setting and the popups.
+
+fn text_of(app: &mut App, group: crate::layout::GroupId) -> crate::editor_rows::EditorRows {
+    match app.group_layout(group, 80, 10).unwrap().rows {
+        crate::app::GroupRows::Text(t) => t,
+        _ => panic!("a text tab"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_b_smooth_scrolling_is_on_by_default() {
+    let (_d, app) = text_app("x\n");
+    assert!(app.settings.smooth_scrolling);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_b_page_down_is_at_its_target_while_rows_lay_out_at_the_drawn_row() {
+    let (_d, mut app) = text_app(&lines(200));
+    app.gui = true;
+    let group = app.groups.active;
+    let first = text_of(&mut app, group);
+    assert_eq!((first.target_rows, first.top_frac), (0.0, 0.0));
+    app.test_execute(Command::Move {
+        motion: crate::command::Motion::PageDown,
+        select: false,
+    });
+    // The model is at the target at once, and the layout reports it.
+    let t = text_of(&mut app, group);
+    let target = app.active_mut().unwrap().1.top_line();
+    assert!(target >= 8, "a page down moved {target}");
+    assert_eq!(t.target_rows, target as f64);
+    // A frontend animating lays the rows out part way: the model keeps its target.
+    app.draw_scroll_at(group, Some(target as f64 / 2.0 + 0.25));
+    let mid = text_of(&mut app, group);
+    app.draw_scroll_at(group, None);
+    assert_eq!(mid.target_rows, target as f64, "the target is still reported");
+    assert!((mid.top_frac - 0.25).abs() < 1e-5);
+    assert_eq!(mid.rows.len(), 11, "the partly visible row");
+    assert_eq!(mid.rows[0].line, target / 2);
+    assert_eq!(top(&mut app), (target, 0, 0.0), "the model is untouched");
+    let after = text_of(&mut app, group);
+    assert_eq!((after.rows[0].line, after.top_frac), (target, 0.0));
+    assert_eq!(after.scroll_key, t.scroll_key);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_b_wrapped_rows_count_in_the_drawn_row() {
+    let (_d, mut app) = text_app(&format!("{}\n{}", "word ".repeat(100), lines(50)));
+    app.gui = true;
+    app.test_execute(Command::ToggleWordWrap);
+    let group = app.groups.active;
+    let base = text_of(&mut app, group);
+    assert!(base.rows[0].wrap_rows > 3, "the first line wraps");
+    app.draw_scroll_at(group, Some(2.5));
+    let t = text_of(&mut app, group);
+    app.draw_scroll_at(group, None);
+    assert_eq!((t.rows[0].line, t.rows[0].sub), (0, 2));
+    assert!((t.top_frac - 0.5).abs() < 1e-5);
+    assert_eq!(top(&mut app), (0, 0, 0.0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_b_the_pointer_marks_its_scrolls() {
+    let (_d, mut app) = text_app(&lines(200));
+    app.gui = true;
+    crate::shell_tests::draw(&mut app, 100, 30);
+    let group = app.groups.active;
+    app.test_execute(Command::Move {
+        motion: crate::command::Motion::PageDown,
+        select: false,
+    });
+    assert!(!text_of(&mut app, group).target_by_pointer, "a command");
+    let t = text_target(&mut app, 0, 0);
+    app.mouse_on(t, wheel(0.0, 5.0));
+    assert!(text_of(&mut app, group).target_by_pointer, "the wheel");
+    assert!(!text_of(&mut app, group).target_by_pointer, "reported once");
+    // A track click is a jump the GUI animates; dragging the thumb is not.
+    let target = ScrollTarget::Group(group);
+    let bar = |along| {
+        MouseTarget::ScrollBar(BarPoint {
+            target,
+            along,
+            len: 400,
+            thumb: Some(false),
+        })
+    };
+    app.mouse_on(
+        bar(300),
+        MouseAction::new(MouseEventKind::Down(MouseButton::Left).into(), 1),
+    );
+    assert!(!text_of(&mut app, group).target_by_pointer, "a track click");
+    app.drag_move(
+        &MouseTarget::Nothing,
+        DragPoint::ScrollBar { along: 100, len: 400 },
+        MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0),
+    );
+    assert!(text_of(&mut app, group).target_by_pointer, "a thumb drag");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_b_the_terminal_does_not_compute_the_target() {
+    let (_d, mut app) = text_app(&lines(200));
+    app.test_execute(Command::Move {
+        motion: crate::command::Motion::PageDown,
+        select: false,
+    });
+    crate::shell_tests::draw(&mut app, 100, 30);
+    let target = |app: &mut App| app.active_mut().unwrap().1.target_rows();
+    assert_eq!(target(&mut app), 0.0, "the terminal's frames leave it alone");
+    let group = app.groups.active;
+    let t = text_of(&mut app, group);
+    assert!(t.target_rows > 0.0, "the GUI's layout records it");
+}
+
+/// The whole-row wheel (`wheel_group`: what a terminal-area text tab and a non-GUI app take
+/// instead of `scroll_rows_frac`) marks the scroll as the pointer's too.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_b_a_whole_row_wheel_marks_the_pointer() {
+    let (_d, mut app) = text_app(&lines(200));
+    app.gui = false;
+    crate::shell_tests::draw(&mut app, 100, 30);
+    let group = app.groups.active;
+    assert!(!text_of(&mut app, group).target_by_pointer);
+    let t = text_target(&mut app, 0, 0);
+    app.mouse_on(t, wheel(0.0, 5.0));
+    assert!(top(&mut app).0 > 0, "the wheel scrolled");
+    assert!(text_of(&mut app, group).target_by_pointer);
+}

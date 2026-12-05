@@ -128,6 +128,10 @@ pub struct GroupGeom {
     pub editor: CellRect,
     /// The rows' top left in pixels (after the banner and the find widget's pad).
     pub editor_origin: Point<Pixels>,
+    /// How many rows the drawn text is below the cells the core mapped popup anchors and the
+    /// lightbulb to (the model's target, from the row's `top_frac` up): negative, the offset
+    /// and an animation's remaining distance.
+    pub row_shift: f32,
     pub model: TabBarModel,
     pub tabs: Vec<TabGeom>,
     /// How far the tab strip is scrolled, and how far it may.
@@ -177,6 +181,7 @@ impl GroupGeom {
                     m.advance * f32::from(editor_cells.x),
                     m.line_height * f32::from(editor_cells.y),
                 ),
+            row_shift: 0.,
             model: chrome.model,
             tabs: chrome.tabs,
             scroll: chrome.scroll,
@@ -356,6 +361,31 @@ impl ShadeAnim {
             ),
             true,
         )
+    }
+}
+
+/// A group's text scroll easing from where it was drawn to the model's target (an absolute row,
+/// `View::top_rows`; `Root::ease_scroll`), over `style::SCROLL_ANIM_MS`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollAnim {
+    /// What the scroll belongs to (`EditorRows::scroll_key`): a different one jumps.
+    pub key: u64,
+    pub from: f64,
+    pub to: f64,
+    pub start: std::time::Instant,
+}
+
+impl ScrollAnim {
+    /// The row drawn at `now` (an ease-out cubic), and whether it is still moving.
+    pub(crate) fn at(&self, now: std::time::Instant) -> (f64, bool) {
+        let total = std::time::Duration::from_millis(style::SCROLL_ANIM_MS);
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed >= total {
+            return (self.to, false);
+        }
+        let t = elapsed.as_secs_f64() / total.as_secs_f64();
+        let e = 1. - (1. - t).powi(3);
+        (self.from + (self.to - self.from) * e, true)
     }
 }
 
@@ -589,7 +619,11 @@ impl Frame {
         if let MouseTarget::Editor(hit) = &mut target
             && let Some((group, rect)) = self.popups.bulb
             && group == g.id
-            && cell_bounds(g.editor_origin, &self.metrics, rect).contains(&p)
+            && {
+                let mut b = cell_bounds(g.editor_origin, &self.metrics, rect);
+                b.origin.y += self.metrics.line_height * g.row_shift;
+                b.contains(&p)
+            }
         {
             hit.special = Special::Bulb(group);
         }
@@ -1195,7 +1229,26 @@ impl Element for EditorElement {
                 animating |= chrome.animating;
                 let (content, cols, rows) = (chrome.content, chrome.cols, chrome.rows);
                 let kind = root.app.group_content_kind(id).unwrap_or(GroupContent::Splash);
-                let content_frame = root.app.group_content(id, cols, rows, find_pad);
+                let mut content_frame = root.app.group_content(id, cols, rows, find_pad);
+                // A scroll the model already made eases here: the rows are laid out again at the
+                // row drawn now (the model keeps its target), and the popups' anchors, mapped
+                // against the target, shift by `row_shift` rows.
+                let mut row_shift = 0f32;
+                if let Some(r) = content_frame
+                    .as_ref()
+                    .and_then(|f| f.layout.as_ref())
+                    .and_then(|l| l.text_rows())
+                {
+                    let (target, key, pointer) = (r.target_rows, r.scroll_key, r.target_by_pointer);
+                    let (drawn, moving) = root.ease_scroll(id, key, target, pointer, now, reduce_motion);
+                    animating |= moving;
+                    row_shift = (target.floor() - drawn.unwrap_or(target)) as f32;
+                    if drawn.is_some() {
+                        root.app.draw_scroll_at(id, drawn);
+                        content_frame = root.app.group_content(id, cols, rows, find_pad);
+                        root.app.draw_scroll_at(id, None);
+                    }
+                }
                 let (mut text_rows, mut diff, mut hex, mut shell) = (None, None, None, None);
                 let mut editor_cells = CellRect::new(0, 0, cols, rows);
                 let mut banner = None;
@@ -1280,6 +1333,7 @@ impl Element for EditorElement {
                     Vec::new()
                 };
                 let mut geom = GroupGeom::new(id, chrome, kind, editor_cells, &metrics, origin);
+                geom.row_shift = row_shift;
                 geom.banner = banner;
                 geom.banner_view = banner_view;
                 geoms.push(geom);

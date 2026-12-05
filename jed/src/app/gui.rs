@@ -273,7 +273,11 @@ impl App {
         let tab = self.groups.get_mut(group)?.active_tab_mut()?;
         let buf = self.buffers.get_mut(tab.buffer)?;
         let overlay = Overlay::for_tab(focused, &self.find, true, tab.buffer, buf, whitespace, blame, wrapping);
-        let editor = editor_rows(buf, &mut tab.view, &self.theme, &self.settings, overlay, cols, rows);
+        tab.view.track_target();
+        let mut editor = editor_rows(buf, &mut tab.view, &self.theme, &self.settings, overlay, cols, rows);
+        // A scroll animation lays the rows out away from the model's target: back to it.
+        tab.view.restore_target();
+        editor.scroll_key ^= tab.buffer.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let hit = GroupHits {
             group,
             grid: EditorGrid {
@@ -294,6 +298,15 @@ impl App {
             rows: GroupRows::Text(editor),
             hit,
         })
+    }
+
+    /// Lays group `group`'s text tab out (the next `group_content` / `group_layout` calls) at
+    /// absolute row `rows` (`None`: at its target) while a frontend animates a scroll; the model
+    /// stays at the target (`View::draw_at`).
+    pub fn draw_scroll_at(&mut self, group: GroupId, rows: Option<f64>) {
+        if let Some(tab) = self.groups.get_mut(group).and_then(|g| g.active_tab_mut()) {
+            tab.view.draw_at(rows);
+        }
     }
 
     /// Where group `group`'s scroll bars and marks column go in `area` (its whole editor rect):

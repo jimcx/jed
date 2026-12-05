@@ -292,6 +292,14 @@ pub struct EditorRows {
     /// frontend draws everything that far up and clips; `rows` then has one extra, partly
     /// visible, row at the bottom.
     pub top_frac: f32,
+    /// The view's scroll target in absolute rows (`View::target_rows`) and whether the pointer
+    /// set it (`View::target_by_pointer`): what a frontend animating scrolls compares between
+    /// frames. `top_frac` and `rows` are of the row it laid out (the target, or `draw_at`'s).
+    pub target_rows: f64,
+    pub target_by_pointer: bool,
+    /// What the scroll belongs to (buffer, revision, size, wrapping): an animation only runs
+    /// between frames with the same key, so switching tabs, editing and resizing jump.
+    pub scroll_key: u64,
     /// The visible ruler columns (text-area cells) and their style: drawn only in cells that
     /// show no text.
     pub rulers: Vec<usize>,
@@ -921,6 +929,14 @@ pub fn editor_rows(
         base,
         rows: out_rows,
         top_frac: view.top_frac(),
+        target_rows: view.target_rows(),
+        target_by_pointer: view.target_by_pointer(),
+        scroll_key: {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (revision, text_cols, height, wrapping).hash(&mut h);
+            h.finish()
+        },
         rulers,
         ruler_style: n("editorRuler.foreground"),
         cursor: cursor_cell,

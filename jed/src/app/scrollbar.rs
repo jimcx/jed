@@ -229,6 +229,9 @@ impl App {
             self.with_text_scroll(g, |t| {
                 let top = t.scroll().top_at_px(f32::from(len), MIN_THUMB_PX, start);
                 t.set_top_f(top);
+                // A drag follows the pointer: it never animates (a track click, which does, is
+                // the press that started it).
+                t.view.mark_pointer_scroll();
             });
             return;
         }

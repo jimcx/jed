@@ -6364,3 +6364,149 @@ fn gui_smooth_scroll_a_a_scroll_bar_drag_follows_the_pointer_in_pixels(cx: &mut 
     assert!(line > 0 && (0.0..1.0).contains(&frac), "{line} {frac}");
     release(&mut cx, grab);
 }
+
+// gui_smooth_scroll-b: the animation of command-driven scrolls, and popups following the offset.
+
+/// How many rows the drawn text lags behind the model's scroll target in the active group
+/// (`GroupGeom::row_shift` is the popups' shift; the part past the offset is the animation).
+fn scroll_lag(root: &Entity<Root>, cx: &VisualTestContext) -> f32 {
+    root.read_with(cx, |r, _| {
+        let f = r.frame.as_ref().unwrap();
+        let g = f.area.groups.iter().find(|g| g.model.active_group).unwrap();
+        g.row_shift + f.layouts.get(g.id).unwrap().top_frac
+    })
+}
+
+fn page_down() -> Command {
+    Command::Move {
+        motion: Motion::PageDown,
+        select: false,
+    }
+}
+
+fn redraw_after(root: &Entity<Root>, cx: &mut VisualTestContext, ms: u64) {
+    cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+    root.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+/// Page down sets the model's target at once; the drawn text starts where it was, is between
+/// the two part way, and lands on the target once the time is up.
+#[gpui::test]
+fn gui_smooth_scroll_b_page_down_animates_to_a_target_the_model_has_at_once(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"line\n".repeat(200));
+    run(&root, &mut cx, page_down());
+    let (target, frac) = view_top(&root, &mut cx);
+    assert!(target >= 8 && frac == 0.0, "the model is at the target: {target}");
+    let lag = scroll_lag(&root, &cx);
+    assert!(
+        (lag - target as f32).abs() < 0.01,
+        "drawn where it was: {lag} of {target}"
+    );
+    redraw_after(&root, &mut cx, crate::style::SCROLL_ANIM_MS / 2);
+    let mid = scroll_lag(&root, &cx);
+    assert!(mid > 0.5 && mid < target as f32 - 0.5, "part way: {mid} of {target}");
+    assert_eq!(view_top(&root, &mut cx).0, target, "the model never moved");
+    redraw_after(&root, &mut cx, crate::style::SCROLL_ANIM_MS);
+    assert_eq!(scroll_lag(&root, &cx), 0.0, "then on the target");
+}
+
+/// With `smooth_scrolling` off the drawn text is on the target at once; so is a one-row nudge
+/// and anything the pointer does.
+#[gpui::test]
+fn gui_smooth_scroll_b_off_nudges_and_the_pointer_jump(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"line\n".repeat(200));
+    root.update(&mut cx, |r, _| r.app.settings.smooth_scrolling = false);
+    run(&root, &mut cx, page_down());
+    assert!(view_top(&root, &mut cx).0 >= 8);
+    assert_eq!(scroll_lag(&root, &cx), 0.0, "off: straight to the target");
+    root.update(&mut cx, |r, _| r.app.settings.smooth_scrolling = true);
+    // The cursor moving past the bottom scrolls a row at a time: no animation.
+    let rows = root.read_with(&cx, |r, _| r.frame.as_ref().unwrap().area.groups[0].editor.height);
+    let before = view_top(&root, &mut cx).0;
+    for _ in 0..usize::from(rows) * 2 {
+        run(
+            &root,
+            &mut cx,
+            Command::Move {
+                motion: Motion::Down,
+                select: false,
+            },
+        );
+    }
+    assert!(view_top(&root, &mut cx).0 > before);
+    assert_eq!(scroll_lag(&root, &cx), 0.0, "a nudge jumps");
+    // A wheel flick of many rows never animates.
+    let at = cell_point(&root, &cx, 1, 1);
+    let lh = line_height(&root, &cx);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(gpui::px(0.), lh * 20.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(scroll_lag(&root, &cx), 0.0, "the wheel jumps");
+}
+
+/// A hover follows the text while it is scrolled by a fraction of a row, and closes when its
+/// anchor's row leaves the area.
+#[gpui::test]
+fn gui_smooth_scroll_b_a_hover_follows_the_offset_and_closes_with_its_anchor(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, &"line\n".repeat(200));
+    let gutter = root.read_with(&cx, |r, _| {
+        let f = r.frame.as_ref().unwrap();
+        let g = f.area.groups.iter().find(|g| g.model.active_group).unwrap();
+        f.layouts.get(g.id).unwrap().grid.gutter_cols as u16
+    });
+    let row6 = editor_cell(&root, &cx, gutter, 6);
+    click_at(&mut cx, row6);
+    root.update(&mut cx, |r, cx| {
+        r.app.demo_hover(2);
+        r.turn(cx);
+    });
+    cx.run_until_parked();
+    let lh = line_height(&root, &cx);
+    let top = piece_bounds(&root, &cx, crate::overlay::Piece::Hover).origin.y;
+    // The model's offset (a wheel would close the hover: it is the pointer's scroll).
+    let scroll = |cx: &mut VisualTestContext, rows: f32| {
+        root.update_in(cx, |r, _, cx| {
+            let (buf, view) = r.app.active_mut().unwrap();
+            view.scroll_rows_frac(&buf.rope, rows);
+            r.turn(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    scroll(&mut cx, 0.5);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.hover.popup.is_some()),
+        "the hover stays open"
+    );
+    let moved = piece_bounds(&root, &cx, crate::overlay::Piece::Hover).origin.y;
+    assert!(
+        (f32::from(top - moved) - f32::from(lh) * 0.5).abs() < 1.0,
+        "up by half a row: {top:?} to {moved:?}"
+    );
+    // The anchor's line (6) at the top, whole: shown; its row partly scrolled up: gone.
+    scroll(&mut cx, 5.5);
+    assert!(
+        painted_piece(&root, &cx, crate::overlay::Piece::Hover).is_some(),
+        "its line is the first row: shown"
+    );
+    scroll(&mut cx, 0.5);
+    assert!(
+        painted_piece(&root, &cx, crate::overlay::Piece::Hover).is_none(),
+        "its row partly above the area: no popup"
+    );
+    scroll(&mut cx, 8.0);
+    assert!(
+        painted_piece(&root, &cx, crate::overlay::Piece::Hover).is_none(),
+        "its line scrolled off: no popup"
+    );
+}

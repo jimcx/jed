@@ -11,6 +11,25 @@ use crate::pairs::AutoClosed;
 use crate::selection::{Selection, Selections};
 use crate::wrap::Wrap;
 
+/// A view's scroll as the GUI animates it: the model is already at its target, so the animation
+/// only changes where `fit` lays the rows out (`View::draw_at`), and restores the target after.
+#[derive(Debug, Clone, Default)]
+struct ScrollDraw {
+    /// Lay the next frames' rows out at this absolute row (`View::top_rows`) instead of the target.
+    at: Option<f64>,
+    /// The target anchor (line, sub-row, offset, start byte) while laid out at `at`.
+    saved: Option<(usize, usize, f32, ByteIdx)>,
+    /// The target's absolute row as of the last `fit` (before `at` was applied).
+    target: f64,
+    /// A pointer scrolled (wheel, thumb drag, touch) since the last `fit`: it never animates.
+    pointer: bool,
+    /// `pointer` as the last `fit` saw it.
+    target_pointer: bool,
+    /// A pixel frontend lays this view out (`track_target`): only then does `fit` compute
+    /// `target`, which walks the wrap counts; the terminal's frames pay nothing for it.
+    track: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct View {
     pub selections: Selections,
@@ -22,6 +41,8 @@ pub struct View {
     /// never sets it. Reset by anything that sets the anchor (reveals, commands, bar clicks),
     /// kept by `fit` and `map_through`; 0 on the first and last row.
     top_frac: f32,
+    /// What a frontend's scroll animation reads and drives (`ScrollDraw`).
+    draw: ScrollDraw,
     /// Start of `top_line`, so the viewport can follow edits made in other views.
     top_byte: ByteIdx,
     pub left_col: usize,
@@ -209,6 +230,7 @@ impl View {
             top_line: 0,
             top_row: 0,
             top_frac: 0.0,
+            draw: ScrollDraw::default(),
             top_byte: ByteIdx(0),
             left_col: 0,
             scroll_width: Default::default(),
@@ -247,6 +269,75 @@ impl View {
         self.top_frac
     }
 
+    /// The first shown row as an absolute row (rows above it on screen, wrapped rows counted,
+    /// plus the offset): the animation's unit. Wrapped, from the counts a frame primed, so
+    /// O(lines) of small sums, as the scroll bar's.
+    pub fn top_rows(&self) -> f64 {
+        let base = if self.wrapping {
+            self.wrap
+                .cached_row_of_line(self.revision, self.top_line, self.width, self.tab_width)
+                .map_or(self.top_line, |r| r + self.top_row)
+        } else {
+            self.top_line
+        };
+        base as f64 + f64::from(self.top_frac)
+    }
+
+    /// Makes `fit` record `target_rows` from now on (the GUI's `group_layout` calls it).
+    pub fn track_target(&mut self) {
+        self.draw.track = true;
+    }
+
+    /// The absolute row `top_rows` read at the last `fit`, before any `draw_at`.
+    pub fn target_rows(&self) -> f64 {
+        self.draw.target
+    }
+
+    /// Whether the scroll the last `fit` saw came from the pointer (wheel, thumb drag, touch):
+    /// those never animate.
+    pub fn target_by_pointer(&self) -> bool {
+        self.draw.target_pointer
+    }
+
+    /// Marks a pointer scroll (the next `fit` reports it in `target_by_pointer`).
+    pub fn mark_pointer_scroll(&mut self) {
+        self.draw.pointer = true;
+    }
+
+    /// Lays the next `fit`s out at absolute row `rows` (`None`: at the target), the model
+    /// staying at its target: a frontend animating the scroll draws between where it was and
+    /// there. `restore_target` ends a layout.
+    pub fn draw_at(&mut self, rows: Option<f64>) {
+        self.draw.at = rows;
+    }
+
+    /// Puts the target anchor back after a layout at `draw_at`'s row.
+    pub fn restore_target(&mut self) {
+        if let Some((line, row, frac, byte)) = self.draw.saved.take() {
+            (self.top_line, self.top_row, self.top_frac, self.top_byte) = (line, row, frac, byte);
+        }
+    }
+
+    /// Moves the anchor to absolute row `rows`, clamped to the text.
+    fn set_top_rows(&mut self, rope: &Rope, rows: f64) {
+        let rows = rows.max(0.0);
+        let whole = rows.floor();
+        let frac = (rows - whole) as f32;
+        let whole = whole as usize;
+        let counted = self.wrapping
+            && self
+                .wrap
+                .cached_total(self.revision, self.width, self.tab_width)
+                .is_some();
+        let (line, row) = if counted {
+            self.wrap
+                .line_at(rope, self.revision, whole, self.width, self.tab_width)
+        } else {
+            (whole.min(pos::line_count(rope) - 1), 0)
+        };
+        self.set_top_frac(rope, line, row, frac);
+    }
+
     /// The rows to lay out: the view's height, and one more while the first row is partly
     /// scrolled up, so the partly visible bottom row exists.
     pub fn draw_rows(&self) -> usize {
@@ -265,6 +356,7 @@ impl View {
     /// rows through [`Self::scroll_lines`], the rest in `top_frac`. Stops at the first row and at
     /// the text's last row, with no offset there.
     pub fn scroll_rows_frac(&mut self, rope: &Rope, delta: f32) {
+        self.draw.pointer = true;
         let total = self.top_frac + delta;
         let mut whole = total.floor();
         let mut frac = total - whole;
@@ -394,6 +486,7 @@ impl View {
     /// then the pending `reveal_range`, else `reveal_pos`, else `reveal_cursor`, cleared.
     /// Both frontends call it every frame with the editor's text size.
     pub fn fit(&mut self, text_cols: usize, rows: usize, wrapping: bool, tab_width: usize, rope: &Rope, revision: u64) {
+        self.restore_target();
         let height = rows.max(1);
         let width = text_cols.max(1);
         let tab = tab_width;
@@ -426,6 +519,17 @@ impl View {
         } else if self.reveal_cursor {
             self.scroll_to_cursor(rope, tab);
             self.reveal_cursor = false;
+        }
+        if self.draw.track || self.draw.at.is_some() {
+            self.draw.target = self.top_rows();
+        }
+        self.draw.target_pointer = std::mem::take(&mut self.draw.pointer);
+        if let Some(rows) = self.draw.at
+            && self.draw.saved.is_none()
+            && (rows - self.draw.target).abs() > 1e-6
+        {
+            self.draw.saved = Some((self.top_line, self.top_row, self.top_frac, self.top_byte));
+            self.set_top_rows(rope, rows);
         }
     }
 

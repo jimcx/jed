@@ -47,6 +47,10 @@ pub const MIN_GROUP_H: f32 = 60.0;
 pub const DRAG_THRESHOLD: f32 = 4.0;
 /// How long a drop overlay takes to ease from one zone to the next (VS Code's ~150 ms).
 pub const DROP_ANIM_MS: u64 = 150;
+/// How long a scroll a command causes takes to ease to its target.
+pub const SCROLL_ANIM_MS: u64 = 120;
+/// Scrolls of at most this many rows (typing, a cursor move) jump instead of animating.
+pub const SCROLL_ANIM_MIN_ROWS: f64 = 2.0;
 
 /// An overlay or popup box's UI row, padding, border and corner.
 pub const UI_ROW_H: f32 = 22.0;

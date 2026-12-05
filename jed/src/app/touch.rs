@@ -350,6 +350,7 @@ impl App {
         } else if let Some(tab) = group.active_tab_mut()
             && let Some(buf) = self.buffers.get(tab.buffer)
         {
+            tab.view.mark_pointer_scroll();
             tab.view.scroll_lines(&buf.rope, rows);
             tab.view.scroll_columns(cols);
         }

@@ -280,6 +280,11 @@ const SETTINGS_KEYS: &[KeySchema] = &[
         "jed-gui only: lines one wheel notch scrolls",
     ),
     key(
+        "smooth_scrolling",
+        ValueKind::Bool,
+        "jed-gui only: animate scrolls a command causes (page down, go to line, reveals)",
+    ),
+    key(
         "scrollback_compression",
         ValueKind::Bool,
         "Keep old scrollback lines compressed (less memory, a little CPU)",

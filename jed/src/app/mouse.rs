@@ -1094,6 +1094,7 @@ impl App {
         };
         if let Some(tab) = group.active_tab_mut() {
             if let Some(buf) = self.buffers.get(tab.buffer) {
+                tab.view.mark_pointer_scroll();
                 tab.view.scroll_lines(&buf.rope, delta);
             }
         } else if let Some(d) = group.active_diff_mut() {

@@ -23,7 +23,7 @@ use jed::gui::{
 use tokio::sync::Notify;
 
 use crate::dialog;
-use crate::editor::{EditorElement, Frame, GroupGeom, Metrics, ShadeAnim, TabGeom};
+use crate::editor::{EditorElement, Frame, GroupGeom, Metrics, ScrollAnim, ShadeAnim, TabGeom};
 use crate::field::{FieldKey, Fields};
 use crate::menu;
 use crate::overlay;
@@ -128,6 +128,8 @@ pub struct Root {
     pub(crate) tab_reveal: std::collections::HashSet<GroupId>,
     /// Each group's drop shade as it eases between zones (`ease_shade`).
     pub(crate) shade_anim: HashMap<GroupId, ShadeAnim>,
+    /// Each group's text scroll as it eases to the model's target (`ease_scroll`).
+    pub(crate) scroll_anim: HashMap<GroupId, ScrollAnim>,
     /// Each group's active tab and bar width at the last turn, so a change reveals the tab.
     tab_active: HashMap<GroupId, usize>,
     tab_widths: HashMap<GroupId, Option<f32>>,
@@ -198,6 +200,7 @@ impl Root {
             tab_bar_hover: None,
             tab_reveal: std::collections::HashSet::new(),
             shade_anim: HashMap::new(),
+            scroll_anim: HashMap::new(),
             tab_active: HashMap::new(),
             tab_widths: HashMap::new(),
             system_mono: None,
@@ -295,6 +298,7 @@ impl Root {
         self.tab_widths = widths;
         self.tab_scroll.retain(|id, _| ids.contains(id));
         self.shade_anim.retain(|id, _| ids.contains(id));
+        self.scroll_anim.retain(|id, _| ids.contains(id));
     }
 
     /// The drop shade group `id` paints at `now` for the core's zone `target`: a new zone eases
@@ -327,6 +331,47 @@ impl Root {
         self.shade_anim.insert(id, anim);
         let (shade, moving) = anim.at(now);
         (Some(shade), moving)
+    }
+
+    /// The row group `id`'s text is drawn at for the model's scroll `target` (an absolute row)
+    /// at `now`: `None` while it is at the target, else where it is on its way there. A
+    /// target more than `style::SCROLL_ANIM_MIN_ROWS` from the last one eases over
+    /// `style::SCROLL_ANIM_MS`, starting from where it is drawn now; the pointer's (`by_pointer`),
+    /// another `key` (tab, edit, resize), `smooth_scrolling` off and the platform's reduced
+    /// motion jump. `true` while it is moving.
+    pub(crate) fn ease_scroll(
+        &mut self,
+        id: GroupId,
+        key: u64,
+        target: f64,
+        by_pointer: bool,
+        now: std::time::Instant,
+        reduce_motion: bool,
+    ) -> (Option<f64>, bool) {
+        let enabled = self.app.settings.smooth_scrolling && !reduce_motion;
+        let at = |to| ScrollAnim {
+            key,
+            from: to,
+            to,
+            start: now,
+        };
+        let anim = match self.scroll_anim.get(&id) {
+            Some(a) if a.key == key && a.to == target => *a,
+            Some(a)
+                if a.key == key && enabled && !by_pointer && (target - a.to).abs() > style::SCROLL_ANIM_MIN_ROWS =>
+            {
+                ScrollAnim {
+                    from: a.at(now).0,
+                    to: target,
+                    start: now,
+                    key,
+                }
+            }
+            _ => at(target),
+        };
+        self.scroll_anim.insert(id, anim);
+        let (drawn, moving) = anim.at(now);
+        (moving.then_some(drawn), moving)
     }
 
     /// Shuts the app down (language servers, terminals) and ends the program. Blocks the UI
