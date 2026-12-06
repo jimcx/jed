@@ -1096,7 +1096,7 @@ impl App {
     /// belongs to one of them.
     fn list_shown(&self, surface: ListSurface) -> Option<ScrollTarget> {
         match surface {
-            ListSurface::Side => Some(ScrollTarget::Side(self.ui.side_panel)),
+            ListSurface::Side | ListSurface::History => Some(ScrollTarget::Side(self.ui.side_panel)),
             ListSurface::Panel => Some(ScrollTarget::Panel(self.ui.panel_tab)),
             _ => None,
         }

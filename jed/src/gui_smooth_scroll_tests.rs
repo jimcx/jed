@@ -756,6 +756,34 @@ async fn gui_smooth_scroll_d_the_completion_list_keeps_a_fraction_until_it_is_fi
     assert_eq!(app.list_frac(ListSurface::Completion), 0.0);
 }
 
+/// The side panel's history list is the Explorer's Git History or Source Control's COMMITS: an
+/// offset set in one is not drawn on the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_d_a_history_fraction_stays_with_the_side_view_it_was_set_in() {
+    use crate::git_history_tests::{draw, fast_commits, settle_history};
+    let (_d, root, state) = crate::milestone10_tests::dirs();
+    crate::git::test_repo::init(&root);
+    fast_commits(&root, 30);
+    let mut app = crate::milestone10_tests::open_file_app(&root, &state, "a.txt");
+    assert!(settle_history(&mut app, &root.join("a.txt"), 30).await);
+    draw(&mut app);
+    app.gui = true;
+    app.mouse_on(MouseTarget::HistoryRow(0), wheel(0.0, 0.5));
+    assert_eq!(app.list_frac(ListSurface::History), 0.5);
+    app.mouse_on(
+        MouseTarget::Icon(crate::layout::SidePanel::SourceControl),
+        action_down(),
+    );
+    assert_eq!(app.ui.side_panel, crate::layout::SidePanel::SourceControl);
+    assert!(
+        app.settle(|a| !a.git.running() && !a.branch_history.loading && a.branch_history.commits.len() == 30)
+            .await
+    );
+    draw(&mut app);
+    assert_eq!(app.branch_history.scroll(), 0, "COMMITS at the same top");
+    assert_eq!(app.list_frac(ListSurface::History), 0.0, "COMMITS was never scrolled");
+}
+
 /// A palette with its rows over the 2 it shows, in a GUI app, wheeled by 0.5 at its first row.
 async fn palette_at_top_with_frac() -> (tempfile::TempDir, App) {
     let (d, mut app) = explorer_app(10).await;

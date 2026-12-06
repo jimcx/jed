@@ -45,7 +45,7 @@ fn cli_log(root: &Path, path: &str) -> Vec<String> {
 }
 
 /// Waits until `path`'s history is loaded with `len` commits (and git isn't still reading).
-async fn settle_history(app: &mut App, path: &Path, len: usize) -> bool {
+pub(crate) async fn settle_history(app: &mut App, path: &Path, len: usize) -> bool {
     let path = path.to_path_buf();
     app.settle(move |a| {
         !a.git.running()
@@ -56,7 +56,7 @@ async fn settle_history(app: &mut App, path: &Path, len: usize) -> bool {
     .await
 }
 
-fn draw(app: &mut App) -> Terminal<TestBackend> {
+pub(crate) fn draw(app: &mut App) -> Terminal<TestBackend> {
     app.ui.side_width = SIDE_WIDTH;
     draw_sized(app, 120, 24)
 }
@@ -239,7 +239,7 @@ async fn quit(mut app: App) {
 
 /// 205 real commits on `a.txt`, made with `git2` (one CLI call per commit would be slow); each
 /// changes the file so the history walk shows it.
-fn fast_commits(root: &Path, n: usize) {
+pub(crate) fn fast_commits(root: &Path, n: usize) {
     let repo = git2::Repository::open(root).unwrap();
     let signature =
         |i: usize| git2::Signature::new("t", "t@example.com", &git2::Time::new(1_700_000_000 + i as i64, 0)).unwrap();
