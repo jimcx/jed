@@ -529,6 +529,40 @@ async fn gui_smooth_scroll_c_a_shell_scrolls_back_from_the_bottom_rows_edge() {
     assert_eq!(run(&app).1, 0.0, "whole rows only without a pixel frontend");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_c_a_whole_row_move_of_a_shell_leaves_no_offset() {
+    use crate::tasks::search::{self, Match};
+    let (_d, root, state) = crate::shell_tests::dirs();
+    let app = full_shell(&root, &state).await;
+    let run = &app.group().active_shell().unwrap().run;
+    let partly = || {
+        run.scroll(0);
+        run.scroll_to(false);
+        run.scroll_by_frac(-2.5);
+        assert!(run.scroll_frac() > 0.0);
+    };
+    // Scroll to Top: the oldest row, with no partial row.
+    partly();
+    run.scroll_to(true);
+    assert_eq!(run.scroll_frac(), 0.0);
+    // The terminal area's cell bar.
+    partly();
+    run.set_scrollback_from_top(5);
+    assert_eq!(run.scroll_frac(), 0.0);
+    // A search revealing a match off screen.
+    partly();
+    search::reveal(
+        run,
+        Match {
+            line: -100,
+            start: 0,
+            end: 1,
+        },
+    );
+    assert!(run.screen().screen().scrollback() > 0);
+    assert_eq!(run.scroll_frac(), 0.0);
+}
+
 // ---- d: lists and the remaining pixel scroll bars -------------------------------------------
 
 use crate::app::ListSurface;

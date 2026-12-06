@@ -181,6 +181,7 @@ pub fn reveal(run: &Run, m: Match) {
     if !(0..rows as isize).contains(&row) {
         let target = (rows as isize / 2 - m.line).max(0) as usize;
         screen.set_scrollback(target);
+        run.clear_scroll_frac();
     }
 }
 

@@ -1065,7 +1065,11 @@ impl Run {
     /// allows). False, the view untouched, when the command is gone from the ring or its first
     /// row has left the scrollback.
     pub fn scroll_to_command(&self, id: u64) -> bool {
-        scroll_to_start(&mut self.screen(), id)
+        let moved = scroll_to_start(&mut self.screen(), id);
+        if moved {
+            self.clear_scroll_frac();
+        }
+        moved
     }
 
     /// Resizes the screen and the PTY (the process gets SIGWINCH). Zero is taken as one. A size
@@ -1116,10 +1120,16 @@ impl Run {
     /// clamped; 0 rows back is the live screen. The selection stays on its text (its cells are
     /// scroll-independent).
     pub fn scroll(&self, lines: isize) {
-        self.shared.scroll_frac.store(0, Ordering::Relaxed);
+        self.clear_scroll_frac();
         let mut parser = self.screen();
         let back = parser.screen().scrollback();
         parser.screen_mut().set_scrollback(back.saturating_add_signed(-lines));
+    }
+
+    /// Drops the sub-row offset: every whole-row move of the view (`scroll`, `scroll_to`,
+    /// `set_scrollback_from_top`, a command or search reveal) lands row-aligned.
+    pub(crate) fn clear_scroll_frac(&self) {
+        self.shared.scroll_frac.store(0, Ordering::Relaxed);
     }
 
     /// How far the scrollback's first row is scrolled up, as a fraction of a row in `[0, 1)` (a
@@ -1179,6 +1189,7 @@ impl Run {
     /// Scrolls to the oldest output kept (`top`) or back to the live screen. The selection stays
     /// on its text.
     pub fn scroll_to(&self, top: bool) {
+        self.clear_scroll_frac();
         self.screen()
             .screen_mut()
             .set_scrollback(if top { usize::MAX } else { 0 });
@@ -1199,6 +1210,7 @@ impl Run {
     /// Puts the scrollback `top` rows from the oldest output (the `Scroll::rows` space; `max` is
     /// the live screen). Keeps the selection, as `scroll` / `scroll_to` do.
     pub fn set_scrollback_from_top(&self, top: usize) {
+        self.clear_scroll_frac();
         let mut parser = self.screen();
         let screen = parser.screen_mut();
         screen.set_scrollback(usize::MAX);
