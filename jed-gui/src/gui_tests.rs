@@ -461,7 +461,7 @@ fn gui_pointer_input_d_platform_click_counts_select_the_word_and_line(cx: &mut T
 }
 
 /// A trackpad's pixel deltas arrive as fractional lines and add up in the core: three 0.4-line
-/// events cross one row; a line delta is still a whole notch (`WHEEL_LINES` rows).
+/// events cross one row; a line delta is still a whole notch (`mouse_wheel_scroll_lines` rows).
 #[gpui::test]
 fn gui_pointer_input_d_fractional_wheel_deltas_accumulate_in_the_core(cx: &mut TestAppContext) {
     let rt = runtime();

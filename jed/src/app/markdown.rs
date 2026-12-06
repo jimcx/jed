@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::mouse::{Drag, ScrollKey, shift_columns};
+use super::mouse::{Drag, ScrollKey};
 use super::{App, AppEvent, Level};
 use crate::buffer::BufferId;
 use crate::buffer::pos;
@@ -297,7 +297,7 @@ impl App {
                 let (dx, dy) = if x != 0.0 {
                     (x, y)
                 } else if shift {
-                    (shift_columns(y), 0.0)
+                    (self.shift_columns(y), 0.0)
                 } else {
                     (0.0, y)
                 };

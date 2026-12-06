@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::files::Goto;
-use super::mouse::{Drag, ScrollKey, shift_columns};
+use super::mouse::{Drag, ScrollKey};
 use super::quick_diff::{StageAt, What};
 use super::{App, AppEvent, Focus, Level, Prompt};
 use crate::buffer::BufferId;
@@ -1073,7 +1073,7 @@ impl App {
                 let (dx, dy) = if x != 0.0 {
                     (x, y)
                 } else if a.shift() {
-                    (shift_columns(y), 0.0)
+                    (self.shift_columns(y), 0.0)
                 } else {
                     (0.0, y)
                 };

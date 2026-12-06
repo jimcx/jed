@@ -77,17 +77,12 @@ impl ScrollKey {
     }
 }
 
-/// A Shift + vertical wheel's columns: a vertical notch's `WHEEL_LINES` rows are a sideways
-/// step of `SIDE_STEP` columns (VS Code), scaled for a fractional wheel so the proportion
-/// holds. The multiply comes first so a whole notch is exact.
-pub(super) fn shift_columns(y: f32) -> f32 {
-    y * SIDE_STEP as f32 / WHEEL_LINES as f32
-}
-
 /// A wheel's leftover fraction of a line per scroll surface (`App::wheel_frac`): a frontend
 /// hands over its own fractional lines, the core adds them up and applies the whole rows and
-/// columns, so a trackpad's small deltas add up. `gui_smooth_scroll` can later move each view's
-/// fraction into the view itself, for a sub-row offset.
+/// columns, so a trackpad's small deltas add up. The terminal UI's wheel and the surfaces with
+/// no sub-row offset use it (tab bars, a terminal program's notches, a hex tab with the
+/// inspector below); a pixel frontend's views and lists keep their own (`scroll_frac_surface`,
+/// `list_fracs`).
 #[derive(Debug, Default)]
 pub(super) struct WheelFrac {
     left: HashMap<ScrollKey, [f32; 2]>,
@@ -633,7 +628,7 @@ impl App {
         {
             let (_, rows) = self
                 .wheel_frac
-                .take(ScrollKey::Terminal(run), 0.0, y / WHEEL_LINES as f32);
+                .take(ScrollKey::Terminal(run), 0.0, y / self.wheel_notch());
             if rows != 0
                 && let Some(program) = self.terminal_run_by_id(run)
                 && program.status().is_running()
@@ -708,7 +703,7 @@ impl App {
         // The wheel over a program gets whole notches: its lines accumulate in the core's
         // fraction, so a trackpad's small deltas add up. A full-screen program without mouse
         // reporting (less, man) gets a cursor key per line; an xterm mouse report one wheel
-        // event per `WHEEL_LINES` lines.
+        // event per notch (`wheel_notch` lines).
         if let PointerKind::Wheel { y, .. } = a.kind
             && y != 0.0
         {
@@ -732,7 +727,7 @@ impl App {
                 self.wheel_frac.take(ScrollKey::Terminal(id), 0.0, y)
             } else {
                 self.wheel_frac
-                    .take(ScrollKey::Terminal(id), 0.0, y / WHEEL_LINES as f32)
+                    .take(ScrollKey::Terminal(id), 0.0, y / self.wheel_notch())
             };
             let Some(run) = self.terminal_run_by_id(id) else {
                 return true;
@@ -986,7 +981,7 @@ impl App {
         // scrolling vertically.
         if let PointerKind::Wheel { x, y, .. } = a.kind {
             let sideways = x == 0.0 && a.shift() && matches!(target, MouseTarget::Editor(_));
-            let (dx, dy) = if sideways { (shift_columns(y), 0.0) } else { (x, y) };
+            let (dx, dy) = if sideways { (self.shift_columns(y), 0.0) } else { (x, y) };
             self.scroll_by(&target, dx, dy);
             return;
         }
@@ -1078,6 +1073,23 @@ impl App {
             let s = s.scroll();
             (s.top.min(s.max_top), s.max_top)
         })
+    }
+
+    /// The rows a frontend's wheel notch is: the `mouse_wheel_scroll_lines` setting in a pixel
+    /// frontend (its wheel handlers read it), else the terminal's `WHEEL_LINES`.
+    pub(super) fn wheel_notch(&self) -> f32 {
+        if self.gui {
+            self.settings.mouse_wheel_scroll_lines.max(1) as f32
+        } else {
+            WHEEL_LINES as f32
+        }
+    }
+
+    /// A Shift + vertical wheel's columns: a vertical notch's rows (`wheel_notch`) are a
+    /// sideways step of `SIDE_STEP` columns (VS Code), scaled for a fractional wheel so the
+    /// proportion holds. The multiply comes first so a whole notch is exact.
+    pub(super) fn shift_columns(&self, y: f32) -> f32 {
+        y * SIDE_STEP as f32 / self.wheel_notch()
     }
 
     /// Which list a shared surface shows (the side panel, the bottom tab): a stored offset

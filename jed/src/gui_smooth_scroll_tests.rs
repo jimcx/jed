@@ -825,6 +825,75 @@ async fn gui_smooth_scroll_d_a_completion_fraction_at_the_first_row_drops_on_a_k
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_a_shift_wheel_columns_follow_the_notch_setting() {
+    use crossterm::event::KeyModifiers;
+    let long: String = (0..100).map(|_| format!("{}\n", "x".repeat(400))).collect();
+    let (_d, mut app) = text_app(&long);
+    app.gui = true;
+    app.settings.mouse_wheel_scroll_lines = 6;
+    crate::shell_tests::draw(&mut app, 100, 30);
+    let t = text_target(&mut app, 0, 0);
+    let shift = |dy: f32| MouseAction {
+        modifiers: KeyModifiers::SHIFT,
+        ..wheel(0.0, dy)
+    };
+    // One notch is the setting's six rows: one sideways step, not two.
+    app.mouse_on(t, shift(6.0));
+    let step = crate::mouse_target::SIDE_STEP as usize;
+    assert_eq!(app.active_mut().unwrap().1.left_col, step);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_a_a_programs_wheel_event_is_one_notch_of_the_setting() {
+    use crate::shell_tests::{dirs, screen_text, shell_app};
+    let (_d, root, state) = dirs();
+    let mut app = shell_app(&root, &state);
+    app.tasks.shell = jterm::testing::fake_shell();
+    app.new_shell_in_editor();
+    app.group()
+        .active_shell()
+        .unwrap()
+        .run
+        .write(b"printf '\\033[?1000h\\033[?1006h'; cat\n");
+    assert!(
+        app.settle(|a| {
+            let run = &a.group().active_shell().unwrap().run;
+            run.screen().screen().mouse_protocol_mode() != vt100::MouseProtocolMode::None
+        })
+        .await,
+        "the program asked for the mouse:\n{}",
+        screen_text(&app)
+    );
+    app.gui = true;
+    app.settings.mouse_wheel_scroll_lines = 6;
+    let group = app.groups.active;
+    let layout = app.group_shell(group, 100, 20).unwrap();
+    let t = app.group_content_target(group, Some(&layout.hit), 2, 2);
+    let wheels = |app: &App| screen_text(app).matches("<64;").count();
+    let mark = |app: &App, text: &[u8]| {
+        app.group().active_shell().unwrap().run.write(text);
+    };
+    // Half a notch (three of six lines): nothing; the marker proves the program saw nothing.
+    app.mouse_on(t.clone(), wheel(0.0, -3.0));
+    mark(&app, b"MARK1\n");
+    assert!(
+        app.settle(|a| screen_text(a).contains("MARK1")).await,
+        "{}",
+        screen_text(&app)
+    );
+    assert_eq!(wheels(&app), 0, "{}", screen_text(&app));
+    // The rest of the notch: one event.
+    app.mouse_on(t, wheel(0.0, -3.0));
+    mark(&app, b"MARK2\n");
+    assert!(
+        app.settle(|a| screen_text(a).contains("MARK2")).await,
+        "{}",
+        screen_text(&app)
+    );
+    assert_eq!(wheels(&app), 1, "{}", screen_text(&app));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn gui_smooth_scroll_c_a_hex_tab_with_the_inspector_below_adds_up_small_steps_to_whole_rows() {
     let (_d, _root, mut app) = crate::hex_tests::hex_app().await;
     crate::hex_tests::quick_open(&mut app, "bin.dat").await;
