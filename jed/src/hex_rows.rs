@@ -212,7 +212,8 @@ pub fn hex_rows(tab: &mut HexTab, theme: &Theme, max: usize, overlay: Overlay, f
     };
     // The inspector below the rows has no room for a partly visible bottom row; beside them it
     // stays put while the rows (the frontend scrolls the columns left of `text`) move.
-    if matches!(panel, Some((_, Placement::Below))) {
+    tab.whole_rows = matches!(panel, Some((_, Placement::Below)));
+    if tab.whole_rows {
         tab.top_frac = 0.0;
     }
     tab.fit(area.width as usize, area.height as usize, max, overlay.grouping);

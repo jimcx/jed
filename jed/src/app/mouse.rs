@@ -1213,7 +1213,11 @@ impl App {
             return true;
         }
         if let Some(h) = g.active_hex_mut() {
-            h.scroll_by_frac(dy);
+            if h.whole_rows {
+                h.scroll_by(self.wheel_frac.take(ScrollKey::Group(group), 0.0, dy).1);
+            } else {
+                h.scroll_by_frac(dy);
+            }
             return true;
         }
         let Some(tab) = g.active_tab_mut() else {

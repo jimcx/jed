@@ -982,6 +982,9 @@ pub struct HexTab {
     /// How far the top row is scrolled up, as a fraction of a row in `[0, 1)`: a pixel
     /// frontend's wheel sets it (`scroll_by_frac`); any move of the top row zeroes it.
     pub top_frac: f32,
+    /// The data inspector is below the rows (`hex_rows`, each frame): no partly shown row there,
+    /// so a pixel wheel scrolls whole rows (`App::wheel_frac` keeps the rest).
+    pub whole_rows: bool,
     /// The layout drawn last (16 bytes per row until the first frame).
     pub layout: Layout,
     /// Rows on screen, as drawn last.
@@ -1008,6 +1011,7 @@ impl HexTab {
             column: Column::Hex,
             top: 0,
             top_frac: 0.0,
+            whole_rows: false,
             layout,
             height: 1,
             reveal: false,

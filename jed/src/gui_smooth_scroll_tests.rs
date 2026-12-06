@@ -825,6 +825,24 @@ async fn gui_smooth_scroll_d_a_completion_fraction_at_the_first_row_drops_on_a_k
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_c_a_hex_tab_with_the_inspector_below_adds_up_small_steps_to_whole_rows() {
+    let (_d, _root, mut app) = crate::hex_tests::hex_app().await;
+    crate::hex_tests::quick_open(&mut app, "bin.dat").await;
+    app.gui = true;
+    // Too narrow for the inspector beside the rows: it goes below them.
+    app.hex_inspector = true;
+    crate::hex_tests::draw(&mut app, 50, 30);
+    assert!(app.active_hex().unwrap().whole_rows, "the inspector is below");
+    let t = over_group(app.groups.active);
+    for _ in 0..8 {
+        app.mouse_on(t.clone(), wheel(0.0, 0.25));
+        crate::hex_tests::draw(&mut app, 50, 30);
+    }
+    let h = app.active_hex().unwrap();
+    assert_eq!((h.top_row(), h.top_frac), (2, 0.0), "eight quarter rows are two rows");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn gui_smooth_scroll_c_a_click_on_a_hex_tabs_partly_shown_bottom_row_hits_it() {
     use crate::mouse_target::ViewPoint;
     let (_d, _root, mut app) = crate::hex_tests::hex_app().await;

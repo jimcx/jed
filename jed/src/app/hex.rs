@@ -620,9 +620,15 @@ impl App {
             return false;
         };
         // The wheel's whole rows, from its fraction; taken before borrowing the tab.
+        let whole = self
+            .groups
+            .get(g)
+            .and_then(|g| g.active_hex())
+            .is_some_and(|h| h.whole_rows);
         let (rows, pixels) = match a.kind {
-            // A pixel frontend's rows scroll by the fraction (`HexTab::top_frac`).
-            PointerKind::Wheel { y, .. } if self.gui => (0, y),
+            // A pixel frontend's rows scroll by the fraction (`HexTab::top_frac`), but whole
+            // rows with the inspector below them.
+            PointerKind::Wheel { y, .. } if self.gui && !whole => (0, y),
             PointerKind::Wheel { y, .. } => (self.wheel_frac.take(ScrollKey::Group(g), 0.0, y).1, 0.0),
             _ => (0, 0.0),
         };
