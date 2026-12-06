@@ -31,12 +31,23 @@ pub(super) fn rel_cell(rect: Rect, x: u16, y: u16) -> Cell2 {
 
 /// A pointer cell in a terminal screen's `area`: counted from its corner, clamped into it.
 pub(super) fn term_point(area: Rect, x: u16, y: u16) -> TermPoint {
+    term_point_below(area, x, y, false)
+}
+
+/// [`term_point`] over a screen a pixel frontend draws partly scrolled back (`below`, the run's
+/// `scroll_frac` > 0): the partly shown row under the area is hit too, as row `height` (the next
+/// newer line, `TermPoint::row`).
+pub(super) fn term_point_below(area: Rect, x: u16, y: u16, below: bool) -> TermPoint {
+    let rows = Rect {
+        height: area.height + u16::from(below && area.height > 0),
+        ..area
+    };
     TermPoint {
         col: x.saturating_sub(area.x).min(area.width.saturating_sub(1)),
-        row: y.saturating_sub(area.y).min(area.height.saturating_sub(1)),
+        row: y.saturating_sub(area.y).min(rows.height.saturating_sub(1)),
         width: area.width,
         height: area.height,
-        inside: area.contains(Position { x, y }),
+        inside: rows.contains(Position { x, y }),
     }
 }
 

@@ -181,6 +181,8 @@ pub struct Cell2 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermPoint {
     pub col: u16,
+    /// `height` for the partly shown row below a screen a pixel frontend draws partly scrolled
+    /// back (the next newer line).
     pub row: u16,
     /// The area's size in cells.
     pub width: u16,

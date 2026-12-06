@@ -1341,6 +1341,8 @@ impl App {
         match ev {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 tracing::trace!(target: "input", ?key);
+                // A key snaps every list back to whole rows (a pixel frontend's sub-row offset).
+                self.list_fracs.clear();
                 self.message = None;
                 self.clear_tab_tip();
                 // Any key closes the hover popup; Esc in the editor does only that.
@@ -1543,6 +1545,7 @@ impl App {
     fn execute(&mut self, cmd: Command) {
         let _span = tracing::debug_span!("command", name = %cmd.name()).entered();
         let t = Instant::now();
+        self.list_fracs.clear();
         #[cfg(test)]
         {
             self.last_command = Some(cmd);

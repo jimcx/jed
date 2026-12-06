@@ -53,14 +53,18 @@ pub(crate) fn target(app: &mut jed::gui::App, state: &TerminalState, p: Point<Pi
     let Some(g) = state.view.group_at(p) else {
         return MouseTarget::Nothing;
     };
-    let (col, mut row) = g.content_cell(&state.metrics, p);
+    let (col, row) = g.content_cell(&state.metrics, p);
     let hits = state.layouts.get(g.id);
-    // A shell scrolled back by a fraction of a row is hit where it is drawn.
-    if let Some(h) = hits.filter(|h| h.top_frac > 0.) {
-        let y = (p.y - g.editor_origin.y) / state.metrics.line_height;
-        row = (y + h.top_frac).floor() as i32;
+    let target = app.group_content_target(g.id, hits, col, row);
+    // A shell scrolled back by a fraction of a row is hit where it is drawn (its scroll bars
+    // are not scrolled).
+    match hits.filter(|h| h.top_frac > 0.) {
+        Some(h) if matches!(target, MouseTarget::Editor(_)) => {
+            let y = (p.y - g.editor_origin.y) / state.metrics.line_height;
+            app.group_content_target(g.id, hits, col, (y + h.top_frac).floor() as i32)
+        }
+        _ => target,
     }
-    app.group_content_target(g.id, hits, col, row)
 }
 
 /// One group as `prepaint` resolved it for `paint`.

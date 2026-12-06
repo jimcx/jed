@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use ratatui::layout::Rect;
 
 use super::mouse::{Drag, ListSurface};
-use super::mouse_hit::{diff_cell, diff_point_in, hex_point_in, rel_cell, term_point, text_point_at};
+use super::mouse_hit::{diff_cell, diff_point_in, hex_point_in, rel_cell, term_point_below, text_point_at};
 use super::tab_drag::TabDrop;
 use super::{App, AppEvent, Focus, Level, Timer};
 use crate::buffer::file::Eol;
@@ -587,9 +587,14 @@ impl App {
             overlay,
             Rect::new(0, 0, cols, rows),
         );
+        // A partly scrolled tab's partly shown bottom row is hit too.
+        let text = CellRect {
+            height: hex.text.height + u16::from(hex.top_frac > 0.0),
+            ..hex.text
+        };
         let hit = GroupHits {
             group,
-            hex: Some((hex.text, hex.hit.clone())),
+            hex: Some((text, hex.hit.clone())),
             top_frac: hex.top_frac,
             ..GroupHits::default()
         };
@@ -708,7 +713,9 @@ impl App {
             .filter(|h| h.list.contains(at) || more(h))
             .and_then(|h| h.rows.get((py.saturating_sub(h.list.y)) as usize).cloned());
         let term = match (self.ui.panel_tab, &view.term) {
-            (PanelTab::Task(_), Some(_)) => Some(term_point(task_area(view.area.into()), px, py)),
+            (PanelTab::Task(_), Some(t)) => {
+                Some(term_point_below(task_area(view.area.into()), px, py, t.top_frac > 0.0))
+            }
             _ => None,
         };
         MouseTarget::Panel(PanelHit { row, term })
@@ -925,7 +932,11 @@ impl App {
                     len: at.bar_len,
                 },
                 Some(Drag::Terminal { .. } | Drag::Report { .. }) => {
-                    DragPoint::Terminal(term_point(task_area(at.area.into()), at.x, at.y))
+                    let below = app
+                        .shown_task()
+                        .and_then(|id| app.tasks.get(id))
+                        .is_some_and(|r| r.scroll_frac() > 0.0);
+                    DragPoint::Terminal(term_point_below(task_area(at.area.into()), at.x, at.y, below))
                 }
                 _ => DragPoint::None,
             };
@@ -1242,7 +1253,12 @@ impl App {
             };
             return MouseTarget::Editor(EditorHit {
                 group,
-                view: ViewPoint::Terminal(term_point(Rect::from(area), cell(col), cell(row))),
+                view: ViewPoint::Terminal(term_point_below(
+                    Rect::from(area),
+                    cell(col),
+                    cell(row),
+                    hit.top_frac > 0.0,
+                )),
                 special,
             });
         }
@@ -1302,7 +1318,8 @@ impl App {
                 let Some(area) = hit.and_then(|h| h.shell) else {
                     return DragPoint::None;
                 };
-                DragPoint::Terminal(term_point(Rect::from(area), cell(col), cell(row)))
+                let below = hit.is_some_and(|h| h.top_frac > 0.0);
+                DragPoint::Terminal(term_point_below(Rect::from(area), cell(col), cell(row), below))
             }
             _ => DragPoint::None,
         }

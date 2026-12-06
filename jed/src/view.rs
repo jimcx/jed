@@ -372,16 +372,22 @@ impl View {
             // A tiny negative total rounds `1 - x` up to 1 in f32: that is the next row.
             (whole, frac) = (whole + 1.0, 0.0);
         }
+        // Clamped at the first row: fewer than `-whole` rows are above the top (landing on the
+        // first row exactly keeps the offset, as `carry_frac` does).
+        let clamped = whole < 0.0 && {
+            let short = (-whole) as usize - 1;
+            if self.wrapping {
+                self.rows_up(rope, self.top_line, self.top_row, short) == (0, 0)
+            } else {
+                self.top_line <= short
+            }
+        };
         self.scroll_lines(rope, whole as isize);
         self.top_frac = frac;
-        if whole < 0.0 && self.at_first_row() {
+        if clamped {
             self.top_frac = 0.0;
         }
         self.clamp_frac(rope);
-    }
-
-    fn at_first_row(&self) -> bool {
-        self.top_line == 0 && self.top_row == 0
     }
 
     /// Zeroes `top_frac` on the text's last row (no partial row past the end).
@@ -1080,6 +1086,13 @@ mod tests {
         assert_eq!((v.top_line(), v.top_frac()), (0, 0.0), "no offset on the first row");
         v.scroll_rows_frac(&buf.rope, -0.3);
         assert_eq!((v.top_line(), v.top_frac()), (0, 0.0));
+        // Gliding into the first row keeps the offset when not clamped there.
+        v.scroll_rows_frac(&buf.rope, 1.0);
+        v.scroll_rows_frac(&buf.rope, -0.5);
+        assert_eq!(v.top_line(), 0);
+        assert!((v.top_frac() - 0.5).abs() < 1e-5, "{}", v.top_frac());
+        v.scroll_rows_frac(&buf.rope, -0.75);
+        assert_eq!((v.top_line(), v.top_frac()), (0, 0.0), "clamped at the first row");
         v.scroll_rows_frac(&buf.rope, 5.0);
         v.scroll_rows_frac(&buf.rope, -1e-9);
         assert_eq!((v.top_line(), v.top_frac()), (5, 0.0), "never an offset of a whole row");

@@ -144,16 +144,22 @@ impl ListSurface {
 /// moved it drops the offset) and the list isn't at its last page.
 #[derive(Debug, Default)]
 pub(super) struct ListFracs {
-    at: HashMap<ScrollKey, (f32, usize)>,
+    at: HashMap<ScrollKey, (f32, usize, Option<ScrollTarget>)>,
 }
 
 impl ListFracs {
-    /// The offset of `key`'s list whose top is `top` of at most `max_top`.
-    /// A stale entry (the top moved, or the last page) is dropped, so it can't come back to life
-    /// if the top later returns to that row.
-    fn get(&mut self, key: ScrollKey, top: usize, max_top: usize) -> f32 {
+    /// Drops every offset (a key or command: the lists snap back to whole rows).
+    pub(super) fn clear(&mut self) {
+        self.at.clear();
+    }
+
+    /// The offset of `key`'s list whose top is `top` of at most `max_top`, and which is the list
+    /// `shown` (the side panel or bottom tab a shared surface currently shows).
+    /// A stale entry (the top moved, another list is shown, or the last page) is dropped, so it
+    /// can't come back to life if the top later returns to that row.
+    fn get(&mut self, key: ScrollKey, shown: Option<ScrollTarget>, top: usize, max_top: usize) -> f32 {
         match self.at.get(&key) {
-            Some(&(frac, at)) if at == top && top < max_top => frac,
+            Some(&(frac, at, ctx)) if at == top && top < max_top && ctx == shown => frac,
             Some(_) => {
                 self.at.remove(&key);
                 0.0
@@ -253,7 +259,7 @@ fn cell_event(tp: &TermPoint, a: &MouseAction) -> MouseEvent {
     MouseEvent {
         kind: a.kind.into(),
         column: tp.col,
-        row: tp.row,
+        row: tp.row.min(tp.height.saturating_sub(1)),
         modifiers: a.modifiers,
     }
 }
@@ -261,6 +267,20 @@ fn cell_event(tp: &TermPoint, a: &MouseAction) -> MouseEvent {
 /// The area a `TermPoint`'s cells are counted in, with its corner at 0, 0.
 fn tp_area(tp: &TermPoint) -> Rect {
     Rect::new(0, 0, tp.width, tp.height)
+}
+
+/// The screen cell under `tp` (`select::screen_cell`) and its selection cell. The partly shown
+/// row below a partly scrolled-back screen (`tp.row == tp.height`) is the next newer line: its
+/// selection cell is one line down and it has no screen cell (`None`) in the viewport.
+fn tp_cells(s: &vt100::Screen, tp: &TermPoint) -> (Option<(u16, u16)>, select::Cell) {
+    let below = tp.row >= tp.height && s.scrollback() > 0;
+    let (row, col) = select::screen_cell(s, tp_area(tp), tp.col, tp.row);
+    let (line, col) = select::cell_at(row, col, s.scrollback());
+    if below {
+        (None, (line + 1, col))
+    } else {
+        (Some((row, col)), (line, col))
+    }
 }
 
 /// Which text field a `Drag::Field` extends the selection of.
@@ -803,14 +823,12 @@ impl App {
             if s.mouse_protocol_mode() != MouseProtocolMode::None {
                 return false;
             }
-            let (row, col) = select::screen_cell(s, tp_area(&tp), tp.col, tp.row);
-            let cell = select::cell_at(row, col, s.scrollback());
+            let (on_screen, cell) = tp_cells(s, &tp);
             // A double-click selects the path-like run under the pointer (none on a
             // non-path cell: the empty selection a click makes).
-            let seed = if count == 2 {
-                select::path_run(s, (row, col))
-            } else {
-                None
+            let seed = match on_screen {
+                Some(at) if count == 2 => select::path_run(s, at),
+                _ => None,
             };
             // A press is an empty selection until the pointer moves, so a click clears it.
             // Set while the screen is held, so no output lands between the cell and the drag.
@@ -857,9 +875,8 @@ impl App {
             select::shift_drag_cell(anchor.1, moved),
         );
         let s = screen.screen();
-        let (row, col) = select::screen_cell(s, tp_area(tp), tp.col, tp.row);
-        let head = select::cell_at(row, col, s.scrollback());
-        let word_run = if word { select::path_run(s, (row, col)) } else { None };
+        let (on_screen, head) = tp_cells(s, tp);
+        let word_run = on_screen.filter(|_| word).and_then(|at| select::path_run(s, at));
         let (start, head) = if word {
             select::round_run_drag(anchor, head, word_run)
         } else {
@@ -1063,6 +1080,16 @@ impl App {
         })
     }
 
+    /// Which list a shared surface shows (the side panel, the bottom tab): a stored offset
+    /// belongs to one of them.
+    fn list_shown(&self, surface: ListSurface) -> Option<ScrollTarget> {
+        match surface {
+            ListSurface::Side => Some(ScrollTarget::Side(self.ui.side_panel)),
+            ListSurface::Panel => Some(ScrollTarget::Panel(self.ui.panel_tab)),
+            _ => None,
+        }
+    }
+
     /// The fraction of a row `surface`'s first row is scrolled up by a pixel wheel (`0` in the
     /// terminal UI, after any move of the list's top, and on its last page): a pixel frontend
     /// draws the rows that far up, with one more row below.
@@ -1071,8 +1098,11 @@ impl App {
             return 0.0;
         }
         match self.list_extent(surface) {
-            Some((top, max)) => self.list_fracs.get(surface.key(), top, max),
-            None => 0.0,
+            Some((top, max)) => self.list_fracs.get(surface.key(), self.list_shown(surface), top, max),
+            None => {
+                self.list_fracs.at.remove(&surface.key());
+                0.0
+            }
         }
     }
 
@@ -1087,11 +1117,13 @@ impl App {
             None
         };
         let Some((top, max)) = extent else {
+            self.list_fracs.at.remove(&key);
             return self.wheel_frac.take(key, 0.0, dy).1;
         };
-        let frac = self.list_fracs.get(key, top, max);
+        let shown = self.list_shown(surface);
+        let frac = self.list_fracs.get(key, shown, top, max);
         let (new, frac) = jtui::scrollbar::carry_frac(top, frac, dy, max);
-        self.list_fracs.at.insert(key, (frac, new));
+        self.list_fracs.at.insert(key, (frac, new, shown));
         new as isize - top as isize
     }
 
@@ -1699,16 +1731,21 @@ mod tests {
     #[test]
     fn list_fracs_count_only_while_the_top_is_the_stored_one_and_not_on_the_last_page() {
         let mut f = ListFracs::default();
-        f.at.insert(ScrollKey::Side, (0.5, 3));
-        assert_eq!(f.get(ScrollKey::Side, 3, 10), 0.5);
-        assert_eq!(f.get(ScrollKey::Side, 3, 10), 0.5, "reading doesn't consume it");
+        f.at.insert(ScrollKey::Side, (0.5, 3, None));
+        assert_eq!(f.get(ScrollKey::Side, None, 3, 10), 0.5);
+        assert_eq!(f.get(ScrollKey::Side, None, 3, 10), 0.5, "reading doesn't consume it");
         // The top moved: dropped, and not back when the top returns to the stored row.
-        assert_eq!(f.get(ScrollKey::Side, 4, 10), 0.0);
-        assert_eq!(f.get(ScrollKey::Side, 3, 10), 0.0);
+        assert_eq!(f.get(ScrollKey::Side, None, 4, 10), 0.0);
+        assert_eq!(f.get(ScrollKey::Side, None, 3, 10), 0.0);
         // The list shrank so that the top is its last page: no offset.
-        f.at.insert(ScrollKey::Side, (0.5, 3));
-        assert_eq!(f.get(ScrollKey::Side, 3, 3), 0.0);
-        assert_eq!(f.get(ScrollKey::Palette, 0, 10), 0.0, "another list has its own");
+        f.at.insert(ScrollKey::Side, (0.5, 3, None));
+        assert_eq!(f.get(ScrollKey::Side, None, 3, 3), 0.0);
+        assert_eq!(f.get(ScrollKey::Palette, None, 0, 10), 0.0, "another list has its own");
+        // Another side panel or panel tab is shown: dropped.
+        let side = |p| Some(ScrollTarget::Side(p));
+        f.at.insert(ScrollKey::Side, (0.5, 3, side(SidePanel::Explorer)));
+        assert_eq!(f.get(ScrollKey::Side, side(SidePanel::Search), 3, 10), 0.0);
+        assert_eq!(f.get(ScrollKey::Side, side(SidePanel::Explorer), 3, 10), 0.0);
     }
 
     #[test]

@@ -755,3 +755,155 @@ async fn gui_smooth_scroll_d_the_completion_list_keeps_a_fraction_until_it_is_fi
     app.gui = true;
     assert_eq!(app.list_frac(ListSurface::Completion), 0.0);
 }
+
+/// A palette with its rows over the 2 it shows, in a GUI app, wheeled by 0.5 at its first row.
+async fn palette_at_top_with_frac() -> (tempfile::TempDir, App) {
+    let (d, mut app) = explorer_app(10).await;
+    let mut p = crate::palette::Palette::new(crate::palette::Picker::LogLevel, "");
+    p.set_rows(crate::palette::log_level_rows("", None));
+    p.height = 2;
+    app.palette = Some(p);
+    app.mouse_on(
+        MouseTarget::Palette(crate::mouse_target::PalettePart::Inside),
+        wheel(0.0, 0.5),
+    );
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.5);
+    (d, app)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_d_a_key_or_filter_drops_a_list_fraction_stored_at_the_first_row() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    // Arrow keys: the half-hidden first row is revealed whole.
+    let (_d, mut app) = palette_at_top_with_frac().await;
+    app.press(KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.0);
+    // A filter typed.
+    let (_d, mut app) = palette_at_top_with_frac().await;
+    app.press(KeyCode::Char('e'), KeyModifiers::NONE);
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.0);
+    // Closing and reopening a palette.
+    let (_d, mut app) = palette_at_top_with_frac().await;
+    app.palette = None;
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.0);
+    app.test_execute(Command::ShowCommands);
+    assert_eq!(app.list_frac(ListSurface::Palette), 0.0, "a new palette starts whole");
+    // A command run from a list at its first row.
+    let (_d, mut app) = explorer_app(10).await;
+    app.mouse_on(MouseTarget::ExplorerRow(0), wheel(0.0, 0.4));
+    assert_eq!(app.list_frac(ListSurface::Side), 0.4);
+    app.test_execute(Command::CheatSheet);
+    assert_eq!(app.list_frac(ListSurface::Side), 0.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_d_a_completion_fraction_at_the_first_row_drops_on_a_key() {
+    use crate::milestone9_tests::{lsp_project, put_cursor};
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, fake, _root) = lsp_project(dir.path(), &[("a.cpp", "int main() {\n    \n}\n")], false).await;
+    let items: Vec<Value> = (0..30)
+        .map(|i| json!({ "label": format!("item{i:02}"), "kind": 6, "sortText": format!("{i:02}") }))
+        .collect();
+    fake.respond(
+        "textDocument/completion",
+        json!({ "isIncomplete": false, "items": Value::Array(items) }),
+    );
+    app.gui = true;
+    put_cursor(&mut app, 17);
+    app.test_execute(Command::TriggerSuggest);
+    assert!(
+        app.settle(|a| a.completion.popup.as_ref().is_some_and(|p| !p.shown.is_empty()))
+            .await
+    );
+    app.mouse_on(MouseTarget::Completion { row: None }, wheel(0.0, 0.5));
+    assert_eq!(app.completion.popup.as_ref().unwrap().top, 0);
+    assert_eq!(app.list_frac(ListSurface::Completion), 0.5);
+    app.press(KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.list_frac(ListSurface::Completion), 0.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_c_a_click_on_a_hex_tabs_partly_shown_bottom_row_hits_it() {
+    use crate::mouse_target::ViewPoint;
+    let (_d, _root, mut app) = crate::hex_tests::hex_app().await;
+    crate::hex_tests::quick_open(&mut app, "bin.dat").await;
+    app.gui = true;
+    crate::hex_tests::draw(&mut app, 100, 12);
+    let group = app.groups.active;
+    app.mouse_on(over_group(group), wheel(0.0, 3.5));
+    let layout = app.group_hex(group, 100, 10).unwrap();
+    let crate::app::GroupRows::Hex(rows) = &layout.rows else {
+        panic!("a hex layout")
+    };
+    let area = rows.text;
+    assert_eq!(
+        layout.hit.hex.as_ref().unwrap().0.height,
+        area.height + 1,
+        "the partly shown row is hit"
+    );
+    // The first byte column, on the partly shown row below the area's rows.
+    let h = app.active_hex().unwrap();
+    let rel = (0..usize::from(area.width))
+        .find(|&c| h.offset_at(0, c, false).is_some())
+        .unwrap();
+    let per_row = h.offset_at(1, rel, false).unwrap().0 - h.offset_at(0, rel, false).unwrap().0;
+    let (col, bottom) = (rel as i32 + i32::from(area.x), i32::from(area.y + area.height));
+    let target = app.group_content_target(group, Some(&layout.hit), col, bottom);
+    let MouseTarget::Editor(hit) = &target else {
+        panic!("{target:?}")
+    };
+    let ViewPoint::Hex(p) = &hit.view else {
+        panic!("{target:?}")
+    };
+    assert_eq!(p.cell.map(|c| c.row), Some(usize::from(area.height)));
+    app.mouse_on(target, action_down());
+    let h = app.active_hex().unwrap();
+    assert_eq!(
+        h.cursor / per_row,
+        3 + usize::from(area.height),
+        "the drawn row, not the one above"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_smooth_scroll_c_a_press_or_drag_on_a_shells_partly_shown_bottom_row_selects_there() {
+    use crate::mouse_target::ViewPoint;
+    let (_d, root, state) = crate::shell_tests::dirs();
+    let mut app = full_shell(&root, &state).await;
+    app.gui = true;
+    crate::shell_tests::draw(&mut app, 100, 30);
+    let group = app.groups.active;
+    app.group_shell(group, 100, 20).unwrap();
+    app.mouse_on(over_group(group), wheel(0.0, -0.25));
+    let layout = app.group_shell(group, 100, 20).unwrap();
+    let selection = |app: &App| app.group().active_shell().unwrap().run.selection().unwrap();
+    let press = |app: &mut App, row: i32| {
+        let target = app.group_content_target(group, Some(&layout.hit), 3, row);
+        let MouseTarget::Editor(hit) = &target else {
+            panic!("{target:?}")
+        };
+        assert!(matches!(&hit.view, ViewPoint::Terminal(tp) if tp.inside), "{target:?}");
+        app.workspace_mouse(target, DragPoint::None, action_down(), Some(group));
+    };
+    let release = |app: &mut App| {
+        let up = MouseAction::new(MouseEventKind::Up(MouseButton::Left).into(), 0);
+        app.workspace_mouse(MouseTarget::Nothing, DragPoint::None, up, Some(group));
+    };
+    // Scrolled back one row: viewport row 19 is the live screen's row 18, the partly shown
+    // row below it (20) the live screen's last row.
+    press(&mut app, 19);
+    assert_eq!(selection(&app).anchor, (18, 3));
+    release(&mut app);
+    press(&mut app, 20);
+    assert_eq!(selection(&app).anchor, (19, 3), "the drawn row, not the one above");
+    release(&mut app);
+    // A drag onto it.
+    press(&mut app, 18);
+    let point = app.content_drag_point(group, Some(&layout.hit), 5, 20);
+    let drag = MouseAction::new(MouseEventKind::Drag(MouseButton::Left).into(), 0);
+    let target = app.group_content_target(group, Some(&layout.hit), 5, 20);
+    app.workspace_mouse(target, point, drag, Some(group));
+    assert_eq!(selection(&app).head, (19, 5));
+}

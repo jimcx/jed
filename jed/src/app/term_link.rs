@@ -28,6 +28,10 @@ impl App {
         let Some((run, tp)) = self.terminal_run_for(target) else {
             return false;
         };
+        // The partly shown row below a partly scrolled-back screen is not in its viewport.
+        if tp.row >= tp.height {
+            return false;
+        }
         let cell = select::screen_cell(
             run.screen().screen(),
             Rect::new(0, 0, tp.width, tp.height),
