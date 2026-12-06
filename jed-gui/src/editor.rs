@@ -14,7 +14,7 @@ use jed::gui::jtui::style::{Mods, Rgb, Style};
 use jed::gui::{
     CellRect, CursorStyle, DiffRows, DividerId, EditorGrid, EditorPopups, EditorRows, GroupContent, GroupContentFrame,
     GroupLayout, GroupLayouts, GroupRows, HexRows, MIN_THUMB_PX, MouseTarget, NodeView, PopupArea, PxThumb, Run,
-    SIDE_STEP, ScrollTarget, SplitDir, TabBarModel, TabKind, TermRows, WHEEL_LINES,
+    SIDE_STEP, ScrollTarget, SplitDir, TabBarModel, TabKind, TermRows,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -68,14 +68,9 @@ impl Metrics {
 }
 
 /// A gpui scroll delta as the core's fractional lines, `(columns, rows)`: a line delta is whole
-/// notches (`WHEEL_LINES` rows, `SIDE_STEP` columns), pixels divide by the cell.
-pub fn scroll_lines(delta: ScrollDelta, advance: Pixels, line_height: Pixels) -> (f32, f32) {
-    scroll_lines_with(delta, advance, line_height, WHEEL_LINES as usize)
-}
-
-/// [`scroll_lines`] with a notch of `notch` rows (the `mouse_wheel_scroll_lines` setting, which
-/// the editor's wheel reads): a notched wheel scrolls `notch` x the line height in pixels.
-pub fn scroll_lines_with(delta: ScrollDelta, advance: Pixels, line_height: Pixels, notch: usize) -> (f32, f32) {
+/// notches (`notch` rows, the `mouse_wheel_scroll_lines` setting every wheel handler reads;
+/// `SIDE_STEP` columns), pixels divide by the cell.
+pub fn scroll_lines(delta: ScrollDelta, advance: Pixels, line_height: Pixels, notch: usize) -> (f32, f32) {
     match delta {
         ScrollDelta::Lines(l) => (l.x * SIDE_STEP as f32, l.y * notch as f32),
         ScrollDelta::Pixels(p) => (p.x / advance, p.y / line_height),
@@ -1113,7 +1108,7 @@ impl EditorElement {
                 // Positive is content moving down (scrolling up).
                 root.update(cx, |r, cx| {
                     let notch = r.app.settings.mouse_wheel_scroll_lines;
-                    let (dx, dy) = scroll_lines_with(ev.delta, advance, line_height, notch);
+                    let (dx, dy) = scroll_lines(ev.delta, advance, line_height, notch);
                     r.wheel(dx, dy, ev.position, ev.modifiers, cx)
                 });
             }

@@ -139,10 +139,12 @@ fn wheel(
     line: Pixels,
 ) -> impl Fn(&gpui::ScrollEvent, &mut gpui::Window, &mut gpui::App) {
     move |ev, _w, cx| {
-        let (dx, dy) = scroll_lines(ev.delta, advance, line);
         let root = root.clone();
         let target = target.clone();
-        root.update(cx, |root, cx| root.popup_wheel(target, dx, dy, cx));
+        root.update(cx, |root, cx| {
+            let (dx, dy) = scroll_lines(ev.delta, advance, line, root.app.settings.mouse_wheel_scroll_lines);
+            root.popup_wheel(target, dx, dy, cx)
+        });
         cx.stop_propagation();
     }
 }

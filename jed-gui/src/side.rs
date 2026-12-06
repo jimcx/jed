@@ -606,7 +606,8 @@ pub fn side_panel(
     }))
     .on_scroll(cx.listener(move |root, ev: &gpui::ScrollEvent, _window, cx| {
         // The side rows are `ROW_H` tall.
-        let (dx, dy) = crate::editor::scroll_lines(ev.delta, layout.advance, px(ROW_H));
+        let notch = root.app.settings.mouse_wheel_scroll_lines;
+        let (dx, dy) = crate::editor::scroll_lines(ev.delta, layout.advance, px(ROW_H), notch);
         root.side_wheel(dx, dy, ev.position, cx);
         cx.stop_propagation();
     }));

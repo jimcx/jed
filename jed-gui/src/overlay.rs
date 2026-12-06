@@ -235,7 +235,7 @@ fn wheel<E: InteractiveElement>(el: E, kind: Kind, ui: &Ui, cx: &mut Context<Roo
     // Overlay rows are `UI_ROW_H`, not the font's line height.
     let (advance, line) = (ui.size, ui.row());
     el.on_scroll(cx.listener(move |root, ev: &gpui::ScrollEvent, _w, cx| {
-        let (dx, dy) = scroll_lines(ev.delta, advance, line);
+        let (dx, dy) = scroll_lines(ev.delta, advance, line, root.app.settings.mouse_wheel_scroll_lines);
         root.overlay_wheel(kind, dx, dy, cx);
         cx.stop_propagation();
     }))

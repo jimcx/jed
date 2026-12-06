@@ -140,8 +140,11 @@ impl TerminalElement {
             if phase != DispatchPhase::Bubble || !whole.contains(&ev.position) {
                 return;
             }
-            let (dx, dy) = scroll_lines(ev.delta, m.advance, m.line_height);
-            root.update(cx, |r, cx| r.terminal_wheel(dx, dy, ev.position, cx));
+            root.update(cx, |r, cx| {
+                let notch = r.app.settings.mouse_wheel_scroll_lines;
+                let (dx, dy) = scroll_lines(ev.delta, m.advance, m.line_height, notch);
+                r.terminal_wheel(dx, dy, ev.position, cx)
+            });
         });
     }
 }

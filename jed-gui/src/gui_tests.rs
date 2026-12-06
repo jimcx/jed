@@ -6281,11 +6281,13 @@ fn gui_smooth_scroll_a_pixel_and_line_deltas_set_top_line_and_top_frac(cx: &mut 
     let (line, frac) = view_top(&root, &mut cx);
     assert_eq!(line, 2);
     assert!((frac - 0.25).abs() < 0.01, "a quarter of a row: {frac}");
+    // Not the default of three (`WHEEL_LINES`): the setting is read.
+    root.update(&mut cx, |r, _| r.app.settings.mouse_wheel_scroll_lines = 5);
     scroll(&mut cx, gpui::ScrollDelta::Lines(point(0., -1.)));
     let (line, frac) = view_top(&root, &mut cx);
-    assert_eq!(line, 5, "a notch is three rows more");
+    assert_eq!(line, 7, "a notch is the setting's five rows more");
     assert!((frac - 0.25).abs() < 0.01);
-    scroll(&mut cx, gpui::ScrollDelta::Pixels(point(gpui::px(0.), lh * 5.5)));
+    scroll(&mut cx, gpui::ScrollDelta::Pixels(point(gpui::px(0.), lh * 7.5)));
     assert_eq!(view_top(&root, &mut cx), (0, 0.0), "clamped at the top");
     // The frame lays out the partly visible row: one more than fit.
     scroll(&mut cx, gpui::ScrollDelta::Pixels(point(gpui::px(0.), -lh * 0.5)));
@@ -6715,6 +6717,23 @@ fn gui_smooth_scroll_d_the_explorer_follows_pixel_deltas_and_clicks_hit_the_draw
     let at_row = |p: &std::path::PathBuf| rows.iter().position(|r| r == p).unwrap();
     assert_eq!(at_row(&first), 2);
     assert_eq!(at_row(&second), 3, "{first:?} {second:?}");
+    // A notch is `mouse_wheel_scroll_lines` rows here too (not the default of three).
+    let pos = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+        root.update(cx, |r, _| {
+            let frac = r.app.side_explorer(s.layout.rows).frac;
+            r.app.explorer.scroll as f32 + frac
+        })
+    };
+    let before = pos(&root, &mut cx);
+    root.update(&mut cx, |r, _| r.app.settings.mouse_wheel_scroll_lines = 5);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Lines(point(0., -1.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let after = pos(&root, &mut cx);
+    assert!((after - before - 5.).abs() < 0.01, "{before} -> {after}");
 }
 
 /// A pixel delta over the palette scrolls its list by that many pixels, with one more row drawn.
