@@ -26,4 +26,5 @@ The native window: the same `App`, keymap and neutral row models as the terminal
 - **No colours**: read `Theme::neutral(key)` / the row models' `Style` and convert with `editor::hsla`; sizes come from `style.rs` or `side.rs`.
 - **The editor font is monospace and cell-measured** (`Metrics`); the UI font is for the chrome (tab bars, side panel, Markdown, overlays, dialog, find, popups).
 - **Tests**: `#[gpui::test]`s in `gui_tests.rs` over `Loaded::scratch` with `Root::new(app, None, cx)` and a tokio runtime entered, driving commands and real gpui events, settling with `until`; the model half goes in `jed/src/gui_*_tests.rs`. `scripts/check` runs them; `--no-gui` skips the crate. Test-only fixtures are behind jed's `testing` feature (this crate's dev-dependency turns it on).
+- **To see the real window** (Linux): `scripts/gui-vnc start`, then `shot` / `key` / `type` / `click` / `drag` / `scroll` over VNC (`docs/dev/testing.md#driving-the-real-window-over-vnc-jed-gui`).
 - **gpui is a git dependency pinned to one rev** in `jed-gui/Cargo.toml`; bump it as `docs/dev/crates.md` says.

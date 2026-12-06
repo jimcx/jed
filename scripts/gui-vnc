@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Usage: scripts/gui-vnc <command> [args...]
+#
+# Runs jed-gui on a virtual X display inside a rootless podman container and
+# drives it over VNC, so an agent (or you) can see and use the real window:
+# real fonts, real gpui rendering (Vulkan through Mesa's lavapipe), real
+# keyboard and pointer events. The binary is built on the host
+# (`cargo build -p jed-gui`) and mounted into the container (Fedora 44, the
+# same glibc as the dev machine); HOME is a throwaway dir under target/, so
+# the real ~/.config/jed and session state are never touched.
+#
+#   start [--debug] [--no-build] [--size WxH] [--config DIR] [PATH]
+#                         build jed-gui (release unless --debug), (re)start the
+#                         container and open PATH (default: this checkout);
+#                         --config copies DIR in as ~/.config/jed
+#   stop                  stop and remove the container
+#   restart               stop, then start with the last start's arguments
+#   shot [FILE]           capture the screen to a PNG; prints its path
+#                         (default target/gui-vnc/shot.png)
+#   key KEY...            press keys/chords in order: ctrl-p, ctrl-shift-p,
+#                         alt-f, super-a, enter, esc, tab, bsp, del, up, down,
+#                         left, right, home, end, pgup, pgdn, f1..f12, a, A, …
+#   type TEXT             type TEXT as literal characters
+#   move X Y              move the pointer (screen pixels)
+#   click X Y [BUTTON]    click (1 left, 2 middle, 3 right; default 1)
+#   dclick X Y            double click
+#   drag X1 Y1 X2 Y2      press at X1,Y1, move to X2,Y2, release
+#   scroll X Y up|down [N]  wheel N notches (default 3) at X,Y
+#   log                   jed-gui's stdout/stderr (and Xvfb's, x11vnc's)
+#   sh CMD...             run a command in the container (debugging)
+#   status                is it running, the VNC address
+#
+# Watch along with any VNC viewer at 127.0.0.1:5900 (`vncviewer :0`), no password,
+# listening on localhost only. JED_GUI_VNC_PORT changes the host port.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+NAME=jed-gui-vnc
+IMAGE=localhost/jed-gui-vnc:1
+STATE="$ROOT/target/gui-vnc"
+PORT=${JED_GUI_VNC_PORT:-5900}
+mkdir -p "$STATE"
+
+die() { echo "gui-vnc: $*" >&2; exit 1; }
+
+running() { [ "$(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ]; }
+
+# vncdotool inside the container, talking to x11vnc on the container's own
+# loopback: nothing to install on the host.
+vnc() {
+    running || die "not running: scripts/gui-vnc start"
+    podman exec "$NAME" vncdo -s 127.0.0.1::5900 "$@"
+}
+
+build_image() {
+    podman image exists "$IMAGE" && return
+    echo "gui-vnc: building $IMAGE (once)…" >&2
+    podman build -t "$IMAGE" -f - "$STATE" >&2 <<'EOF'
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf -y install --setopt=install_weak_deps=False \
+        xorg-x11-server-Xvfb x11vnc xdotool python3-pip \
+        libxkbcommon libxkbcommon-x11 libxcb libX11 libXcursor libXi libXrandr \
+        vulkan-loader mesa-vulkan-drivers mesa-dri-drivers \
+        fontconfig dejavu-sans-mono-fonts dejavu-sans-fonts google-noto-sans-fonts \
+        git-core procps-ng \
+    && dnf clean all \
+    && pip install --no-cache-dir vncdotool
+EOF
+}
+
+start() {
+    local profile=release build=1 size=1600x1000 config="" path="$ROOT"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --debug) profile=debug ;;
+            --no-build) build=0 ;;
+            --size) size=$2; shift ;;
+            --config) config=$(cd "$2" && pwd); shift ;;
+            -*) die "unknown option $1" ;;
+            *) path=$1 ;;
+        esac
+        shift
+    done
+    [[ $size =~ ^[0-9]+x[0-9]+$ ]] || die "--size wants WxH"
+    path=$(realpath "$path")
+    local dir=$path
+    [ -d "$dir" ] || dir=$(dirname "$path")
+
+    build_image
+    if [ $build = 1 ]; then
+        local flag=()
+        [ $profile = release ] && flag=(--release)
+        echo "gui-vnc: cargo build -p jed-gui ${flag[*]}…" >&2
+        (cd "$ROOT" && cargo build -q -p jed-gui "${flag[@]}")
+    fi
+    local bin="$ROOT/target/$profile/jed-gui"
+    [ -x "$bin" ] || die "no $bin (drop --no-build)"
+
+    podman rm -f "$NAME" >/dev/null 2>&1 || true
+    rm -rf "$STATE/home"
+    mkdir -p "$STATE/home/.config"
+    [ -n "$config" ] && cp -r "$config" "$STATE/home/.config/jed"
+
+    # The folder (and the checkout, for the binary) keep their host paths, so
+    # paths in jed match the host's. --userns=keep-id: files jed writes stay yours.
+    # The host's fonts, so text renders as it does on the desktop.
+    local mounts=(-v "$ROOT:$ROOT" -v "$bin:/usr/local/bin/jed-gui:ro" -v /usr/share/fonts:/usr/share/fonts:ro)
+    [ -d "$HOME/.local/share/fonts" ] && mounts+=(-v "$HOME/.local/share/fonts:/usr/local/share/fonts:ro")
+    case $dir/ in "$ROOT"/*) ;; *) mounts+=(-v "$dir:$dir") ;; esac
+
+    podman run -d --name "$NAME" --userns=keep-id --security-opt label=disable \
+        -p "127.0.0.1:$PORT:5900" "${mounts[@]}" \
+        -e HOME="$STATE/home" -e DISPLAY=:0 -e XDG_RUNTIME_DIR=/tmp \
+        -e LIBGL_ALWAYS_SOFTWARE=1 -e RUST_BACKTRACE=1 -w "$dir" \
+        "$IMAGE" sleep infinity >/dev/null
+
+    # The whole display stack restarts with the container, so no stale state.
+    podman exec -d "$NAME" >/dev/null sh -c "Xvfb :0 -screen 0 ${size}x24 -nolisten tcp >/tmp/xvfb.log 2>&1"
+    podman exec "$NAME" sh -c 'for i in $(seq 50); do [ -e /tmp/.X11-unix/X0 ] && exit; sleep 0.1; done; exit 1' \
+        || die "Xvfb didn't start: $(podman exec "$NAME" cat /tmp/xvfb.log)"
+    podman exec -d "$NAME" >/dev/null sh -c 'x11vnc -display :0 -forever -shared -nopw -rfbport 5900 -noxdamage -quiet >/tmp/x11vnc.log 2>&1'
+    podman exec -d "$NAME" >/dev/null sh -c "jed-gui '$path' >/tmp/jed-gui.log 2>&1"
+    printf '%s\n' "$profile" "$size" "$config" "$path" >"$STATE/last-start"
+
+    # Wait for the window to map (xdotool sees it) and VNC to answer.
+    for _ in $(seq 100); do
+        if podman exec "$NAME" xdotool search --onlyvisible --name . >/dev/null 2>&1; then
+            # No window manager: put the window at the origin, full screen size,
+            # and give it the keyboard focus.
+            local w=${size%x*} h=${size#*x} win
+            win=$(podman exec "$NAME" xdotool search --onlyvisible --name . | head -1)
+            podman exec "$NAME" xdotool windowmove "$win" 0 0 windowsize "$win" "$w" "$h" windowfocus "$win" || true
+            vnc pause 0.5 >/dev/null
+            echo "gui-vnc: running $path ($profile, $size); VNC on 127.0.0.1:$PORT"
+            return
+        fi
+        podman exec "$NAME" pgrep -x jed-gui >/dev/null || die "jed-gui exited: $(podman exec "$NAME" cat /tmp/jed-gui.log)"
+        sleep 0.2
+    done
+    die "no window after 20 s: $(podman exec "$NAME" cat /tmp/jed-gui.log)"
+}
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case $cmd in
+    start) start "$@" ;;
+    stop) podman rm -f "$NAME" >/dev/null 2>&1 || true; echo "gui-vnc: stopped" ;;
+    restart)
+        [ -f "$STATE/last-start" ] || die "no previous start"
+        { read -r p; read -r s; read -r c; read -r path; } <"$STATE/last-start"
+        args=(--size "$s"); [ "$p" = debug ] && args+=(--debug); [ -n "$c" ] && args+=(--config "$c")
+        start "${args[@]}" "$path" ;;
+    shot)
+        out=$(realpath -m "${1:-$STATE/shot.png}")
+        mkdir -p "$(dirname "$out")"
+        # vncdo writes inside the container: into the shared state dir, then move.
+        vnc capture "$STATE/.shot.png"
+        mv "$STATE/.shot.png" "$out"
+        echo "$out" ;;
+    key)
+        [ $# -gt 0 ] || die "key KEY..."
+        args=()
+        for k in "$@"; do
+            # vncdotool sends a chord's letter as written: ctrl-shift-p would
+            # arrive as Ctrl+p (no Shift seen), so a shifted letter goes upper case.
+            if [[ $k == *shift-? && ${k: -1} == [a-z] ]]; then k=${k%?}$(tr a-z A-Z <<<"${k: -1}"); fi
+            args+=(key "$k")
+        done
+        vnc "${args[@]}" ;;
+    type) [ $# -eq 1 ] || die "type TEXT"; vnc type "$1" ;;
+    move) vnc move "$1" "$2" ;;
+    click) vnc move "$1" "$2" click "${3:-1}" ;;
+    dclick) vnc move "$1" "$2" click 1 pause 0.05 click 1 ;;
+    drag) vnc move "$1" "$2" mousedown 1 pause 0.1 move "$(( ($1 + $3) / 2 ))" "$(( ($2 + $4) / 2 ))" pause 0.05 move "$3" "$4" pause 0.1 mouseup 1 ;;
+    scroll)
+        button=4; [ "${3:-}" = down ] && button=5
+        [ "${3:-}" = up ] || [ "${3:-}" = down ] || die "scroll X Y up|down [N]"
+        args=(move "$1" "$2"); for _ in $(seq "${4:-3}"); do args+=(click "$button"); done
+        vnc "${args[@]}" ;;
+    log) running || die "not running"; podman exec "$NAME" sh -c 'for f in /tmp/jed-gui.log /tmp/xvfb.log /tmp/x11vnc.log; do echo "== $f"; tail -n 60 "$f"; done' ;;
+    sh) podman exec "$NAME" "$@" ;;
+    status) if running; then echo "running; VNC on 127.0.0.1:$PORT"; else echo "not running"; exit 1; fi ;;
+    *) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; [ -z "$cmd" ] || exit 2 ;;
+esac
