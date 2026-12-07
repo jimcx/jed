@@ -95,6 +95,14 @@ impl App {
         self.start();
     }
 
+    /// Opens `path` (a file under this workspace) in the active group as a command-line / IPC
+    /// request does, with the cursor at `goto` (line, column; 1-based) if given, and focuses the
+    /// editor: how jed-gui shows a file in an existing window.
+    pub fn open_path(&mut self, path: std::path::PathBuf, goto: Option<(usize, usize)>) {
+        let (line, col) = goto.unzip();
+        self.ipc_open(path, line, col);
+    }
+
     /// Checks every open file against disk now (what a file watcher's event does): for a test
     /// of a scratch app, which has no watcher.
     #[cfg(any(test, feature = "testing"))]

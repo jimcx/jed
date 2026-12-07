@@ -215,6 +215,7 @@ impl KeyCommand for Command {
 }
 
 /// jed's keymap: `jtui`'s generic one over `Context` and `Command`, with the defaults supplied per platform.
+#[derive(Clone)]
 pub struct Keymap(jtui::keymap::Keymap<Context, Command>);
 
 impl Keymap {

@@ -228,6 +228,7 @@ pub struct Binding<Ctx, Cmd> {
     pub source: Source,
 }
 
+#[derive(Clone)]
 pub struct Keymap<Ctx, Cmd> {
     /// `None` context = everywhere; each binding's command and where it came from.
     bindings: HashMap<(KeyCombo, Option<Ctx>), (Cmd, Source)>,

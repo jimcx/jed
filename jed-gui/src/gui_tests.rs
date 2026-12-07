@@ -6851,3 +6851,148 @@ fn gui_smooth_scroll_d_problems_follow_pixel_deltas_and_clicks_hit_the_drawn_row
     });
     assert_eq!(line, 2, "row 3 is the problem on line 2 (row 0 is the file)");
 }
+
+// gui_windows-a: one process, many Apps.
+
+/// A registry whose loader makes scratch starts, with a first window on `dir` (file `a.txt`).
+fn windows_open(cx: &mut TestAppContext, dir: &std::path::Path) -> gpui::WindowHandle<Root> {
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let loader: crate::windows::Loader =
+        std::sync::Arc::new(|path, file| Loaded::scratch(&path, file.as_ref().map(|(f, _)| f.as_path())));
+    cx.update(|cx| {
+        crate::windows::init(loader, None, cx);
+        let mut app = Loaded::scratch(dir, None).unwrap().into_app_gui();
+        app.begin();
+        crate::windows::open_window(app, None, cx).unwrap()
+    })
+}
+
+fn windows_count(cx: &TestAppContext) -> usize {
+    cx.update(|cx| cx.windows().len())
+}
+
+/// Waits (settling on the window count) for `n` windows.
+fn windows_settle(cx: &mut TestAppContext, n: usize) {
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if windows_count(cx) == n {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{n} windows, found {}", windows_count(cx));
+}
+
+fn root_dir(root: &gpui::WindowHandle<Root>, cx: &TestAppContext) -> std::path::PathBuf {
+    cx.update(|cx| root.read(cx).unwrap().app.workspace.root.clone())
+}
+
+/// `open_workspace` on a new folder loads it off-thread and opens a second window with its own
+/// `App`; on a folder that has a window it focuses that one and opens `file` there.
+#[gpui::test]
+fn gui_windows_a_open_workspace_opens_or_focuses(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = windows_open(cx, one.path());
+    assert_eq!(windows_count(cx), 1);
+    cx.update(|cx| crate::windows::open_workspace(two.path().to_path_buf(), None, cx));
+    windows_settle(cx, 2);
+    let second = windows_on(cx, two.path());
+    assert_ne!(second, first, "a window of its own");
+    assert_eq!(root_dir(&second, cx), std::fs::canonicalize(two.path()).unwrap());
+    assert_eq!(root_dir(&first, cx), std::fs::canonicalize(one.path()).unwrap());
+    // Same folder again: no third window; the first one comes forward with the file open.
+    cx.update(|cx| {
+        let file = one.path().join("a.txt");
+        crate::windows::open_workspace(one.path().to_path_buf(), Some((file, Some((1, 1)))), cx)
+    });
+    let canonical = std::fs::canonicalize(one.path()).unwrap();
+    assert!(
+        !cx.update(|cx| cx.global::<crate::windows::Windows>().is_loading(&canonical)),
+        "an open folder starts no load"
+    );
+    cx.run_until_parked();
+    assert_eq!(windows_count(cx), 2, "focused, not opened");
+    let active = cx.update(|cx| crate::windows::active_root(cx)).unwrap();
+    assert_eq!(active, first, "the window on that folder is active");
+    // The file loads off-thread: settle on it being the active buffer.
+    let shown = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            first.update(cx, |root, _, _| {
+                root.app.pump_app_events();
+                root.app
+                    .active_buffer()
+                    .and_then(|b| b.path.file_name().map(|n| n.to_os_string()))
+            })
+        })
+        .unwrap()
+    };
+    let mut name = None;
+    for _ in 0..1000 {
+        name = shown(cx);
+        if name.is_some() {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(name.as_deref(), Some(std::ffi::OsStr::new("a.txt")));
+}
+
+/// A window closing itself (`should_quit`) leaves the other window and its `App` alone.
+#[gpui::test]
+fn gui_windows_a_quit_closes_only_its_own_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = windows_open(cx, one.path());
+    cx.update(|cx| crate::windows::open_workspace(two.path().to_path_buf(), None, cx));
+    windows_settle(cx, 2);
+    let second = windows_on(cx, two.path());
+    cx.update(|cx| {
+        second
+            .update(cx, |root, _, cx| {
+                root.app.run_command(Command::Quit);
+                root.turn(cx);
+            })
+            .unwrap()
+    });
+    windows_settle(cx, 1);
+    assert!(
+        cx.update(|cx| first.read(cx).is_ok()),
+        "the first window is the one left"
+    );
+    assert_eq!(
+        cx.update(|cx| cx.global::<crate::windows::Windows>().roots(cx)).len(),
+        1
+    );
+    // The closed folder opens again: its finished load left nothing marked as loading.
+    cx.update(|cx| crate::windows::open_workspace(two.path().to_path_buf(), None, cx));
+    windows_settle(cx, 2);
+}
+
+/// A window opens titled by its workspace's identity (the folder name), not `jed`.
+#[gpui::test]
+fn gui_windows_a_first_title_comes_from_the_identity(_cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("projx");
+    std::fs::create_dir(&dir).unwrap();
+    let app = Loaded::scratch(&dir, None).unwrap().into_app_gui();
+    let title = crate::windows::first_title(&app);
+    assert!(title.contains("projx"), "{title}");
+    assert_eq!(title, app.identity.title_text());
+    let bounds = gpui::Bounds::new(
+        point(gpui::px(0.), gpui::px(0.)),
+        gpui::size(gpui::px(10.), gpui::px(10.)),
+    );
+    let options = crate::windows::window_options(bounds, title.clone());
+    assert_eq!(options.titlebar.and_then(|t| t.title).as_deref(), Some(title.as_str()));
+}
+
+/// The registry's window on `dir`.
+fn windows_on(cx: &TestAppContext, dir: &std::path::Path) -> gpui::WindowHandle<Root> {
+    let dir = std::fs::canonicalize(dir).unwrap();
+    cx.update(|cx| cx.global::<crate::windows::Windows>().window_for(&dir, cx))
+        .expect("a window on the folder")
+}

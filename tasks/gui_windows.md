@@ -2,7 +2,7 @@
 id: gui_windows
 name: Windows in the GUI
 summary: several jed-gui windows in one process — a second launch hands off to the running one, every window in the macOS Window menu, Open Recent / New Window / Close Window focusing or opening windows
-status: open
+status: in-progress
 priority: 0
 dependencies: [gui, gui_native_chrome, kitty_recent]
 ---
@@ -48,7 +48,13 @@ jed-gui is one process, one `App` and one window (`jed-gui/src/main.rs`). A seco
     - `#[gpui::test]`s cover two windows in one `TestAppContext`: `open_workspace` focusing versus opening, a hand-off request routed to the right window, Close Window and the Quit walk with a Cancel, and Open Recent's request. The model half (`take_window_request`, the picker's marks, per-App panic slots) is tested in `jed/src/gui_windows_tests.rs`. The TUI's tests pass unchanged.
   - Deferred: tearing a tab off into a new window and moving tabs between windows (needs several groups' state across Apps); native macOS window tabs (`tabbing_identifier`); Finder "Open With" and URLs (`on_open_urls`); restoring the whole set of windows at start-up; an Open Recent submenu in the File menu; one instance across user sessions or over SSH.
   - Subtasks (one agent and one commit each):
-    - gui_windows-a: one process, many Apps. Split `load()` into process start-up and a per-workspace `Loaded::for_path`; jed-gui's window registry and `open_workspace`; menu actions on the active window; `should_quit` closing one window; per-App task sockets and per-root panic slots; each window's first title from its identity; the process-global audit. No visible change with one window (`gui_windows_a_*` tests open a second window through `open_workspace`).
+    - ✅ gui_windows-a: one process, many Apps. Split `load()` into process start-up and a per-workspace `Loaded::for_path`; jed-gui's window registry and `open_workspace`; menu actions on the active window; `should_quit` closing one window; per-App task sockets and per-root panic slots; each window's first title from its identity; the process-global audit. No visible change with one window (`gui_windows_a_*` tests open a second window through `open_workspace`).
+      - Done: `jed::Process` (once per process, `Clone`) + `Loaded::for_path(&Process, path, file)` (blocking); `jed::gui::start()` gives both, `load()` = `start()` minus the `Process` (TUI unchanged). Start-up errors show in the first window only.
+      - `jed-gui/src/windows.rs`: a `Global` registry keyed by each `App`'s `workspace.root` (not the argument), `open_workspace(path, file, cx)` (focus, or load in `spawn_blocking` and open cascaded 28 px), `active_root` for the menu actions; tests load on gpui's executor instead (`#[cfg(test)]`, gpui's test scheduler can't be woken from tokio). `open_workspace` / `Windows::roots` carry `allow(dead_code)` until b–d call them.
+      - `Root::quit` closes its own window after `shutdown()`; the last window's close quits. First title is `identity.title_text()`.
+      - Sockets: `ipc::SocketClaim` gives `<pid>.sock`, then `<pid>-<n>.sock`; `panic.rs` slots are `BTreeMap`s by root (`set_ipc_socket(root, ..)`, `set_dirty`, `clear_dirty` at `App::shutdown`); jed-gui now installs the panic hook (`jed::gui::install_panic_hook`).
+      - Audit: only `panic::IPC_SOCKET` / `DIRTY` needed changing; the rest are read-only caches, id counters, test probes or path-keyed.
+      - For later: a second `open_workspace` for a folder still loading is dropped with its `file` (c should queue it: `loading` as folder → pending files, applied in `opened`); the test platform has no active window, so `active_root` / the menu path have no test.
     - gui_windows-b: the Window and File menus, `Command::NewWindow` / `Command::CloseWindow` with `App::take_window_request`, the folder picker, Close Window through the save prompts, the per-window Quit walk; keymap defaults for both platforms, the cheat sheet and the `docs/terminals/README.md` table and snippets (`terminal_docs_list_every_cmd_binding`).
     - gui_windows-c: single instance. `gui.sock`, the `window` request kind, the client at start (before logging and the runtime), routing to a window by root (deepest root wins), `on_reopen`.
     - gui_windows-d: Open Recent through `WindowRequest::Open` in jed-gui and the picker's marks from the registry; the done-when tests and gaps; docs (`docs/dev/gui.md` start-up and loop, `jed-gui/CLAUDE.md`, `docs/dev/app.md`'s recent entry, `docs/dev/modules.md` if a module is added); hand checks on macOS, Wayland and X11 (the Window menu, focus, hand-off from a terminal and the Dock, Quit with dirty files in two windows). Marks the task ✅.

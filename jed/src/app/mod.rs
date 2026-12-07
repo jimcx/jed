@@ -2229,7 +2229,7 @@ impl App {
     /// hook's own write (`panic::back_up_dirty`), returning the files written.
     pub fn test_panic_backup(&mut self) -> Vec<PathBuf> {
         self.update_crash_snapshot();
-        crate::panic::back_up_dirty()
+        crate::panic::back_up_root(&self.workspace.root)
     }
 
     /// The loop turn's crash snapshot refresh alone (`run` ends each turn with it).

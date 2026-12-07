@@ -13,8 +13,9 @@
 //! client side ([`client::open`], [`client::Connection`]) is blocking std I/O for `main`, before
 //! logging, the runtime and raw mode.
 //!
-//! The socket is `<socket_dir>/<pid>.sock` in a `0700` directory ([`prepare_dir`]); [`Server`]
-//! removes it on drop and [`remove_socket`] does the same from the panic hook.
+//! The socket is `<socket_dir>/<pid>.sock` (`<pid>-<n>.sock` for a process's further `App`s,
+//! [`SocketClaim`]) in a `0700` directory ([`prepare_dir`]); [`Server`] removes it on drop and
+//! [`remove_socket`] does the same from the panic hook.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -296,6 +297,39 @@ pub fn default_socket_dir() -> PathBuf {
 }
 
 pub use jtui::socket::{prepare_dir, remove_socket, socket_path};
+
+/// Sockets of this process's live `App`s: with several in one process (jed-gui's windows) each
+/// needs its own file.
+static CLAIMED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// One `App`'s socket path in `dir`, held until dropped: `<pid>.sock` if no other live claim has
+/// it, else `<pid>-<n>.sock` for the first free `n`.
+#[derive(Debug)]
+pub struct SocketClaim(PathBuf);
+
+impl SocketClaim {
+    pub fn new(dir: &Path) -> SocketClaim {
+        let pid = std::process::id();
+        let mut claimed = CLAIMED.lock().unwrap_or_else(|p| p.into_inner());
+        let path = std::iter::once(socket_path(dir, pid))
+            .chain((1..).map(|n| dir.join(format!("{pid}-{n}.sock"))))
+            .find(|p| !claimed.contains(p))
+            .expect("an unclaimed socket path");
+        claimed.push(path.clone());
+        SocketClaim(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for SocketClaim {
+    fn drop(&mut self) {
+        let mut claimed = CLAIMED.lock().unwrap_or_else(|p| p.into_inner());
+        claimed.retain(|p| p != &self.0);
+    }
+}
 
 /// Answers one request: send a [`Reply`], or drop it to close the connection unanswered.
 #[derive(Debug)]

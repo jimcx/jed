@@ -24,6 +24,8 @@ struct Waiter {
 #[derive(Default)]
 pub struct Ipc {
     server: Option<Server>,
+    /// This app's socket path, held from `start_ipc` to `ipc_shutdown`.
+    claim: Option<ipc::SocketClaim>,
     waiters: Vec<Waiter>,
     /// `start_ipc` has spawned the socket and `ipc_started` hasn't answered yet.
     starting: bool,
@@ -65,8 +67,10 @@ impl App {
         let Some(dir) = self.ipc_dir.clone() else { return };
         let tx = self.tx.clone();
         self.ipc.starting = true;
+        let claim = ipc::SocketClaim::new(&dir);
+        let path = claim.path().to_path_buf();
+        self.ipc.claim = Some(claim);
         tokio::spawn(async move {
-            let path = ipc::socket_path(&dir, std::process::id());
             let prepared = tokio::task::spawn_blocking(move || ipc::prepare_dir(&dir).map(|()| dir)).await;
             let result = match prepared {
                 Ok(Ok(_)) => start_server(&path, tx.clone()),
@@ -91,12 +95,15 @@ impl App {
         match result {
             Ok(server) => {
                 tracing::info!(path = %server.path().display(), "listening for task clients");
-                crate::panic::set_ipc_socket(Some(server.path().to_path_buf()));
+                crate::panic::set_ipc_socket(self.workspace.root.clone(), Some(server.path().to_path_buf()));
                 self.tasks.ipc = Some(server.path().to_path_buf());
                 self.ipc.server = Some(server);
             }
             // Tasks just won't get `JED_IPC`.
-            Err(e) => tracing::warn!(error = %e, "not listening for task clients"),
+            Err(e) => {
+                self.ipc.claim = None;
+                tracing::warn!(error = %e, "not listening for task clients");
+            }
         }
         // Either way the waiting shells start now (without `JED_IPC` after a failure).
         for request in std::mem::take(&mut self.ipc.queued_shells) {
@@ -148,7 +155,7 @@ impl App {
         self.ipc_sweep();
     }
 
-    fn ipc_open(&mut self, path: PathBuf, line: Option<usize>, col: Option<usize>) {
+    pub(super) fn ipc_open(&mut self, path: PathBuf, line: Option<usize>, col: Option<usize>) {
         let goto = Goto::Cursor(line.unwrap_or(1), col.unwrap_or(1));
         // Already open in another group only: that group's tab is focused, not a new one here.
         if let Some(group) = self.group_showing(&path) {
@@ -210,8 +217,9 @@ impl App {
         self.ipc.sessions.clear();
         self.ipc.queued_shells.clear();
         self.ipc.server = None;
+        self.ipc.claim = None;
         self.tasks.ipc = None;
-        crate::panic::set_ipc_socket(None);
+        crate::panic::set_ipc_socket(self.workspace.root.clone(), None);
     }
 }
 

@@ -374,11 +374,23 @@ impl Root {
         (moving.then_some(drawn), moving)
     }
 
-    /// Shuts the app down (language servers, terminals) and ends the program. Blocks the UI
-    /// thread until the shutdown is done: the window is going away anyway.
+    /// Shuts the app down (language servers, terminals) and closes this window; the program
+    /// ends with its last one (`on_window_closed`). Blocks the UI thread until the shutdown is
+    /// done: the window is going away anyway.
     fn quit(&mut self, cx: &mut Context<Self>) {
         self.shutdown();
-        cx.quit();
+        let me = cx.entity();
+        // Not inside this window's own update: close it once that has finished.
+        cx.defer(move |cx| {
+            let mine = cx
+                .windows()
+                .into_iter()
+                .filter_map(|w| w.downcast::<Root>())
+                .find(|w| w.entity(cx).is_ok_and(|root| root == me));
+            if let Some(window) = mine {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        });
     }
 
     /// A key, the pointer or typed text: the caret shows again at once (a background result

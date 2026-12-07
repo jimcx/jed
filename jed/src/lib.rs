@@ -113,6 +113,8 @@ mod gui_pointer_input_c_tests;
 mod gui_pointer_input_d_tests;
 #[cfg(test)]
 mod gui_smooth_scroll_tests;
+#[cfg(test)]
+mod gui_windows_tests;
 mod hex;
 #[cfg(test)]
 mod hex_more_tests;
@@ -659,134 +661,205 @@ impl Loaded {
     }
 }
 
+/// What a process loads once, whatever workspaces it opens: the settings, plugins, servers, tasks,
+/// keymap and logging. `Loaded::for_path` builds each further workspace on it. Cheap to clone (a
+/// window's blocking load takes a copy into `spawn_blocking`).
+#[derive(Clone)]
+pub struct Process {
+    touch: bool,
+    user_settings: config::settings::SettingsOverrides,
+    user_window: workspace::config::WindowConfig,
+    user_lsp_idle_stop: Option<u64>,
+    user_tasks: std::collections::BTreeMap<String, workspace::config::Task>,
+    user_servers: std::collections::BTreeMap<String, lsp::config::ServerConfig>,
+    keymap: Keymap,
+    log: Option<logging::LevelHandle>,
+    tool_logs: logs::Logs,
+}
+
+impl Process {
+    /// Parses the command line and starts the process: logging, the user's settings, plugins,
+    /// tasks and keymap. Returns it with the start-up problems found (shown by the first window
+    /// only; later windows report none) and the first workspace's `Start`. `Err` is the exit code
+    /// of a run that finished here (see `load`).
+    ///
+    /// Blocking: call before the runtime.
+    fn start() -> Result<(Process, Vec<String>, Start), ExitCode> {
+        let args = match parse_args() {
+            Ok(a) => a,
+            Err(msg) => {
+                eprintln!("{msg}");
+                return Err(ExitCode::from(2));
+            }
+        };
+        if let Some(command) = args.authoring {
+            return Err(run_authoring(command));
+        }
+        if let Some(cli) = args.claude {
+            return Err(claude::run(cli));
+        }
+        if args.perf {
+            perf::enable();
+        }
+        // Started from a task terminal of a running jed: open the file there instead.
+        let ipc_fallback = match ipc_request(&args, std::env::var_os(ipc::ENV)) {
+            Some((socket, request)) => match ipc::client::open(&socket, &request) {
+                ipc::client::Outcome::Done(code) => return Err(ExitCode::from(code)),
+                ipc::client::Outcome::Fallback(reason) => Some(reason),
+            },
+            None => None,
+        };
+        let tool_logs = logs::Logs::default();
+        let log = match logging::init(args.log_level.as_deref(), tool_logs.clone()) {
+            Ok(handle) => Some(handle),
+            Err(e) => {
+                eprintln!("jed: logging disabled: {e}");
+                None
+            }
+        };
+        let start = match start_of(&args) {
+            Ok(start) => start,
+            Err(e) => {
+                eprintln!("jed: {e}");
+                return Err(ExitCode::FAILURE);
+            }
+        };
+        if let Some(reason) = ipc_fallback {
+            tracing::info!(%reason, "JED_IPC unusable, starting normally");
+        }
+        let single = start.mode.is_single();
+        tracing::info!(version = env!("JED_VERSION"), root = %start.root.display(), single, "starting");
+
+        let user_settings = config::settings::load(&paths::config_dir().join(config::settings::FILE_NAME));
+        // Syntax plugins: only the user's own directory, never the workspace's.
+        let plugin_errors = syntax::plugin::load_and_register(&paths::config_dir().join("languages"));
+        // Needs the plugins: `[lsp.<id>]` may name one.
+        let (user_servers, server_errors) = lsp::config::user_servers(&user_settings.lsp);
+        let user_tasks = tasks::templates::load(&paths::config_dir().join(tasks::templates::FILE_NAME));
+        let (keymap, keymap_errors) = Keymap::load(&paths::config_dir().join(keymap::FILE_NAME), Platform::current());
+        let mut errors = user_settings.errors;
+        errors.extend(server_errors);
+        errors.extend(user_tasks.errors);
+        errors.extend(plugin_errors);
+        errors.extend(keymap_errors);
+        let process = Process {
+            touch: args.touch,
+            user_settings: user_settings.overrides,
+            user_window: user_settings.window,
+            user_lsp_idle_stop: user_settings.lsp_idle_stop_minutes,
+            user_tasks: user_tasks.tasks,
+            user_servers,
+            keymap,
+            log,
+            tool_logs,
+        };
+        Ok((process, errors, start))
+    }
+
+    /// The workspace for `start`: `Workspace::load`, the identity, the initial file or hex doc and
+    /// the trust store, on this process's settings. `errors` are the start-up problems the new
+    /// `App` reports.
+    ///
+    /// Blocking: reads the workspace's files and the initial file.
+    fn load_workspace(&self, start: Start, errors: Vec<String>) -> Result<Loaded, String> {
+        let Start { mode, root, file, hint } = start;
+        let workspace = Workspace::load(root)
+            .with_user_settings(self.user_settings.clone())
+            .with_user_window(self.user_window.clone())
+            .with_user_lsp_idle_stop(self.user_lsp_idle_stop);
+        // A binary file opens in a hex tab.
+        let mut initial_hex = None;
+        let single_file = file
+            .as_ref()
+            .filter(|_| mode.is_single())
+            .map(|(path, _)| path.as_path());
+        let identity = terminal::Identity::new(APP, &workspace.root, single_file, &paths::home())
+            .with_title(workspace.window_title().as_deref());
+        let initial = match file {
+            // A big binary file opens as a paged hex tab: it is never read whole into a buffer.
+            Some((path, _)) if hex::is_big_binary(&path).unwrap_or(false) => match hex::read(&path) {
+                Ok(Some(doc)) => {
+                    initial_hex = Some((path, doc));
+                    None
+                }
+                Ok(None) | Err(_) => return Err(format!("{}: can't open the file", path.display())),
+            },
+            Some((path, goto)) => match Buffer::open_with(&path, workspace.settings().indentation()) {
+                Ok(buffer) => Some(app::InitialFile { buffer, goto }),
+                // Single file mode: a new file, created on save.
+                Err(buffer::file::LoadError::Io(e)) if mode.is_single() && e.kind() == std::io::ErrorKind::NotFound => {
+                    Some(app::InitialFile {
+                        buffer: Buffer::new_file(&path),
+                        goto,
+                    })
+                }
+                Err(buffer::file::LoadError::Binary(bytes)) => {
+                    initial_hex = Some((path, hex::HexDoc::new(bytes)));
+                    None
+                }
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            },
+            None => None,
+        };
+        Ok(Loaded {
+            mode,
+            workspace,
+            trust_store: TrustStore::load(TrustStore::default_path()),
+            initial,
+            initial_hex,
+            identity,
+            hint,
+            touch: self.touch,
+            user_tasks: self.user_tasks.clone(),
+            user_servers: self.user_servers.clone(),
+            errors,
+            keymap: Some(self.keymap.clone()),
+            scratch: false,
+            log: self.log.clone(),
+            tool_logs: self.tool_logs.clone(),
+        })
+    }
+}
+
+impl Loaded {
+    /// A workspace window's start in a running process: the folder `path` (normalized), `file`
+    /// open if given (a `(path, goto)` pair as the command line makes it). No start-up problems
+    /// are reported: the first window showed them.
+    ///
+    /// Blocking: call from `spawn_blocking`.
+    pub fn for_path(process: &Process, path: PathBuf, file: Option<FileArg>) -> Result<Loaded, String> {
+        let start = Start {
+            mode: app::Mode::Workspace,
+            root: workspace::normalize(&path),
+            file,
+            hint: None,
+        };
+        process.load_workspace(start, Vec::new())
+    }
+}
+
+/// jed-gui's start: the process (for `Loaded::for_path`) and the first window's `Loaded`, from the
+/// command line. `Err` as for `load`.
+///
+/// Blocking: call before the runtime.
+pub fn start() -> Result<(Process, Loaded), ExitCode> {
+    let (process, errors, start) = Process::start()?;
+    match process.load_workspace(start, errors) {
+        Ok(loaded) => Ok((process, loaded)),
+        Err(e) => {
+            eprintln!("jed: {e}");
+            Err(ExitCode::FAILURE)
+        }
+    }
+}
+
 /// Parses the command line and loads what the editor starts from. `Err` is the exit code of a run
 /// that finished here instead (a usage error, `jed claude ...`, a language check, a file opened
 /// in a running jed, a file that can't be read); the message is already printed.
 ///
 /// Blocking: call before the runtime and before the terminal is taken over.
 pub fn load() -> Result<Loaded, ExitCode> {
-    let args = match parse_args() {
-        Ok(a) => a,
-        Err(msg) => {
-            eprintln!("{msg}");
-            return Err(ExitCode::from(2));
-        }
-    };
-    if let Some(command) = args.authoring {
-        return Err(run_authoring(command));
-    }
-    if let Some(cli) = args.claude {
-        return Err(claude::run(cli));
-    }
-    if args.perf {
-        perf::enable();
-    }
-    // Started from a task terminal of a running jed: open the file there instead.
-    let ipc_fallback = match ipc_request(&args, std::env::var_os(ipc::ENV)) {
-        Some((socket, request)) => match ipc::client::open(&socket, &request) {
-            ipc::client::Outcome::Done(code) => return Err(ExitCode::from(code)),
-            ipc::client::Outcome::Fallback(reason) => Some(reason),
-        },
-        None => None,
-    };
-    let tool_logs = logs::Logs::default();
-    let log = match logging::init(args.log_level.as_deref(), tool_logs.clone()) {
-        Ok(handle) => Some(handle),
-        Err(e) => {
-            eprintln!("jed: logging disabled: {e}");
-            None
-        }
-    };
-    let Start { mode, root, file, hint } = match start_of(&args) {
-        Ok(start) => start,
-        Err(e) => {
-            eprintln!("jed: {e}");
-            return Err(ExitCode::FAILURE);
-        }
-    };
-    if let Some(reason) = ipc_fallback {
-        tracing::info!(%reason, "JED_IPC unusable, starting normally");
-    }
-    let single = mode.is_single();
-    tracing::info!(version = env!("JED_VERSION"), root = %root.display(), single, "starting");
-
-    let user_settings = config::settings::load(&paths::config_dir().join(config::settings::FILE_NAME));
-    // Syntax plugins: only the user's own directory, never the workspace's.
-    let plugin_errors = syntax::plugin::load_and_register(&paths::config_dir().join("languages"));
-    // Needs the plugins: `[lsp.<id>]` may name one.
-    let (user_servers, server_errors) = lsp::config::user_servers(&user_settings.lsp);
-    let user_tasks = tasks::templates::load(&paths::config_dir().join(tasks::templates::FILE_NAME));
-    let workspace = Workspace::load(root)
-        .with_user_settings(user_settings.overrides)
-        .with_user_window(user_settings.window)
-        .with_user_lsp_idle_stop(user_settings.lsp_idle_stop_minutes);
-    // Load before taking over the terminal, so errors print normally. A binary file opens in a
-    // hex tab.
-    let mut initial_hex = None;
-    let single_file = file
-        .as_ref()
-        .filter(|_| mode.is_single())
-        .map(|(path, _)| path.as_path());
-    let identity = terminal::Identity::new(APP, &workspace.root, single_file, &paths::home())
-        .with_title(workspace.window_title().as_deref());
-    let initial = match file {
-        // A big binary file opens as a paged hex tab: it is never read whole into a buffer.
-        Some((path, _)) if hex::is_big_binary(&path).unwrap_or(false) => match hex::read(&path) {
-            Ok(Some(doc)) => {
-                initial_hex = Some((path, doc));
-                None
-            }
-            Ok(None) | Err(_) => {
-                eprintln!("jed: {}: can't open the file", path.display());
-                return Err(ExitCode::FAILURE);
-            }
-        },
-        Some((path, goto)) => match Buffer::open_with(&path, workspace.settings().indentation()) {
-            Ok(buffer) => Some(app::InitialFile { buffer, goto }),
-            // Single file mode: a new file, created on save.
-            Err(buffer::file::LoadError::Io(e)) if mode.is_single() && e.kind() == std::io::ErrorKind::NotFound => {
-                Some(app::InitialFile {
-                    buffer: Buffer::new_file(&path),
-                    goto,
-                })
-            }
-            Err(buffer::file::LoadError::Binary(bytes)) => {
-                initial_hex = Some((path, hex::HexDoc::new(bytes)));
-                None
-            }
-            Err(e) => {
-                eprintln!("jed: {}: {e}", path.display());
-                return Err(ExitCode::FAILURE);
-            }
-        },
-        None => None,
-    };
-    let trust_store = TrustStore::load(TrustStore::default_path());
-    let platform = Platform::current();
-    let (keymap, keymap_errors) = Keymap::load(&paths::config_dir().join(keymap::FILE_NAME), platform);
-
-    let mut errors = user_settings.errors;
-    errors.extend(server_errors);
-    errors.extend(user_tasks.errors);
-    errors.extend(plugin_errors);
-    errors.extend(keymap_errors);
-    Ok(Loaded {
-        mode,
-        workspace,
-        trust_store,
-        initial,
-        initial_hex,
-        identity,
-        hint,
-        touch: args.touch,
-        user_tasks: user_tasks.tasks,
-        user_servers,
-        errors,
-        keymap: Some(keymap),
-        scratch: false,
-        log,
-        tool_logs,
-    })
+    start().map(|(_, loaded)| loaded)
 }
 
 /// What jed-gui builds on: the app, its start-up (`load`), the editor's row model, the mouse
@@ -836,6 +909,8 @@ pub mod gui {
         CheatColumn, CheatLine, CheatView, KeysPane, KeysRowView, LabelRun, PALETTE_ROWS, PaletteRowView, PaletteView,
     };
     pub use crate::panel_rows::PanelView;
+    /// The panic hook (backs up every window's dirty buffers, removes the task sockets, exits).
+    pub use crate::panic::install as install_panic_hook;
     pub use crate::popup_rows::{
         Chrome, HOVER, HoverContent, HoverLine, ListContent, ListRow, PEEK_CLOSE, PEEK_STAGE, PeekContent, PopupRun,
     };
@@ -859,7 +934,7 @@ pub mod gui {
     pub use crate::tools_rows::ToolRow;
     pub use crate::tools_view::RowKey as ToolsRowKey;
     pub use crate::view::View;
-    pub use crate::{Loaded, load};
+    pub use crate::{Loaded, Process, load, start};
     /// The key and mouse event types `App::handle_event` takes (the patched crossterm).
     pub use crossterm;
     /// `fakesh` and its prompt, for jed-gui's terminal tests (the `testing` feature).

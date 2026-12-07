@@ -3,9 +3,9 @@
 //! dialogs, the overlays and the status bar) over the same `App`, driven by gpui's keys, mouse
 //! and input method.
 //!
-//! Start-up is `jed::gui::load` (the command line, settings, keymap), a tokio runtime held
-//! entered for the app's whole life (background work spawns on it), then gpui's event loop with
-//! one window whose `Root` view owns the `App`. `docs/dev/gui.md` is the reference.
+//! Start-up is `jed::gui::start` (the command line, settings, keymap), a tokio runtime held
+//! entered for the program's whole life (background work spawns on it), then gpui's event loop
+//! with the first window; each window's `Root` view owns its `App` (`windows.rs`). `docs/dev/gui.md` is the reference.
 
 mod cell_glyphs;
 mod dialog;
@@ -30,17 +30,14 @@ mod side_tools;
 mod status;
 mod style;
 mod terminal;
+mod windows;
 
 use std::process::ExitCode;
 
-use gpui::{
-    App, AppContext, Bounds, Menu, MenuItem, OsAction, SharedString, SystemMenuType, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, px, size,
-};
-use jed::gui::Command;
-use root::Root;
+use gpui::{App, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use jed::gui::{Command, Loaded};
 
-/// The window's title: the application name `jed` shares with the terminal UI.
+/// The app menu's name: the application name `jed` shares with the terminal UI.
 const TITLE: &str = jed::APP;
 
 // The menu's actions, wired to jed's commands (the Edit menu's undo / redo / clipboard reach the
@@ -69,64 +66,36 @@ fn app_menus() -> [Menu; 2] {
     ]
 }
 
-/// Runs `cmd` on the root's app as jed's keymap would.
-fn run_command(root: &gpui::Entity<Root>, cmd: Command, cx: &mut App) {
-    root.update(cx, |root, cx| {
-        root.app.run_command(cmd);
-        root.turn(cx);
-    });
-}
-
-/// Registers the menu bar's actions: each runs its `Command` through the root.
-fn register_menu_actions(root: gpui::Entity<Root>, cx: &mut App) {
-    cx.on_action({
-        let root = root.clone();
-        move |_: &Quit, cx| run_command(&root, Command::Quit, cx)
-    });
-    cx.on_action({
-        let root = root.clone();
-        move |_: &Undo, cx| run_command(&root, Command::Undo, cx)
-    });
-    cx.on_action({
-        let root = root.clone();
-        move |_: &Redo, cx| run_command(&root, Command::Redo, cx)
-    });
-    cx.on_action({
-        let root = root.clone();
-        move |_: &Cut, cx| run_command(&root, Command::Cut, cx)
-    });
-    cx.on_action({
-        let root = root.clone();
-        move |_: &Copy, cx| run_command(&root, Command::Copy, cx)
-    });
-    cx.on_action({
-        let root = root.clone();
-        move |_: &Paste, cx| run_command(&root, Command::Paste, cx)
-    });
-    cx.on_action({
-        let root = root.clone();
-        move |_: &SelectAll, cx| run_command(&root, Command::SelectAll, cx)
-    });
-    cx.set_menus(app_menus());
-}
-
-/// How the one window opens: `bounds`, titled [`TITLE`].
-fn window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some(SharedString::from(TITLE)),
-            ..Default::default()
-        }),
-        ..Default::default()
+/// Runs `cmd` on the active window's app as jed's keymap would; nothing when no window of ours
+/// is active.
+fn run_command(cmd: Command, cx: &mut App) {
+    if let Some(window) = windows::active_root(cx) {
+        let _ = window.update(cx, |root, _, cx| {
+            root.app.run_command(cmd);
+            root.turn(cx);
+        });
     }
 }
 
+/// Registers the menu bar's actions: each runs its `Command` on the active window.
+fn register_menu_actions(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| run_command(Command::Quit, cx));
+    cx.on_action(|_: &Undo, cx| run_command(Command::Undo, cx));
+    cx.on_action(|_: &Redo, cx| run_command(Command::Redo, cx));
+    cx.on_action(|_: &Cut, cx| run_command(Command::Cut, cx));
+    cx.on_action(|_: &Copy, cx| run_command(Command::Copy, cx));
+    cx.on_action(|_: &Paste, cx| run_command(Command::Paste, cx));
+    cx.on_action(|_: &SelectAll, cx| run_command(Command::SelectAll, cx));
+    cx.set_menus(app_menus());
+}
+
 fn main() -> ExitCode {
-    let loaded = match jed::gui::load() {
-        Ok(loaded) => loaded,
+    let (process, loaded) = match jed::gui::start() {
+        Ok(started) => started,
         Err(code) => return code,
     };
+    // Backs up every window's dirty buffers and removes the task sockets if jed panics.
+    jed::gui::install_panic_hook();
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(e) => {
@@ -142,33 +111,18 @@ fn main() -> ExitCode {
     let events = app.detach_events();
     let system_mono = font::system_monospace();
     gpui_platform::application().run(move |cx: &mut App| {
-        // The app lives while a window is open.
+        // The program lives while a window is open.
         cx.on_window_closed(|cx, _| {
+            windows::prune(cx);
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1000.), px(700.)), cx);
-        let opened = cx.open_window(window_options(bounds), |window, cx| {
-            let root = cx.new(|cx| {
-                let mut root = Root::new(app, Some(events), cx);
-                root.system_mono = system_mono;
-                root
-            });
-            register_menu_actions(root.clone(), cx);
-            let focus = root.read(cx).focus.clone();
-            window.focus(&focus, cx);
-            // The language servers and terminals end with the program.
-            let quitting = root.clone();
-            cx.on_app_quit(move |cx| {
-                quitting.update(cx, |root, _| root.shutdown());
-                async {}
-            })
-            .detach();
-            root
-        });
-        if let Err(e) = opened {
+        let loader: windows::Loader = std::sync::Arc::new(move |path, file| Loaded::for_path(&process, path, file));
+        windows::init(loader, system_mono, cx);
+        register_menu_actions(cx);
+        if let Err(e) = windows::open_window(app, Some(events), cx) {
             eprintln!("jed-gui: cannot open a window: {e:#}");
             cx.quit();
             return;
@@ -181,14 +135,6 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::point;
-
-    #[test]
-    fn the_window_is_titled_jed() {
-        let options = window_options(Bounds::new(point(px(0.), px(0.)), size(px(10.), px(10.))));
-        assert_eq!(options.titlebar.and_then(|t| t.title).as_deref(), Some("jed"));
-    }
-
     /// The app menu has Quit; the Edit menu has Undo / Redo, a separator and the clipboard items,
     /// each with its `OsAction` where macOS knows one.
     #[test]

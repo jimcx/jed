@@ -4,7 +4,8 @@ The native window: the same `App`, keymap and neutral row models as the terminal
 
 ## Files (`jed-gui/src/`)
 
-- `main.rs` — start-up (`jed::gui::load`, the runtime held entered for life) and the macOS app / Edit menus (gpui `actions!` → jed `Command`s).
+- `main.rs` — start-up (`jed::gui::start`, the runtime held entered for life) and the macOS app / Edit menus (gpui `actions!` → jed `Command`s, run on the active window).
+- `windows.rs` — the window registry (a gpui `Global`, root → `WindowHandle<Root>`), `open_window`, `open_workspace` (focus the window on a folder or load a new one off-thread), `active_root`; one `Root` and `App` per window, one process.
 - `root.rs` — the `Root` view: owns the `App`, the result/timer loop task, the window's flex layout, and every key / pointer / input-method entry.
 - `editor.rs` — the workspace's `Element` (the pixel split tree, tab bars, dividers, find, popups, `after_frame`), `Frame`, the `*Geom` types, `Metrics`, the cell painters and the style → `Hsla` conversion. `style.rs` is the one table of the chrome's sizes.
 - `keys.rs` / `input.rs` — gpui keystrokes as crossterm keys for jed's keymap; the input method (`EntityInputHandler`, UTF-16 ranges, marked text through `App::ime_replace`).
