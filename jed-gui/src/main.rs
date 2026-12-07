@@ -42,17 +42,37 @@ const TITLE: &str = jed::APP;
 
 // The menu's actions, wired to jed's commands (the Edit menu's undo / redo / clipboard reach the
 // app even when gpui's dispatch, not jed's keymap, receives them: the input method's menu).
-actions!(jed_gui, [Quit, Undo, Redo, Cut, Copy, Paste, SelectAll]);
+actions!(
+    jed_gui,
+    [
+        Quit,
+        NewWindow,
+        CloseWindow,
+        Minimize,
+        Zoom,
+        Undo,
+        Redo,
+        Cut,
+        Copy,
+        Paste,
+        SelectAll
+    ]
+);
 
-/// The macOS menu bar: the app menu (Services, Quit) and an Edit menu for undo / redo and the
-/// clipboard, each with its `OsAction` so the input method's menu items work too. Linux ignores
+/// The macOS menu bar: the app menu (Services, Quit), File (New Window, Close Window), an Edit
+/// menu for undo / redo and the clipboard (each with its `OsAction` so the input method's menu
+/// items work too) and the Window menu (Minimize, Zoom; macOS lists the windows). Linux ignores
 /// the menus.
-fn app_menus() -> [Menu; 2] {
+fn app_menus() -> [Menu; 4] {
     [
         Menu::new(TITLE).items([
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New Window", NewWindow),
+            MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
@@ -63,6 +83,9 @@ fn app_menus() -> [Menu; 2] {
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
         ]),
+        // gpui makes the menu named `Window` the system's window menu: macOS lists every window
+        // under its title after these items.
+        Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
     ]
 }
 
@@ -79,7 +102,19 @@ fn run_command(cmd: Command, cx: &mut App) {
 
 /// Registers the menu bar's actions: each runs its `Command` on the active window.
 fn register_menu_actions(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| run_command(Command::Quit, cx));
+    cx.on_action(|_: &Quit, cx| windows::quit(cx));
+    cx.on_action(|_: &NewWindow, cx| windows::new_window(cx));
+    cx.on_action(|_: &CloseWindow, cx| run_command(Command::CloseWindow, cx));
+    cx.on_action(|_: &Minimize, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| window.minimize_window());
+        }
+    });
+    cx.on_action(|_: &Zoom, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| window.zoom_window());
+        }
+    });
     cx.on_action(|_: &Undo, cx| run_command(Command::Undo, cx));
     cx.on_action(|_: &Redo, cx| run_command(Command::Redo, cx));
     cx.on_action(|_: &Cut, cx| run_command(Command::Cut, cx));
@@ -113,7 +148,7 @@ fn main() -> ExitCode {
     gpui_platform::application().run(move |cx: &mut App| {
         // The program lives while a window is open.
         cx.on_window_closed(|cx, _| {
-            windows::prune(cx);
+            windows::closed(cx);
             if cx.windows().is_empty() {
                 cx.quit();
             }
@@ -138,7 +173,7 @@ mod tests {
     /// The app menu has Quit; the Edit menu has Undo / Redo, a separator and the clipboard items,
     /// each with its `OsAction` where macOS knows one.
     #[test]
-    fn the_menus_hold_quit_and_the_edit_actions() {
+    fn the_menus_hold_quit_the_windows_and_the_edit_actions() {
         fn item<'a>(menu: &'a Menu, name: &str) -> &'a MenuItem {
             menu.items
                 .iter()
@@ -151,9 +186,17 @@ mod tests {
                 _ => None,
             }
         }
-        let [app, edit] = app_menus();
+        let [app, file, edit, window] = app_menus();
         assert_eq!(app.name, "jed");
         assert!(matches!(item(&app, "Quit"), MenuItem::Action { .. }));
+        assert_eq!(file.name, "File");
+        for name in ["New Window", "Close Window"] {
+            assert!(matches!(item(&file, name), MenuItem::Action { .. }), "{name}");
+        }
+        assert_eq!(window.name, "Window", "gpui's system window menu is named exactly so");
+        for name in ["Minimize", "Zoom"] {
+            assert!(matches!(item(&window, name), MenuItem::Action { .. }), "{name}");
+        }
         assert_eq!(edit.name, "Edit");
         for (name, action) in [
             ("Undo", Some(OsAction::Undo)),

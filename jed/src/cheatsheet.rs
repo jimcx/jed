@@ -160,6 +160,8 @@ fn groups() -> Vec<(&'static str, Vec<Command>)> {
                 Command::NextTab,
                 Command::PrevTab,
                 Command::CloseTab,
+                Command::NewWindow,
+                Command::CloseWindow,
                 Command::FocusGroup(1),
                 Command::FocusGroup(2),
                 Command::FocusGroup(3),

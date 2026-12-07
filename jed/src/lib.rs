@@ -880,7 +880,7 @@ pub mod gui {
         GroupContentFrame, GroupHits, GroupLayout, GroupLayouts, GroupRows, HoverPop, ListPop, ListSurface, Mode,
         PanelPoint, PeekPop, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TabTipPop, Wake,
     };
-    pub use crate::app::{TabDrop, can_dock};
+    pub use crate::app::{TabDrop, WindowRequest, can_dock};
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
     pub use crate::code_action::BULB;

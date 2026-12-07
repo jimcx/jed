@@ -3,12 +3,15 @@
 //! holds how a workspace is loaded; [`open_workspace`] focuses the window on a folder or opens a
 //! new one (the load runs in `spawn_blocking`); the menu's actions run on [`active_root`].
 
+use std::collections::VecDeque;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Bounds, Global, Pixels, SharedString, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, point, px, size,
+    App, AppContext as _, Bounds, EntityId, Global, PathPromptOptions, Pixels, SharedString, TitlebarOptions,
+    WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use jed::gui::{App as JedApp, EventSource, Loaded};
 
@@ -21,6 +24,29 @@ pub type FileArg = (PathBuf, Option<(usize, usize)>);
 /// `spawn_blocking`): the process's `Loaded::for_path`; tests give a scratch start.
 pub type Loader = Arc<dyn Fn(PathBuf, Option<FileArg>) -> Result<Loaded, String> + Send + Sync>;
 
+/// Asks for a folder: the native picker (`prompt_for_paths`, directories only), `None` when
+/// cancelled. Tests answer it themselves.
+pub type Picker = Arc<dyn Fn(&mut App) -> Pin<Box<dyn Future<Output = Option<PathBuf>>>>>;
+
+/// The system's folder picker.
+fn system_picker() -> Picker {
+    Arc::new(|cx| {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        Box::pin(async move { answer.await.ok()?.ok()??.into_iter().next() })
+    })
+}
+
+/// A Quit in progress: the windows still to close, and the one being closed.
+struct Walk {
+    pending: VecDeque<WindowHandle<Root>>,
+    current: Option<(WindowHandle<Root>, EntityId)>,
+}
+
 /// How far a new window sits from the one it opens beside.
 const CASCADE: f32 = 28.;
 
@@ -32,6 +58,10 @@ pub struct Windows {
     entries: Vec<(PathBuf, WindowHandle<Root>)>,
     /// Folders whose window is loading, so a second request for one doesn't open two.
     loading: Vec<PathBuf>,
+    /// New Window's folder picker.
+    picker: Picker,
+    /// The Quit walk, while one runs.
+    walk: Option<Walk>,
 }
 
 impl Global for Windows {}
@@ -43,7 +73,17 @@ pub fn init(loader: Loader, system_mono: Option<String>, cx: &mut App) {
         system_mono,
         entries: Vec::new(),
         loading: Vec::new(),
+        picker: system_picker(),
+        walk: None,
     });
+}
+
+/// Replaces the folder picker (tests answer it).
+#[cfg(test)]
+pub fn set_picker(picker: Picker, cx: &mut App) {
+    if let Some(windows) = registry(cx) {
+        windows.picker = picker;
+    }
 }
 
 impl Windows {
@@ -71,11 +111,96 @@ impl Windows {
     }
 }
 
-/// Forgets windows that have closed (`on_window_closed`).
-pub fn prune(cx: &mut App) {
+/// A window closed (`on_window_closed`): forgets it, and goes on with the Quit walk when the
+/// window it was waiting for is the one that went.
+pub fn closed(cx: &mut App) {
     let open = cx.windows();
-    if let Some(windows) = registry(cx) {
-        windows.entries.retain(|(_, w)| open.contains(&(*w).into()));
+    let Some(windows) = registry(cx) else { return };
+    windows.entries.retain(|(_, w)| open.contains(&(*w).into()));
+    let waiting = windows
+        .walk
+        .as_ref()
+        .and_then(|walk| walk.current)
+        .is_some_and(|(w, _)| !open.contains(&w.into()));
+    if waiting {
+        walk_next(cx);
+    }
+}
+
+/// New Window: asks for a folder and opens it (`open_workspace`); cancelling does nothing.
+pub fn new_window(cx: &mut App) {
+    let Some(picker) = cx.try_global::<Windows>().map(|w| w.picker.clone()) else {
+        return;
+    };
+    let answer = picker(cx);
+    cx.spawn(async move |cx| {
+        if let Some(path) = answer.await {
+            cx.update(|cx| open_workspace(path, None, cx));
+        }
+    })
+    .detach();
+}
+
+/// Quit: closes the windows one at a time, the active one first. Each saves and asks about its
+/// own unsaved files; a Cancel in any stops the walk and leaves the rest open. A Quit during a
+/// walk is ignored.
+pub fn quit(cx: &mut App) {
+    let active = active_root(cx);
+    let mut order: VecDeque<WindowHandle<Root>> = cx.windows().into_iter().filter_map(|w| w.downcast()).collect();
+    if let Some(i) = active.and_then(|a| order.iter().position(|w| *w == a))
+        && let Some(first) = order.remove(i)
+    {
+        order.push_front(first);
+    }
+    let Some(windows) = registry(cx) else { return };
+    if windows.walk.is_some() {
+        return;
+    }
+    windows.walk = Some(Walk {
+        pending: order,
+        current: None,
+    });
+    walk_next(cx);
+}
+
+/// The walk's next window: raised, and asked to close. It closes at once when nothing is
+/// unsaved (`closed` then goes on), else it shows its prompt and the walk waits for the answer.
+fn walk_next(cx: &mut App) {
+    loop {
+        let next = registry(cx)
+            .and_then(|w| w.walk.as_mut())
+            .and_then(|walk| walk.pending.pop_front());
+        let Some(handle) = next else {
+            if let Some(windows) = registry(cx) {
+                windows.walk = None;
+            }
+            return;
+        };
+        let Ok(entity) = handle.entity(cx) else { continue };
+        if let Some(walk) = registry(cx).and_then(|w| w.walk.as_mut()) {
+            walk.current = Some((handle, entity.entity_id()));
+        }
+        let asked = handle.update(cx, |root, window, cx| {
+            window.activate_window();
+            root.app.close_window();
+            root.turn(cx);
+        });
+        if asked.is_ok() {
+            return;
+        }
+    }
+}
+
+/// The window `root` was asked to close and didn't (its prompt was cancelled, a save failed):
+/// the Quit walk stops.
+pub fn close_cancelled(root: EntityId, cx: &mut App) {
+    let walking = cx
+        .try_global::<Windows>()
+        .and_then(|w| w.walk.as_ref())
+        .and_then(|walk| walk.current)
+        .is_some_and(|(_, id)| id == root);
+    if walking && let Some(windows) = registry(cx) {
+        windows.walk = None;
     }
 }
 
@@ -125,6 +250,19 @@ pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> gp
         });
         let focus = root.read(cx).focus.clone();
         window.focus(&focus, cx);
+        // The title bar's close button goes through the close path: unsaved files are asked
+        // about, and the window stays unless that ends in a close.
+        let closing = root.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            closing.update(cx, |root, cx| {
+                if root.is_shut_down() {
+                    return true;
+                }
+                root.app.close_window();
+                root.turn(cx);
+                false
+            })
+        });
         // The language servers and terminals end with the program.
         let quitting = root.clone();
         cx.on_app_quit(move |cx| {
@@ -148,8 +286,7 @@ pub fn active_root(cx: &App) -> Option<WindowHandle<Root>> {
 /// Opens `path` as a workspace: the window on that folder is activated (and shows `file` when
 /// given); otherwise the workspace loads off-thread and a new window opens on it, beside the
 /// active one. A load that fails is logged. A request for a folder already loading is dropped.
-// The entry point of the menus, the hand-off and Open Recent (later subtasks).
-#[cfg_attr(not(test), allow(dead_code))]
+// The entry point of New Window, the hand-off and Open Recent (later subtasks).
 pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
     let Some(windows) = cx.try_global::<Windows>() else {
         return;

@@ -77,6 +77,8 @@ Canonical spelling (the test parses the first column): modifiers in the order `c
 | `cmd+shift+s` | Save As (prompts for a path; not in single file mode) | everywhere |
 | `cmd+alt+s` | Save All (untitled files ask for a path one at a time) | everywhere |
 | `cmd+q` | Quit | everywhere |
+| `cmd+shift+n` | New window (jed-gui: pick a folder, open it in a new window; the terminal UI says it is only in jed-gui) | everywhere |
+| `cmd+shift+w` | Close window (jed-gui: asks about unsaved files; the terminal UI says it is only in jed-gui) | everywhere |
 | `cmd+w` | Close tab (a task tab in the panel: closes it, killing its task) | everywhere, task |
 | `cmd+shift+t` | Reopen closed editor (the last closed file tab, with its cursor and scroll) | everywhere |
 | `cmd+k` | Terminal: Clear (a shell or task tab: the screen and the scrollback) | shell, task |

@@ -89,7 +89,7 @@ async fn gui_e_events_and_timers_drive_a_turn_without_borrowing_the_app() {
     assert!(app.take_redraw(), "results ask for a frame");
     assert!(!app.take_redraw(), "taking clears it");
     assert!(!app.should_quit());
-    app.test_execute(Command::Quit);
+    app.test_execute(Command::CloseWindow);
     assert!(app.should_quit());
 }
 

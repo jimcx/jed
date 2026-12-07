@@ -83,7 +83,7 @@ mod workspace_search;
 pub use gui::{
     ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupContentFrame, GroupHits, GroupLayout,
     GroupLayouts, GroupRows, MarkdownView, PanelPoint, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools,
-    Wake,
+    Wake, WindowRequest,
 };
 pub use gui_popups::{EditorPopups, HoverPop, ListPop, PeekPop, TabTipPop};
 pub use mode::Mode;
@@ -460,6 +460,8 @@ pub struct App {
     pub identity: crate::terminal::Identity,
     /// `[window] title` changed: the next `run` turn re-sends the OSC 2 title.
     title_dirty: bool,
+    /// What the frontend is asked to do about windows (`take_window_request`).
+    window_request: Option<WindowRequest>,
     /// The find widget's options (case, whole word, regex), which Cmd+D also uses for selected
     /// text (VS Code's `selectedTextMatchMode: findOptions`; it ignores `regex`).
     pub find_options: search::Options,
@@ -648,6 +650,7 @@ impl App {
             terminal_cursor: None,
             identity,
             title_dirty: false,
+            window_request: None,
             settings,
             excludes: explorer::excludes(&root, &workspace.config.files.exclude),
             explorer: Explorer::new(root),
@@ -1591,7 +1594,13 @@ impl App {
                 }
             }
             Command::SaveAll => self.save_batch(self.buffers.dirty(), false),
+            Command::Quit if self.gui => self.window_request = Some(WindowRequest::Quit),
             Command::Quit => self.request_quit(),
+            Command::NewWindow if self.gui => self.window_request = Some(WindowRequest::New),
+            Command::CloseWindow if self.gui => self.request_quit(),
+            Command::NewWindow | Command::CloseWindow => {
+                self.notify(Level::Info, "Windows are only in jed-gui".into());
+            }
             Command::CloseTab => {
                 let (g, i) = (self.tab_groups().active, self.tab_groups().active_group().active);
                 self.close_tab(g, i)

@@ -131,6 +131,11 @@ pub enum Command {
     /// "File: Reveal in Finder": the active file in the system file manager.
     RevealInFinder,
     Quit,
+    /// "Window: New Window": jed-gui picks a folder and opens it in a new window (the terminal UI
+    /// says it is only in jed-gui).
+    NewWindow,
+    /// "Window: Close Window": the whole workspace, asking about unsaved files (jed-gui only).
+    CloseWindow,
     CloseTab,
     /// "View: Close Other Editors in Group": every tab of the active group but the active one
     /// (the tab context menu's Close Others); unsaved files are asked about one by one.
@@ -1222,6 +1227,8 @@ impl Command {
             Command::CopyRelativePath,
             Command::RevealInFinder,
             Command::Quit,
+            Command::NewWindow,
+            Command::CloseWindow,
             Command::CloseTab,
             Command::CloseOtherTabs,
             Command::CloseAllTabs,
@@ -1467,6 +1474,8 @@ impl Command {
             Command::CopyRelativePath => "file.copyRelativePath".into(),
             Command::RevealInFinder => "file.revealInFinder".into(),
             Command::Quit => "app.quit".into(),
+            Command::NewWindow => "window.new".into(),
+            Command::CloseWindow => "window.close".into(),
             Command::CloseTab => "tab.close".into(),
             Command::CloseOtherTabs => "tab.closeOthers".into(),
             Command::CloseAllTabs => "tab.closeAll".into(),
@@ -1968,6 +1977,8 @@ impl Command {
             Command::CopyRelativePath => "File: Copy Relative Path of Active File",
             Command::RevealInFinder => "File: Reveal in Finder",
             Command::Quit => "File: Quit",
+            Command::NewWindow => "Window: New Window",
+            Command::CloseWindow => "Window: Close Window",
             Command::CloseTab => "View: Close Editor",
             Command::CloseOtherTabs => "View: Close Other Editors in Group",
             Command::CloseAllTabs => "View: Close All Editors in Group",
@@ -2390,6 +2401,8 @@ mod tests {
             Command::CopyRelativePath => 127,
             Command::RevealInFinder => 137,
             Command::Quit => 16,
+            Command::NewWindow => 197,
+            Command::CloseWindow => 198,
             Command::CloseTab => 17,
             Command::CloseOtherTabs => 195,
             Command::CloseAllTabs => 196,
@@ -2573,7 +2586,7 @@ mod tests {
             Command::Spell(_) => 149,
         }
     }
-    const VARIANTS: u8 = 195;
+    const VARIANTS: u8 = 199;
 
     #[test]
     fn all_lists_every_variant() {

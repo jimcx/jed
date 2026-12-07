@@ -18,7 +18,7 @@ use jed::gui::pos::ByteIdx;
 use jed::gui::{
     App, Button, Drag, DragPoint, DropSide, EventSource, FindPart, GroupId, MouseAction, MouseTarget,
     Pointer as MousePointer, PointerKind, ScrollTarget, SearchInput, SearchPart, SearchPoint, SideHit, SidePoint,
-    TabDrop, can_dock,
+    TabDrop, WindowRequest, can_dock,
 };
 use tokio::sync::Notify;
 
@@ -32,6 +32,7 @@ use crate::side::{self, SideState};
 use crate::status::{StatusElement, StatusState};
 use crate::style;
 use crate::terminal::{TerminalElement, TerminalState};
+use crate::windows;
 use crate::{font, keys};
 
 /// What the pointer did over the editor (always with the left button).
@@ -254,9 +255,23 @@ impl Root {
         }
         self.app.end_turn();
         self.poke.notify_one();
+        // Not inside this window's update: the registry updates other windows (or this one).
+        match self.app.take_window_request() {
+            Some(WindowRequest::New) => cx.defer(windows::new_window),
+            Some(WindowRequest::Quit) => cx.defer(windows::quit),
+            None => {}
+        }
         if self.app.should_quit() {
             self.quit(cx);
+        } else if !self.app.closing() {
+            // A close this window was asked for was cancelled: the Quit walk stops here.
+            windows::close_cancelled(cx.entity_id(), cx);
         }
+    }
+
+    /// Whether `shutdown` has run (the window is going away).
+    pub fn is_shut_down(&self) -> bool {
+        self.shut_down
     }
 
     /// Marks a group's tab strip for reveal when its active tab or its width changed (so an

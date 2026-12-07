@@ -16,6 +16,15 @@ use super::mouse::{Drag, ListSurface};
 use super::mouse_hit::{diff_cell, diff_point_in, hex_point_in, rel_cell, term_point_below, text_point_at};
 use super::tab_drag::TabDrop;
 use super::{App, AppEvent, Focus, Level, Timer};
+
+/// A frontend request about windows (jed-gui), recorded by a command and taken once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowRequest {
+    /// "Window: New Window": pick a folder and open it in a new window.
+    New,
+    /// `Quit`: close every window in turn, each asking about its unsaved files.
+    Quit,
+}
 use crate::buffer::file::Eol;
 use crate::buffer::pos::{self, ByteIdx};
 use crate::buffer::undo::EditKind;
@@ -183,6 +192,28 @@ impl App {
     pub fn run_command(&mut self, cmd: crate::command::Command) {
         self.needs_redraw = true;
         self.input_turn(|app| app.execute(cmd));
+    }
+
+    /// Closes this window's workspace: asks about unsaved files (or waits for saves), then
+    /// `should_quit` is set and the frontend closes the window. Cancelling the prompt, a failed
+    /// save or an abandoned Save As leaves it open: `closing` is then false.
+    pub fn close_window(&mut self) {
+        self.needs_redraw = true;
+        self.input_turn(|app| app.request_quit());
+    }
+
+    /// Whether a close is under way: the save prompt is up, saves are pending, or the app is
+    /// quitting. False right after `close_window` when nothing needed asking, and once the user
+    /// cancels (the Quit walk's signal to stop).
+    pub fn closing(&self) -> bool {
+        self.should_quit
+            || self.after_save == Some(super::AfterSave::Quit)
+            || matches!(self.prompt, Some(super::prompt::Prompt::SaveAllBeforeQuit { .. }))
+    }
+
+    /// What the frontend is asked to do about windows, once (`NewWindow`, `Quit`).
+    pub fn take_window_request(&mut self) -> Option<WindowRequest> {
+        self.window_request.take()
     }
 
     /// Whether something has asked for a redraw since the last turn (without clearing it).

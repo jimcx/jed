@@ -69,3 +69,140 @@ fn gui_windows_each_app_has_its_own_socket() {
     drop(first);
     assert_eq!(crate::ipc::SocketClaim::new(dir).path(), freed, "released on drop");
 }
+
+// gui_windows-b: the window commands and the close signal.
+
+use crate::app::WindowRequest;
+use crate::command::Command;
+use crossterm::event::{KeyCode, KeyModifiers};
+
+/// A started app on a fresh folder with a clean file, as jed-gui runs it (`gui` set by `begin`).
+fn gui_app(root: &Path) -> crate::app::App {
+    std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+    let mut app = test_app(root, Buffer::open(&root.join("a.txt")).unwrap());
+    app.test_start();
+    app.gui = true;
+    app
+}
+
+/// New Window is a request the frontend takes once; Quit is one too (the frontend walks the
+/// windows); Close Window asks nothing of the frontend and, with nothing unsaved, closes at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_commands_record_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = gui_app(dir.path());
+    assert_eq!(app.take_window_request(), None);
+    app.test_execute(Command::NewWindow);
+    assert_eq!(app.take_window_request(), Some(WindowRequest::New));
+    assert_eq!(app.take_window_request(), None, "taken once");
+    app.test_execute(Command::Quit);
+    assert_eq!(app.take_window_request(), Some(WindowRequest::Quit));
+    assert!(!app.quitting(), "Quit is the frontend's walk, not this window's close");
+    app.test_execute(Command::CloseWindow);
+    assert_eq!(app.take_window_request(), None);
+    assert!(app.quitting() && app.closing());
+}
+
+/// The keys reach the commands (the platform's own binding).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_keys_are_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = gui_app(dir.path());
+    app.press_bound(Command::NewWindow);
+    assert_eq!(app.take_window_request(), Some(WindowRequest::New));
+    app.press_bound(Command::CloseWindow);
+    assert!(app.quitting());
+}
+
+/// The terminal UI has no windows: both commands say so and request nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_the_terminal_ui_says_they_are_jed_gui_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = gui_app(dir.path());
+    app.gui = false;
+    for cmd in [Command::NewWindow, Command::CloseWindow] {
+        app.message = None;
+        app.test_execute(cmd);
+        let text = app.message.as_ref().map(|m| m.text.clone()).unwrap_or_default();
+        assert!(text.contains("only in jed-gui"), "{cmd:?}: {text}");
+        assert_eq!(app.take_window_request(), None);
+        assert!(!app.quitting());
+    }
+}
+
+/// Close Window with an unsaved file asks: `closing` while the prompt is up, false again once it
+/// is cancelled (the Quit walk's stop signal); Discard closes.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_close_asks_and_a_cancel_is_observable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = gui_app(dir.path());
+    app.type_text("x");
+    assert!(!app.closing());
+    app.test_execute(Command::CloseWindow);
+    assert!(app.closing() && !app.quitting(), "the prompt is up");
+    app.press(KeyCode::Char('c'), KeyModifiers::NONE);
+    assert!(!app.closing() && !app.quitting(), "cancelled: the window stays");
+    app.test_execute(Command::CloseWindow);
+    assert!(app.closing());
+    app.press(KeyCode::Char('d'), KeyModifiers::NONE);
+    assert!(app.quitting(), "discard closes");
+}
+
+/// Esc cancels like `c`; a read-only file chosen to Save refuses and leaves the window open
+/// (`closing` false again, so a Quit walk stops).
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_closing_is_false_after_every_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = gui_app(dir.path());
+    app.type_text("x");
+    app.test_execute(Command::CloseWindow);
+    assert!(app.closing());
+    app.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!app.closing() && !app.quitting(), "Esc cancels");
+
+    app.active_mut().unwrap().0.read_only = Some("locked".into());
+    app.test_execute(Command::CloseWindow);
+    assert!(app.closing());
+    app.press(KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(!app.closing() && !app.quitting(), "a read-only file refuses to save");
+}
+
+/// Save in the prompt saves (asynchronously) and then closes; `closing` holds meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_save_then_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = gui_app(dir.path());
+    app.type_text("x");
+    app.test_execute(Command::CloseWindow);
+    app.press(KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.closing(), "saving, then closing");
+    assert!(app.settle(|a| a.quitting()).await, "closes once the save is done");
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "xhello\n");
+}
+
+/// A save that fails (the file's content changed on disk; the save compares content, not mtime) leaves the window open: `closing` is false.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_a_failed_save_keeps_the_window_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = gui_app(dir.path());
+    app.type_text("x");
+    std::fs::write(dir.path().join("a.txt"), "changed elsewhere, longer\n").unwrap();
+    app.test_execute(Command::CloseWindow);
+    app.press(KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.settle(|a| !a.closing()).await, "the failed save ends the close");
+    assert!(!app.quitting());
+}
+
+/// An untitled buffer's Save As, abandoned with Esc, cancels the close.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_an_abandoned_save_as_cancels_the_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = gui_app(dir.path());
+    app.test_execute(Command::NewUntitledFile);
+    app.type_text("x");
+    app.test_execute(Command::CloseWindow);
+    app.press(KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.closing(), "the Save As prompt is up");
+    app.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!app.closing() && !app.quitting());
+}

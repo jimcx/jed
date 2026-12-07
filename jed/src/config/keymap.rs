@@ -593,6 +593,14 @@ fn defaults(platform: Platform) -> Vec<Binding> {
         (KeyCode::Char('q'), ctrl, Command::Quit),
         (KeyCode::Char('w'), cmd, Command::CloseTab),
         (KeyCode::Char('t'), cmd | shift, Command::ReopenClosedTab),
+        // jed-gui's windows. VS Code's Ctrl+Shift+W (close window) is a shell tab's close on
+        // Linux, so Close Window is Ctrl+Alt+W there.
+        (KeyCode::Char('n'), cmd | shift, Command::NewWindow),
+        (
+            KeyCode::Char('w'),
+            if mac { cmd | shift } else { ctrl | alt },
+            Command::CloseWindow,
+        ),
         (KeyCode::Char('b'), cmd, Command::ToggleSidebar),
         (KeyCode::Char('e'), cmd | shift, Command::FocusExplorer),
         // Ctrl on macOS too, as in VS Code.
@@ -1081,6 +1089,37 @@ mod tests {
             let plain = key(KeyCode::Char(c), KeyModifiers::CONTROL);
             assert_eq!(km.lookup(&plain, Context::Shell), None, "{c}");
         }
+    }
+
+    /// The window commands' default keys, per platform; on Linux Ctrl+Shift+W stays a shell
+    /// tab's close (Close Window is Ctrl+Alt+W there).
+    #[test]
+    fn window_commands_have_default_keys_that_do_not_clash() {
+        let (cmd, ctrl) = (KeyModifiers::SUPER | KeyModifiers::SHIFT, KeyModifiers::CONTROL);
+        let mac = Keymap::default_for(Platform::MacOs);
+        let linux = Keymap::default_for(Platform::Linux);
+        let ed = Context::Editor;
+        assert_eq!(mac.lookup(&key(KeyCode::Char('n'), cmd), ed), Some(Command::NewWindow));
+        assert_eq!(
+            mac.lookup(&key(KeyCode::Char('w'), cmd), ed),
+            Some(Command::CloseWindow)
+        );
+        let shift = ctrl | KeyModifiers::SHIFT;
+        assert_eq!(
+            linux.lookup(&key(KeyCode::Char('n'), shift), ed),
+            Some(Command::NewWindow)
+        );
+        let alt = ctrl | KeyModifiers::ALT;
+        for ctx in [ed, Context::Shell] {
+            assert_eq!(
+                linux.lookup(&key(KeyCode::Char('w'), alt), ctx),
+                Some(Command::CloseWindow)
+            );
+        }
+        assert_eq!(
+            linux.lookup(&key(KeyCode::Char('w'), shift), Context::Shell),
+            Some(Command::CloseTab)
+        );
     }
 
     #[test]

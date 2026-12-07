@@ -68,6 +68,8 @@ keybind = cmd+s=unbind
 keybind = cmd+shift+s=unbind
 keybind = cmd+alt+s=unbind
 keybind = cmd+q=unbind
+keybind = cmd+shift+n=unbind
+keybind = cmd+shift+w=unbind
 keybind = cmd+w=unbind
 keybind = cmd+shift+t=unbind
 keybind = cmd+k=unbind
@@ -115,7 +117,7 @@ Ghostty defaults that clash with jed (macOS): `cmd+a` select all, `cmd+c` copy, 
 
 ## What you lose
 
-Ghostty's Cmd+C (copy screen text), Cmd+N (new window), Cmd+W, Cmd+Q, Cmd+K (clear screen), Cmd+1..8, Cmd+A, Cmd+Z, prompt jumping, Cmd+[ / Cmd+] (previous / next split), Cmd+D (new split right; Cmd+Shift+D still splits down), Cmd+Alt+arrow split navigation, Cmd+Ctrl+Left/Right split resizing and the terminal inspector (Cmd+Alt+I) in every Ghostty window. Close with Cmd+Alt+W (close tab) or Cmd+Shift+W (close window). Ghostty has no per-program config, so this can't be scoped to jed.
+Ghostty's Cmd+C (copy screen text), Cmd+N (new window), Cmd+W, Cmd+Q, Cmd+K (clear screen), Cmd+1..8, Cmd+A, Cmd+Z, prompt jumping, Cmd+[ / Cmd+] (previous / next split), Cmd+D (new split right; Cmd+Shift+D still splits down), Cmd+Alt+arrow split navigation, Cmd+Ctrl+Left/Right split resizing and the terminal inspector (Cmd+Alt+I) in every Ghostty window. Close with Cmd+Alt+W (close tab) or the menu (Cmd+Shift+W now reaches jed as Close Window; jed-gui only). Ghostty has no per-program config, so this can't be scoped to jed.
 
 ## Checklist
 

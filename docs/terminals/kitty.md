@@ -71,6 +71,8 @@ map --when-focus-on "var:jed or var:jmux" cmd+s
 map --when-focus-on "var:jed or var:jmux" cmd+shift+s
 map --when-focus-on "var:jed or var:jmux" cmd+alt+s
 map --when-focus-on "var:jed or var:jmux" cmd+q
+map --when-focus-on "var:jed or var:jmux" cmd+shift+n
+map --when-focus-on "var:jed or var:jmux" cmd+shift+w
 map --when-focus-on "var:jed or var:jmux" cmd+w
 map --when-focus-on "var:jed or var:jmux" cmd+shift+t
 map --when-focus-on "var:jed or var:jmux" cmd+k
@@ -130,7 +132,7 @@ listen_on unix:@kitty-{kitty_pid}
 
 ## What you lose
 
-While a jed or jmux window has focus: kitty's own Cmd+C (copy screen text; use the mouse selection, which kitty can copy on select), Cmd+N (new OS window), Cmd+W (close tab), Cmd+Q (quit), Cmd+K (clear the terminal), Cmd+1..8 (switch window) and Cmd+Up/Down (scroll). Other kitty windows keep them. Close jed's tab with Cmd+Shift+W (close OS window) or the menu.
+While a jed or jmux window has focus: kitty's own Cmd+C (copy screen text; use the mouse selection, which kitty can copy on select), Cmd+N (new OS window), Cmd+W (close tab), Cmd+Q (quit), Cmd+K (clear the terminal), Cmd+1..8 (switch window) and Cmd+Up/Down (scroll). Other kitty windows keep them. Close jed's tab with the menu (kitty's Cmd+Shift+W, close OS window, now reaches jed as Close Window; jed-gui only).
 
 ## Checklist
 

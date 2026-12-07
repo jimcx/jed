@@ -6861,6 +6861,8 @@ fn windows_open(cx: &mut TestAppContext, dir: &std::path::Path) -> gpui::WindowH
         std::sync::Arc::new(|path, file| Loaded::scratch(&path, file.as_ref().map(|(f, _)| f.as_path())));
     cx.update(|cx| {
         crate::windows::init(loader, None, cx);
+        // As main's: forget the window, go on with a Quit walk.
+        cx.on_window_closed(|cx, _| crate::windows::closed(cx)).detach();
         let mut app = Loaded::scratch(dir, None).unwrap().into_app_gui();
         app.begin();
         crate::windows::open_window(app, None, cx).unwrap()
@@ -6953,7 +6955,7 @@ fn gui_windows_a_quit_closes_only_its_own_window(cx: &mut TestAppContext) {
     cx.update(|cx| {
         second
             .update(cx, |root, _, cx| {
-                root.app.run_command(Command::Quit);
+                root.app.run_command(Command::CloseWindow);
                 root.turn(cx);
             })
             .unwrap()
@@ -6995,4 +6997,192 @@ fn windows_on(cx: &TestAppContext, dir: &std::path::Path) -> gpui::WindowHandle<
     let dir = std::fs::canonicalize(dir).unwrap();
     cx.update(|cx| cx.global::<crate::windows::Windows>().window_for(&dir, cx))
         .expect("a window on the folder")
+}
+
+// gui_windows-b: the Window and File menus' commands, Close Window, the Quit walk.
+
+/// Runs `cmd` on `root`'s app and takes the turn (what a menu item or key does).
+fn windows_run(cx: &mut TestAppContext, root: &gpui::WindowHandle<Root>, cmd: Command) {
+    cx.update(|cx| {
+        root.update(cx, |r, _, cx| {
+            r.app.run_command(cmd);
+            r.turn(cx);
+        })
+        .unwrap()
+    });
+    cx.run_until_parked();
+}
+
+/// A plain key (a prompt's answer) in `root`'s window.
+fn windows_press(cx: &mut TestAppContext, root: &gpui::WindowHandle<Root>, ch: char) {
+    let mut vcx = gpui::VisualTestContext::from_window((*root).into(), cx);
+    vcx.simulate_keystrokes(&ch.to_string());
+    vcx.run_until_parked();
+}
+
+/// Gives `root`'s app an unsaved untitled buffer, so closing it asks.
+fn windows_dirty(cx: &mut TestAppContext, root: &gpui::WindowHandle<Root>) {
+    windows_run(cx, root, Command::NewUntitledFile);
+    let mut vcx = gpui::VisualTestContext::from_window((*root).into(), cx);
+    vcx.simulate_input("x");
+    vcx.run_until_parked();
+}
+
+fn windows_closing(cx: &TestAppContext, root: &gpui::WindowHandle<Root>) -> bool {
+    cx.update(|cx| root.read(cx).unwrap().app.closing())
+}
+
+/// A picker that answers `answer` (a folder, or `None` for a cancel) and counts its uses.
+fn windows_picker(
+    cx: &mut TestAppContext,
+    answer: Option<std::path::PathBuf>,
+) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = asked.clone();
+    let picker: crate::windows::Picker = std::sync::Arc::new(move |_| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::ready(answer.clone()))
+    });
+    cx.update(|cx| crate::windows::set_picker(picker, cx));
+    asked
+}
+
+/// New Window asks for a folder and opens a window on the answer; a cancelled picker opens none.
+#[gpui::test]
+fn gui_windows_b_new_window_picks_a_folder(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = windows_open(cx, one.path());
+    let asked = windows_picker(cx, None);
+    windows_run(cx, &first, Command::NewWindow);
+    assert_eq!(asked.load(SeqCst), 1, "the picker was shown");
+    assert_eq!(windows_count(cx), 1, "cancelled: no window");
+    let asked = windows_picker(cx, Some(two.path().to_path_buf()));
+    windows_run(cx, &first, Command::NewWindow);
+    windows_settle(cx, 2);
+    assert_eq!(asked.load(SeqCst), 1);
+    let second = windows_on(cx, two.path());
+    assert_eq!(root_dir(&second, cx), std::fs::canonicalize(two.path()).unwrap());
+}
+
+/// Close Window asks about unsaved files in its own window only: Cancel keeps it open, Discard
+/// closes it and leaves the other window.
+#[gpui::test]
+fn gui_windows_b_close_window_asks_and_closes_only_itself(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = windows_open(cx, one.path());
+    cx.update(|cx| crate::windows::open_workspace(two.path().to_path_buf(), None, cx));
+    windows_settle(cx, 2);
+    let second = windows_on(cx, two.path());
+    windows_dirty(cx, &second);
+    windows_run(cx, &second, Command::CloseWindow);
+    assert!(windows_closing(cx, &second), "the save prompt is up");
+    windows_press(cx, &second, 'c');
+    assert!(!windows_closing(cx, &second), "cancelled");
+    assert_eq!(windows_count(cx), 2, "the window stays");
+    windows_run(cx, &second, Command::CloseWindow);
+    windows_press(cx, &second, 'd');
+    windows_settle(cx, 1);
+    assert!(cx.update(|cx| first.read(cx).is_ok()), "the other window is left");
+}
+
+/// The title bar's close button goes through the prompt: the window stays until Discard.
+#[gpui::test]
+fn gui_windows_b_title_bar_close_goes_through_the_prompt(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = windows_open(cx, one.path());
+    cx.update(|cx| crate::windows::open_workspace(two.path().to_path_buf(), None, cx));
+    windows_settle(cx, 2);
+    let second = windows_on(cx, two.path());
+    windows_dirty(cx, &second);
+    let mut vcx = gpui::VisualTestContext::from_window(second.into(), cx);
+    assert!(!vcx.simulate_close(), "the window isn't closed by the button itself");
+    assert!(windows_closing(cx, &second), "the save prompt is up");
+    assert_eq!(windows_count(cx), 2);
+    windows_press(cx, &second, 'd');
+    windows_settle(cx, 1);
+    assert!(cx.update(|cx| first.read(cx).is_ok()));
+}
+
+/// Quit walks the windows one at a time, each asking about its own unsaved files; a Cancel stops
+/// the walk and leaves the rest as they are, and a later Quit starts again.
+#[gpui::test]
+fn gui_windows_b_quit_walks_the_windows_and_a_cancel_stops_it(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = windows_open(cx, one.path());
+    cx.update(|cx| crate::windows::open_workspace(two.path().to_path_buf(), None, cx));
+    windows_settle(cx, 2);
+    let second = windows_on(cx, two.path());
+    windows_dirty(cx, &first);
+    windows_dirty(cx, &second);
+    // Quit as a command (Cmd+Q, the palette): a request the walk answers.
+    windows_run(cx, &first, Command::Quit);
+    assert!(windows_closing(cx, &first), "the first window asks");
+    assert!(!windows_closing(cx, &second), "the second waits its turn");
+    // A Quit while the walk waits is ignored, even from another window: the walk doesn't restart
+    // from the now-active second window (which would ask there at once).
+    cx.update(|cx| second.update(cx, |_, window, _| window.activate_window()).unwrap());
+    cx.update(crate::windows::quit);
+    cx.run_until_parked();
+    assert!(windows_closing(cx, &first), "still asking in the first");
+    assert!(!windows_closing(cx, &second), "the second still waits its turn");
+    windows_press(cx, &first, 'd');
+    windows_settle(cx, 1);
+    assert!(windows_closing(cx, &second), "then the second asks");
+    windows_press(cx, &second, 'c');
+    assert!(!windows_closing(cx, &second), "cancelled");
+    assert_eq!(windows_count(cx), 1, "the walk stopped: the second window is open");
+    // The walk is over: a new Quit asks again, and discarding closes the last window.
+    cx.update(crate::windows::quit);
+    cx.run_until_parked();
+    assert!(windows_closing(cx, &second));
+    windows_press(cx, &second, 'd');
+    windows_settle(cx, 0);
+}
+
+/// A window closed by hand while the walk waits on it lets the walk go on to the next one (it
+/// isn't stuck "running"), and a window with nothing unsaved closes at once without asking.
+#[gpui::test]
+fn gui_windows_b_quit_walk_goes_on_when_a_window_is_closed_by_hand(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+    let first = windows_open(cx, dirs[0].path());
+    for dir in &dirs[1..] {
+        cx.update(|cx| crate::windows::open_workspace(dir.path().to_path_buf(), None, cx));
+        windows_settle(cx, windows_count(cx) + 1);
+    }
+    let [second, third, fourth] = [1, 2, 3].map(|i| windows_on(cx, dirs[i].path()));
+    // The first and the third are clean; the second and the fourth have unsaved files.
+    windows_dirty(cx, &second);
+    windows_dirty(cx, &fourth);
+    cx.update(|cx| first.update(cx, |_, window, _| window.activate_window()).unwrap());
+    windows_run(cx, &first, Command::Quit);
+    // The clean first window closed at once; the walk now waits on the second.
+    windows_settle(cx, 3);
+    assert!(windows_closing(cx, &second), "the second asks");
+    assert!(!windows_closing(cx, &fourth));
+    // Closed by hand (not through the prompt): the walk goes on, past the clean third window.
+    cx.update(|cx| second.update(cx, |_, window, _| window.remove_window()).unwrap());
+    windows_settle(cx, 1);
+    cx.run_until_parked();
+    assert!(windows_closing(cx, &fourth), "the fourth asks");
+    assert!(
+        cx.update(|cx| third.read(cx).is_err()),
+        "the clean third window closed unasked"
+    );
+    windows_press(cx, &fourth, 'c');
+    assert!(!windows_closing(cx, &fourth));
+    assert_eq!(windows_count(cx), 1);
+    // The walk is over, not stuck: a new Quit asks again.
+    windows_run(cx, &fourth, Command::Quit);
+    assert!(windows_closing(cx, &fourth));
 }

@@ -279,6 +279,7 @@ linux global Ctrl+Alt+Right MoveTabToNextGroup
 linux global Ctrl+Alt+S SaveAll
 linux global Ctrl+Alt+T FocusTerminal(1)
 linux global Ctrl+Alt+U FocusTerminal(3)
+linux global Ctrl+Alt+W CloseWindow
 linux global Ctrl+Alt+Y FocusTerminal(2)
 linux global Ctrl+Alt+\ SplitDown
 linux global Ctrl+B ToggleSidebar
@@ -299,6 +300,7 @@ linux global Ctrl+Shift+F FindInFiles
 linux global Ctrl+Shift+G FocusScm
 linux global Ctrl+Shift+H Search(ReplaceInFiles)
 linux global Ctrl+Shift+M ToggleProblems
+linux global Ctrl+Shift+N NewWindow
 linux global Ctrl+Shift+P ShowCommands
 linux global Ctrl+Shift+PageDown MoveTabRight
 linux global Ctrl+Shift+PageUp MoveTabLeft
@@ -629,12 +631,14 @@ macos global Cmd+Shift+E FocusExplorer
 macos global Cmd+Shift+F FindInFiles
 macos global Cmd+Shift+H Search(ReplaceInFiles)
 macos global Cmd+Shift+M ToggleProblems
+macos global Cmd+Shift+N NewWindow
 macos global Cmd+Shift+P ShowCommands
 macos global Cmd+Shift+PageDown MoveTabRight
 macos global Cmd+Shift+PageUp MoveTabLeft
 macos global Cmd+Shift+S SaveAs
 macos global Cmd+Shift+T ReopenClosedTab
 macos global Cmd+Shift+U ShowTools
+macos global Cmd+Shift+W CloseWindow
 macos global Cmd+T FocusTerminal(1)
 macos global Cmd+U FocusTerminal(3)
 macos global Cmd+W CloseTab

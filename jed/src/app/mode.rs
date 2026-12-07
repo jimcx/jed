@@ -78,6 +78,7 @@ impl Mode {
                     | Command::QuickOpen
                     | Command::ManageWorkspaceTrust
                     | Command::OpenRecentWorkspace
+                    | Command::NewWindow
                     | Command::RunTask
                     | Command::NewShell
                     | Command::MoveTerminalToEditor
