@@ -688,7 +688,7 @@ pub fn recent_rows(query: &str, entries: &[recent::Entry], home: &std::path::Pat
                     label_hits: sorted(label_hits),
                     detail,
                     detail_hits: sorted(detail_hits),
-                    keys: e.window.as_ref().map(|_| "open".to_string()),
+                    keys: (e.window.is_some() || e.gui_window).then(|| "open".to_string()),
                     action: Action::OpenWorkspace(e.path.clone()),
                 },
             ))
@@ -932,6 +932,7 @@ mod tests {
             recent::Entry::new("/home/me/notes".into()),
         ];
         entries[1].window = Some(crate::termctl::WindowRef("7".into()));
+        entries[2].gui_window = true;
         let rows = recent_rows("", &entries, home);
         let shown: Vec<_> = rows
             .iter()
@@ -942,7 +943,7 @@ mod tests {
             [
                 ("jed", "~/src/jed", None),
                 ("www", "/srv/www", Some("open")),
-                ("notes", "~/notes", None)
+                ("notes", "~/notes", Some("open"))
             ]
         );
         assert_eq!(rows[2].action, Action::OpenWorkspace("/home/me/notes".into()));

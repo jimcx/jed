@@ -159,11 +159,17 @@ pub struct Entry {
     /// The terminal window already showing jed on this workspace, when the terminal backend
     /// (`termctl`) knows one: its row is marked and picking it focuses that window.
     pub window: Option<WindowRef>,
+    /// jed-gui already has a window on this workspace: its row is marked and picking it focuses it.
+    pub gui_window: bool,
 }
 
 impl Entry {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, window: None }
+        Self {
+            path,
+            window: None,
+            gui_window: false,
+        }
     }
 }
 

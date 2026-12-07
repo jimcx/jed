@@ -83,7 +83,7 @@ mod workspace_search;
 pub use gui::{
     ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupContentFrame, GroupHits, GroupLayout,
     GroupLayouts, GroupRows, MarkdownView, PanelPoint, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools,
-    Wake, WindowRequest,
+    Wake, WindowRequest, WindowRoots,
 };
 pub use gui_popups::{EditorPopups, HoverPop, ListPop, PeekPop, TabTipPop};
 pub use mode::Mode;

@@ -259,6 +259,7 @@ impl Root {
         match self.app.take_window_request() {
             Some(WindowRequest::New) => cx.defer(windows::new_window),
             Some(WindowRequest::Quit) => cx.defer(windows::quit),
+            Some(WindowRequest::Open(path)) => cx.defer(move |cx| windows::open_workspace(path, None, cx)),
             None => {}
         }
         if self.app.should_quit() {

@@ -13,7 +13,7 @@ use gpui::{
     App, AppContext as _, Bounds, EntityId, Global, PathPromptOptions, Pixels, SharedString, TitlebarOptions,
     WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
-use jed::gui::{App as JedApp, EventSource, Loaded};
+use jed::gui::{App as JedApp, EventSource, Loaded, WindowRoots};
 
 use crate::root::Root;
 
@@ -59,6 +59,8 @@ pub struct Windows {
     /// Folders whose window is loading, with the files later requests asked for meanwhile (opened
     /// once the window is there), so a second request for one doesn't open two.
     loading: Vec<(PathBuf, Vec<FileArg>)>,
+    /// `entries`' roots, shared with every `App` (Open Recent's marks).
+    shared: WindowRoots,
     /// New Window's folder picker.
     picker: Picker,
     /// The Quit walk, while one runs.
@@ -74,6 +76,7 @@ pub fn init(loader: Loader, system_mono: Option<String>, cx: &mut App) {
         system_mono,
         entries: Vec::new(),
         loading: Vec::new(),
+        shared: WindowRoots::default(),
         picker: system_picker(),
         walk: None,
     });
@@ -89,8 +92,6 @@ pub fn set_picker(picker: Picker, cx: &mut App) {
 
 impl Windows {
     /// The open windows' roots, in the order they opened.
-    // Used by the Window menu and Open Recent's marks (later subtasks).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn roots(&self, cx: &App) -> Vec<PathBuf> {
         self.live(cx).map(|(root, _)| root.clone()).collect()
     }
@@ -106,6 +107,14 @@ impl Windows {
         self.loading.iter().any(|(p, _)| p == path)
     }
 
+    /// Publishes the open windows' roots to the `App`s.
+    fn share_roots(&self) {
+        let roots = self.entries.iter().map(|(r, _)| r.clone()).collect();
+        if let Ok(mut shared) = self.shared.lock() {
+            *shared = roots;
+        }
+    }
+
     fn live<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a (PathBuf, WindowHandle<Root>)> {
         let open = cx.windows();
         self.entries.iter().filter(move |(_, w)| open.contains(&(*w).into()))
@@ -118,6 +127,7 @@ pub fn closed(cx: &mut App) {
     let open = cx.windows();
     let Some(windows) = registry(cx) else { return };
     windows.entries.retain(|(_, w)| open.contains(&(*w).into()));
+    windows.share_roots();
     let waiting = windows
         .walk
         .as_ref()
@@ -243,6 +253,10 @@ pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> gp
     let title = first_title(&app);
     let root_path = app.workspace.root.clone();
     let system_mono = cx.try_global::<Windows>().and_then(|w| w.system_mono.clone());
+    let mut app = app;
+    if let Some(windows) = cx.try_global::<Windows>() {
+        app.set_window_roots(windows.shared.clone());
+    }
     let handle = cx.open_window(window_options(bounds, title), |window, cx| {
         let root = cx.new(|cx| {
             let mut root = Root::new(app, events, cx);
@@ -275,6 +289,7 @@ pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> gp
     })?;
     if let Some(windows) = registry(cx) {
         windows.entries.push((root_path, handle));
+        windows.share_roots();
     }
     Ok(handle)
 }

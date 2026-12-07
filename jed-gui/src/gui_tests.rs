@@ -7306,3 +7306,118 @@ fn gui_windows_c_reopen_only_without_windows() {
     assert!(crate::windows::reopen_wanted(false));
     assert!(!crate::windows::reopen_wanted(true));
 }
+
+// gui_windows-d: Open Recent through the registry.
+
+/// Opens a second window whose `App` has a state dir with `recent` (most recent first) in
+/// `recent.toml`, so its Open Recent lists them.
+fn windows_open_with_recent(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+    state: &std::path::Path,
+    recent: &[&std::path::Path],
+) -> gpui::WindowHandle<Root> {
+    std::fs::create_dir_all(state).unwrap();
+    let list: Vec<String> = recent
+        .iter()
+        .rev()
+        .map(|p| format!("[[workspace]]\npath = {:?}\n", p.to_str().unwrap()))
+        .collect();
+    std::fs::write(state.join("recent.toml"), list.join("\n")).unwrap();
+    let mut app = Loaded::scratch(dir, None).unwrap().into_app_gui();
+    app.state_dir = Some(state.to_path_buf());
+    app.begin();
+    cx.update(|cx| crate::windows::open_window(app, None, cx).unwrap())
+}
+
+/// Ctrl+R in `root`, waits for the picker, and returns its entries as (path, has a window mark).
+fn windows_recent_marks(cx: &mut TestAppContext, root: &gpui::WindowHandle<Root>) -> Vec<(std::path::PathBuf, bool)> {
+    windows_run(cx, root, Command::OpenRecentWorkspace);
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        let marks = cx.update(|cx| {
+            root.update(cx, |r, _, _| {
+                r.app.pump_app_events();
+                r.app
+                    .recent
+                    .picker
+                    .as_ref()
+                    .map(|p| p.iter().map(|e| (e.path.clone(), e.gui_window)).collect::<Vec<_>>())
+            })
+            .unwrap()
+        });
+        if let Some(marks) = marks {
+            return marks;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the recent picker never opened");
+}
+
+/// Picks `name`'s row in the open picker (filter, Enter).
+fn windows_recent_pick(cx: &mut TestAppContext, root: &gpui::WindowHandle<Root>, name: &str) {
+    let mut vcx = gpui::VisualTestContext::from_window((*root).into(), cx);
+    vcx.simulate_input(name);
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+}
+
+/// Open Recent in a window: the picker marks the workspaces the registry has windows for; picking
+/// one with a window focuses it and opens nothing, picking another opens a new window with its
+/// own `App` on that folder. Every window's `App` has its own root.
+#[gpui::test]
+fn gui_windows_d_open_recent_focuses_or_opens(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let base = tempfile::tempdir().unwrap();
+    let make = |n: &str| {
+        let p = base.path().join(n);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::canonicalize(&p).unwrap()
+    };
+    let (a, b, c, d) = (make("alpha"), make("bravo"), make("charlie"), make("delta"));
+    let first = windows_open(cx, &a);
+    let second = windows_open_with_recent(cx, &b, &base.path().join("state"), &[&a, &c, &d]);
+    assert_ne!(
+        root_dir(&first, cx),
+        root_dir(&second, cx),
+        "each window has its own workspace"
+    );
+    cx.update(|cx| crate::windows::open_workspace(c.clone(), None, cx));
+    windows_settle(cx, 3);
+    let marks = windows_recent_marks(cx, &second);
+    let has = |p: &std::path::Path| marks.iter().find(|(m, _)| m == p).map(|(_, w)| *w);
+    assert_eq!(has(&a), Some(true));
+    assert_eq!(has(&c), Some(true));
+    assert_eq!(has(&d), Some(false));
+    assert_eq!(has(&b), None, "the current workspace isn't listed");
+
+    // A workspace with a window: focused, no new window.
+    windows_recent_pick(cx, &second, "alpha");
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if cx.update(|cx| crate::windows::active_root(cx)) == Some(first) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(cx.update(|cx| crate::windows::active_root(cx)), Some(first));
+    assert_eq!(windows_count(cx), 3, "focused, not opened");
+
+    // One without: a new window.
+    let _ = windows_recent_marks(cx, &second);
+    windows_recent_pick(cx, &second, "delta");
+    windows_settle(cx, 4);
+    let opened = windows_on(cx, &d);
+    assert_eq!(root_dir(&opened, cx), d);
+
+    // A window closed: the next listing no longer marks its workspace.
+    let on_c = windows_on(cx, &c);
+    windows_run(cx, &on_c, Command::CloseWindow);
+    windows_settle(cx, 3);
+    let marks = windows_recent_marks(cx, &second);
+    let has = |p: &std::path::Path| marks.iter().find(|(m, _)| m == p).map(|(_, w)| *w);
+    assert_eq!(has(&c), Some(false), "its window is gone");
+    assert_eq!(has(&a), Some(true));
+    assert_eq!(has(&d), Some(true));
+}

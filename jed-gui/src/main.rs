@@ -1,4 +1,4 @@
-//! `jed-gui`: jed in a native window drawn with gpui. One window draws every view the terminal UI
+//! `jed-gui`: jed in a native window drawn with gpui. Each window draws every view the terminal UI
 //! has (the editor, tabs and groups, the side panel, the bottom panel, the terminal area, popups,
 //! dialogs, the overlays and the status bar) over the same `App`, driven by gpui's keys, mouse
 //! and input method.

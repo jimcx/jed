@@ -18,13 +18,19 @@ use super::tab_drag::TabDrop;
 use super::{App, AppEvent, Focus, Level, Timer};
 
 /// A frontend request about windows (jed-gui), recorded by a command and taken once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowRequest {
     /// "Window: New Window": pick a folder and open it in a new window.
     New,
     /// `Quit`: close every window in turn, each asking about its unsaved files.
     Quit,
+    /// Open Recent's pick: focus the window on this workspace, or open one.
+    Open(std::path::PathBuf),
 }
+
+/// The workspace roots of jed-gui's open windows, kept up to date by its window registry and
+/// shared with every `App` (Open Recent marks the workspaces that have a window).
+pub type WindowRoots = std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>;
 use crate::buffer::file::Eol;
 use crate::buffer::pos::{self, ByteIdx};
 use crate::buffer::undo::EditKind;
@@ -211,7 +217,12 @@ impl App {
             || matches!(self.prompt, Some(super::prompt::Prompt::SaveAllBeforeQuit { .. }))
     }
 
-    /// What the frontend is asked to do about windows, once (`NewWindow`, `Quit`).
+    /// Gives the app the list of open windows' roots (jed-gui; see [`WindowRoots`]).
+    pub fn set_window_roots(&mut self, roots: WindowRoots) {
+        self.recent.window_roots = Some(roots);
+    }
+
+    /// What the frontend is asked to do about windows, once (`NewWindow`, `Quit`, `Open`).
     pub fn take_window_request(&mut self) -> Option<WindowRequest> {
         self.window_request.take()
     }

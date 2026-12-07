@@ -26,7 +26,7 @@ use crate::workspace::{self, Workspace};
 
 /// `kitty`'s `ls` data (a JSON string): one window per `(window id, workspace)`, spread over
 /// two OS windows, plus a shell whose title says jed and one without the var.
-fn ls(windows: &[(u64, &Path)]) -> Value {
+pub(crate) fn ls(windows: &[(u64, &Path)]) -> Value {
     let jed: Vec<Value> = windows
         .iter()
         .map(|(id, p)| json!({"id": id, "title": "jed", "user_vars": {"jed": "1", "jed_workspace": p}}))

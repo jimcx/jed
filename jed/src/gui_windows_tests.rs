@@ -369,3 +369,116 @@ async fn gui_windows_gui_start_hands_off_before_logging() {
     refuse.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(run().await.err(), Some(1), "an error reply is not success");
 }
+
+// gui_windows-d: Open Recent in jed-gui.
+
+/// Open Recent in jed-gui marks the workspaces that have a window (from the roots the registry
+/// shares, not the terminal), and picking one is a `WindowRequest::Open` for the frontend: no
+/// terminal is asked. Closing a window drops its mark.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_open_recent_marks_the_registry_and_requests_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = crate::workspace::normalize(dir.path());
+    let (root, state) = (base.join("root"), base.join("state"));
+    let (open, other) = (base.join("open"), base.join("other"));
+    for p in [&root, &open, &other] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+    for p in [&open, &other] {
+        crate::recent::record(&state, p).unwrap();
+    }
+    let mut app = test_app(&root, Buffer::open(&root.join("a.txt")).unwrap());
+    app.state_dir = Some(state);
+    app.test_start();
+    app.gui = true;
+    let shared = crate::app::WindowRoots::default();
+    app.set_window_roots(shared.clone());
+    shared.lock().unwrap().push(open.clone());
+
+    let marks = |app: &crate::app::App| -> Vec<(PathBuf, bool)> {
+        let picker = app.recent.picker.as_ref().expect("the picker is open");
+        picker.iter().map(|e| (e.path.clone(), e.gui_window)).collect()
+    };
+    app.test_execute(Command::OpenRecentWorkspace);
+    assert!(app.settle(|a| a.recent.listing_running == 0).await, "listed");
+    assert_eq!(marks(&app), [(other.clone(), false), (open.clone(), true)]);
+
+    // The window on `open` closed meanwhile: a fresh listing no longer marks it.
+    app.press(KeyCode::Esc, KeyModifiers::NONE);
+    shared.lock().unwrap().clear();
+    app.test_execute(Command::OpenRecentWorkspace);
+    assert!(app.settle(|a| a.recent.listing_running == 0).await, "listed");
+    assert_eq!(marks(&app), [(other, false), (open.clone(), false)]);
+
+    // Picking the second row asks the frontend to open it; nothing else happens.
+    app.press(KeyCode::Down, KeyModifiers::NONE);
+    app.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.take_window_request(), Some(WindowRequest::Open(open)));
+    assert_eq!(app.take_window_request(), None);
+    assert!(app.palette.is_none() && !app.quitting());
+}
+
+/// The terminal UI never reads the shared roots: its marks are the terminal's windows.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_open_recent_in_the_terminal_ignores_the_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = crate::workspace::normalize(dir.path());
+    let (root, state, open) = (base.join("root"), base.join("state"), base.join("open"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&open).unwrap();
+    std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+    crate::recent::record(&state, &open).unwrap();
+    let mut app = test_app(&root, Buffer::open(&root.join("a.txt")).unwrap());
+    app.state_dir = Some(state);
+    app.test_start();
+    let shared = crate::app::WindowRoots::default();
+    app.set_window_roots(shared.clone());
+    shared.lock().unwrap().push(open);
+    app.test_execute(Command::OpenRecentWorkspace);
+    assert!(app.settle(|a| a.recent.listing_running == 0).await, "listed");
+    let picker = app.recent.picker.as_ref().unwrap();
+    assert!(picker.iter().all(|e| e.window.is_none() && !e.gui_window));
+    app.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.take_window_request(), None, "the terminal route is termctl's");
+}
+
+/// jed-gui never drives a terminal: with a kitty socket in the environment that would mark and
+/// focus a workspace, Open Recent marks nothing from it, asks it nothing, and a pick is a request.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_open_recent_never_asks_the_terminal() {
+    use crate::termctl::Env;
+    use crate::termctl::kitty::fake::{Mode, serve};
+    let dir = tempfile::tempdir().unwrap();
+    let base = crate::workspace::normalize(dir.path());
+    let (root, state, open) = (base.join("root"), base.join("state"), base.join("open"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&open).unwrap();
+    std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+    crate::recent::record(&state, &open).unwrap();
+    let (sock, log) = serve(Mode::Normal, crate::kitty_recent_tests::ls(&[(41, &open)]));
+    let mut app = test_app(&root, Buffer::open(&root.join("a.txt")).unwrap());
+    app.state_dir = Some(state);
+    app.test_termctl_env(Env {
+        kitty_listen_on: Some(format!("unix:{}", sock.display())),
+    });
+    app.gui = true;
+    app.test_start();
+    assert!(!app.test_has_termctl(), "jed-gui doesn't look for a terminal");
+    app.test_execute(Command::OpenRecentWorkspace);
+    assert!(app.settle(|a| a.recent.listing_running == 0).await, "listed");
+    let picker = app.recent.picker.as_ref().expect("the picker is open");
+    assert_eq!(picker.len(), 1);
+    assert!(
+        picker.iter().all(|e| e.window.is_none() && !e.gui_window),
+        "no terminal mark"
+    );
+    app.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.take_window_request(), Some(WindowRequest::Open(open)));
+    assert!(app.settle(|a| a.recent.opening_running == 0).await);
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "the terminal was asked: {:?}",
+        log.lock().unwrap()
+    );
+}

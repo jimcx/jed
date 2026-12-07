@@ -25,6 +25,9 @@ pub struct RecentState {
     backend: Option<Arc<dyn Backend>>,
     /// What `termctl::detect` reads; the process's environment unless a test set it.
     env: Option<termctl::Env>,
+    /// jed-gui's open windows' roots (`set_window_roots`); the picker's marks come from here, not
+    /// from the terminal.
+    pub(super) window_roots: Option<super::gui::WindowRoots>,
     /// Focus / launch calls running (tests wait on these).
     pub opening_running: usize,
 }
@@ -35,6 +38,8 @@ pub(super) struct Listed {
     result: Result<Vec<PathBuf>, String>,
     /// The terminal's windows running jed (none without a backend, or when it failed).
     windows: Vec<Window>,
+    /// jed-gui's open windows' roots.
+    gui_roots: Vec<PathBuf>,
 }
 
 /// A focus or launch finished (`AppEvent::Terminal(TerminalEvent::TermCtl)`).
@@ -47,6 +52,10 @@ pub(super) struct TermDone {
 impl App {
     /// `start`: finds the terminal's remote control (once: it reads the environment).
     pub(super) fn detect_termctl(&mut self) {
+        // jed-gui's windows are its own: it never drives a terminal.
+        if self.gui {
+            return;
+        }
         // Tests never see the real terminal: `test_termctl_env` is the only way in.
         let default = if cfg!(test) {
             termctl::Env::default
@@ -91,7 +100,9 @@ impl App {
         let listing = self.recent.listing;
         let current = self.workspace.root.clone();
         let tx = self.tx.clone();
-        let backend = self.recent.backend.clone();
+        // In jed-gui the windows are its own: no terminal to ask.
+        let backend = if self.gui { None } else { self.recent.backend.clone() };
+        let gui_roots = self.gui_window_roots();
         tokio::task::spawn_blocking(move || {
             let result = recent::list(&state, &current).map_err(|e| e.to_string());
             let windows = backend
@@ -108,6 +119,7 @@ impl App {
                     listing,
                     result,
                     windows,
+                    gui_roots,
                 },
             ))));
         });
@@ -135,22 +147,42 @@ impl App {
         }
         self.open_palette(Picker::Recent, "");
         let windows = listed.windows;
+        let gui_roots = listed.gui_roots;
         self.recent.picker = Some(
             paths
                 .into_iter()
                 .map(|path| {
                     let window = windows.iter().find(|w| w.workspace == path).map(|w| w.id.clone());
-                    Entry { path, window }
+                    let gui_window = gui_roots.contains(&path);
+                    Entry {
+                        path,
+                        window,
+                        gui_window,
+                    }
                 })
                 .collect(),
         );
         self.refresh_palette();
     }
 
-    /// The picker's choice: opened in another jed, never in this one. With a window already
-    /// running it, that window is raised; else a new terminal window is launched; without a
-    /// terminal backend (or when it fails) a message says how to open it by hand.
+    /// The open windows' roots in jed-gui (empty elsewhere).
+    fn gui_window_roots(&self) -> Vec<PathBuf> {
+        match (&self.recent.window_roots, self.gui) {
+            (Some(roots), true) => roots.lock().map(|r| r.clone()).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The picker's choice: in jed-gui a request to the frontend (focus or open a window); else
+    /// opened in another jed, never in this one. With a window already running it, that window is
+    /// raised; else a new terminal window is launched; without a terminal backend (or when it
+    /// fails) a message says how to open it by hand.
     pub(super) fn open_recent(&mut self, entry: Entry) {
+        if self.gui {
+            // jed-gui: one process owns every window; the frontend focuses or opens it.
+            self.window_request = Some(super::WindowRequest::Open(entry.path));
+            return;
+        }
         let backend = self.recent.backend.clone();
         match (recent::how_to_open(&entry, backend.is_some()), backend) {
             (Open::Focus(window), Some(b)) => self.run_termctl(b, true, entry.path, move |b, _| b.focus(&window)),
@@ -202,6 +234,11 @@ impl App {
 
 #[cfg(test)]
 impl App {
+    /// Whether start-up found a terminal remote control.
+    pub fn test_has_termctl(&self) -> bool {
+        self.recent.backend.is_some()
+    }
+
     /// Sets what the terminal detection reads (instead of the process's environment). Call
     /// before `test_start`.
     pub fn test_termctl_env(&mut self, env: termctl::Env) {
