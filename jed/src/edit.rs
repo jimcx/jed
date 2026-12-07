@@ -105,6 +105,9 @@ pub struct Settings {
     /// Keep a terminal's old scrollback lines zstd-compressed, read when the run is created:
     /// `[settings] scrollback_compression`.
     pub scrollback_compression: bool,
+    /// Opening another file closes the active tab first when its file was never edited or saved
+    /// since it opened: `[settings] replace_untouched_tab`.
+    pub replace_untouched_tab: bool,
     /// Code Review: a saved comment goes to the forge's pending review (else it stays a local
     /// draft until Submit Review): `[settings] review_drafts_on_forge`.
     pub review_drafts_on_forge: bool,
@@ -226,6 +229,7 @@ impl Default for Settings {
             spell_check_ignore_words: Vec::new(),
             spell_check_off_languages: Vec::new(),
             scrollback_compression: true,
+            replace_untouched_tab: false,
             review_drafts_on_forge: true,
             font_family: "monospace".to_string(),
             font_size: 14.0,

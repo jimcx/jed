@@ -34,6 +34,7 @@
 //! | `mouse_wheel_scroll_lines` | int | 3 | Lines one wheel notch scrolls, 1 to 100 (jed-gui only) |
 //! | `smooth_scrolling` | bool | true | Animate scrolls a command causes, about 120 ms (jed-gui only) |
 //! | `scrollback_compression` | bool | true  | Keep old scrollback lines zstd-compressed (less memory)     |
+//! | `replace_untouched_tab` | bool | false | Opening a file closes the active tab if it was never edited or saved |
 //! | `font_family` | str | `"monospace"` | The GUI's editor font (jed-gui only; a family name, or `monospace` for the system's monospace font; a missing family falls back to it; ligatures off) |
 //! | `font_size` | float | 14 | The GUI's editor font size in points, 6 to 96 (jed-gui only) |
 //! | `review_drafts_on_forge` | bool | true | A saved review comment goes to the forge's pending review     |
@@ -132,6 +133,8 @@ pub struct SettingsOverrides {
     pub mouse_wheel_scroll_lines: Option<usize>,
     /// Animate command-driven scrolls in the GUI, `smooth_scrolling`.
     pub smooth_scrolling: Option<bool>,
+    /// Opening a file closes the active tab if it was never edited or saved.
+    pub replace_untouched_tab: Option<bool>,
     /// Saved review comments go to the forge's pending review.
     pub review_drafts_on_forge: Option<bool>,
     /// The GUI's editor font family.
@@ -266,6 +269,9 @@ impl SettingsOverrides {
         }
         if let Some(on) = self.scrollback_compression {
             s.scrollback_compression = on;
+        }
+        if let Some(on) = self.replace_untouched_tab {
+            s.replace_untouched_tab = on;
         }
         if let Some(on) = self.review_drafts_on_forge {
             s.review_drafts_on_forge = on;
@@ -492,6 +498,7 @@ pub const TEMPLATE: &str = "\
 # mouse_wheel_scroll_lines = 3  # jed-gui only: lines one wheel notch scrolls (1 to 100)
 # smooth_scrolling = true  # jed-gui only: animate scrolls a command causes (about 120 ms)
 # scrollback_compression = true  # keep old scrollback lines compressed: less memory, a little CPU
+# replace_untouched_tab = false  # opening a file closes the active tab if it was never edited or saved
 # review_drafts_on_forge = true  # a saved review comment goes to the forge's pending review
 # font_family = \"monospace\"  # jed-gui only: the editor font
 # font_size = 14  # jed-gui only: the editor font size in points (6 to 96)
@@ -635,6 +642,7 @@ mod tests {
                 scrollback_compression: None,
                 mouse_wheel_scroll_lines: None,
                 smooth_scrolling: None,
+                replace_untouched_tab: None,
                 review_drafts_on_forge: None,
                 font_family: None,
                 font_size: None,
@@ -932,6 +940,7 @@ mod tests {
             scrollback_compression: Some(false),
             mouse_wheel_scroll_lines: Some(5),
             smooth_scrolling: Some(false),
+            replace_untouched_tab: Some(true),
             review_drafts_on_forge: Some(true),
             font_family: Some("Menlo".into()),
             font_size: Some(13.5),

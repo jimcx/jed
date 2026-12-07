@@ -289,6 +289,11 @@ const SETTINGS_KEYS: &[KeySchema] = &[
         ValueKind::Bool,
         "Keep old scrollback lines compressed (less memory, a little CPU)",
     ),
+    key(
+        "replace_untouched_tab",
+        ValueKind::Bool,
+        "Opening a file closes the active tab if it was never edited or saved",
+    ),
 ];
 
 const WINDOW_KEYS: &[KeySchema] = &[

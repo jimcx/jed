@@ -155,7 +155,9 @@ impl App {
             match self.group().find(id) {
                 Some(i) => self.activate_tab(i),
                 None => {
+                    let untouched = self.untouched_active_tab();
                     self.group_mut().open(id, View::new());
+                    self.close_replaced(untouched);
                     self.reveal_active();
                 }
             }
@@ -259,7 +261,9 @@ impl App {
                         self.ui.focus = Focus::Editor;
                     }
                 } else {
+                    let untouched = self.untouched_active_tab();
                     self.add_buffer(*buffer, goto, focus);
+                    self.close_replaced(untouched);
                     self.reveal_active();
                 }
                 if !edits.is_empty() {
@@ -290,6 +294,35 @@ impl App {
         self.suggestion_opened(&opened_path);
         self.ipc_sweep();
         self.claude_lsp_check();
+    }
+
+    /// The active group's active tab when opening another file should replace it: a text tab
+    /// of a file whose buffer was never edited (undone edits count) or saved since it opened,
+    /// so a glance at a file doesn't leave a tab behind. Untitled, log and commit tabs stay.
+    /// Only with `[settings] replace_untouched_tab` on.
+    fn untouched_active_tab(&self) -> Option<BufferId> {
+        if !self.settings.replace_untouched_tab {
+            return None;
+        }
+        let id = self.group().active_tab()?.buffer;
+        let buf = self.buffers.get(id)?;
+        let untouched =
+            buf.has_file() && buf.version.is_none() && !buf.is_dirty() && buf.revision() == 0 && buf.save_epoch() == 0;
+        untouched.then_some(id)
+    }
+
+    /// Closes the tab `untouched_active_tab` found, now that the new tab is open to its right
+    /// (so the new one takes its place, and the group never empties). Reopen Closed Editor
+    /// brings it back.
+    fn close_replaced(&mut self, untouched: Option<BufferId>) {
+        let group = self.groups.active;
+        let Some(id) = untouched else { return };
+        let g = self.group();
+        if let Some(i) = g.find(id)
+            && i != g.active
+        {
+            self.discard_tab(group, i);
+        }
     }
 
     /// Records a successfully opened file in the MRU, workspace-relative when inside the root.

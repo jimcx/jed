@@ -15374,3 +15374,75 @@ mod keyboard_protocol {
         assert!(text.contains("xy"), "typed keys reach the buffer: {text:?}");
     }
 }
+
+mod replace_untouched_tab {
+    //! With `replace_untouched_tab` on, opening another file closes the active tab first when
+    //! its file was never edited or saved since it opened; an edited (even if undone) or saved
+    //! one stays. Off (the default), every open adds a tab.
+    use std::fs;
+    use std::path::Path;
+
+    use crate::app::App;
+    use crate::command::Command;
+    use crate::workspace::trust::TrustStore;
+    use crate::workspace::{self, Workspace};
+
+    fn names(app: &App) -> Vec<String> {
+        let name = |id| Some(app.buffers.get(id)?.path.file_name()?.to_string_lossy().into_owned());
+        app.group().tabs.iter().filter_map(|t| name(t.buffer()?)).collect()
+    }
+
+    async fn open(app: &mut App, root: &Path, file: &str, tabs: &[&str]) {
+        app.test_open_file(root.join(file));
+        assert!(
+            app.settle(|a| names(a) == tabs).await,
+            "after opening {file}: {:?}",
+            names(app)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replace_untouched_tab_closes_only_unedited_unsaved_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = workspace::normalize(dir.path());
+        let (root, state) = (base.join("proj"), base.join("state"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        for f in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            fs::write(root.join(f), "x\n").unwrap();
+        }
+        let trust = TrustStore::load(state.join("trust.toml"));
+        let mut app = App::new(Workspace::load(root.clone()), trust, None, true);
+        app.test_start();
+
+        // Off (the default): every open adds a tab.
+        open(&mut app, &root, "a.txt", &["a.txt"]).await;
+        open(&mut app, &root, "b.txt", &["a.txt", "b.txt"]).await;
+        app.test_execute(Command::CloseAllTabs);
+        assert!(app.group().tabs.is_empty());
+
+        // On: a is only looked at, so b takes its place.
+        app.settings.replace_untouched_tab = true;
+        open(&mut app, &root, "a.txt", &["a.txt"]).await;
+        open(&mut app, &root, "b.txt", &["b.txt"]).await;
+        // b edited and the edit undone: still touched, so it stays.
+        app.type_text("1");
+        app.test_execute(Command::Undo);
+        open(&mut app, &root, "c.txt", &["b.txt", "c.txt"]).await;
+        // c saved (unchanged): it stays too.
+        app.test_execute(Command::Save);
+        assert!(
+            app.settle(|a| a.active_buffer().is_some_and(|b| !b.save_in_flight()))
+                .await
+        );
+        open(&mut app, &root, "d.txt", &["b.txt", "c.txt", "d.txt"]).await;
+        // Switching to a tab already open closes nothing.
+        open(&mut app, &root, "b.txt", &["b.txt", "c.txt", "d.txt"]).await;
+        // d, untouched, goes once another file opens from it, and can be reopened.
+        app.group_mut().active = 2;
+        open(&mut app, &root, "a.txt", &["b.txt", "c.txt", "a.txt"]).await;
+        app.test_execute(Command::ReopenClosedTab);
+        let reopened = app.settle(|a| names(a).iter().any(|n| n == "d.txt")).await;
+        assert!(reopened, "{:?}", names(&app));
+    }
+}
