@@ -15388,7 +15388,7 @@ mod replace_untouched_tab {
     use crate::workspace::{self, Workspace};
 
     fn names(app: &App) -> Vec<String> {
-        let name = |id| Some(app.buffers.get(id)?.path.file_name()?.to_string_lossy().into_owned());
+        let name = |id| Some(app.buffers.get(id)?.name());
         app.group().tabs.iter().filter_map(|t| name(t.buffer()?)).collect()
     }
 
@@ -15444,5 +15444,90 @@ mod replace_untouched_tab {
         app.test_execute(Command::ReopenClosedTab);
         let reopened = app.settle(|a| names(a).iter().any(|n| n == "d.txt")).await;
         assert!(reopened, "{:?}", names(&app));
+    }
+
+    /// The app on `<tmp>/proj` with `a.txt` and `b.txt`, the setting on.
+    fn started(dir: &tempfile::TempDir) -> (App, std::path::PathBuf, std::path::PathBuf) {
+        let base = workspace::normalize(dir.path());
+        let (root, state) = (base.join("proj"), base.join("state"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(root.join("a.txt"), "x\n").unwrap();
+        fs::write(root.join("b.txt"), "y\n").unwrap();
+        let trust = TrustStore::load(state.join("trust.toml"));
+        let mut app = App::new(Workspace::load(root.clone()), trust, None, true);
+        app.state_dir = Some(state.clone());
+        app.test_start();
+        app.settings.replace_untouched_tab = true;
+        (app, root, state)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replace_untouched_tab_keeps_an_untitled_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, root, _) = started(&dir);
+        app.test_execute(Command::NewUntitledFile);
+        app.test_open_file(root.join("a.txt"));
+        let opened = app.settle(|a| a.group().tabs.len() == 2).await;
+        assert!(opened, "the untitled tab stays: {} tabs", app.group().tabs.len());
+        assert_eq!(names(&app), ["Untitled-1", "a.txt"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replace_untouched_tab_also_when_the_file_is_open_in_another_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, root, _) = started(&dir);
+        open(&mut app, &root, "a.txt", &["a.txt"]).await;
+        let left = app.groups.active;
+        app.test_execute(Command::SplitRight);
+        assert_ne!(app.groups.active, left);
+        // The right group's copy of a is untouched too: b replaces it there.
+        open(&mut app, &root, "b.txt", &["b.txt"]).await;
+        // Back on the left, b is already loaded (shown on the right): a still makes way for it.
+        app.groups.active = left;
+        open(&mut app, &root, "b.txt", &["b.txt"]).await;
+        assert!(
+            app.buffers.find_path(&root.join("a.txt")).is_none(),
+            "a's buffer is dropped"
+        );
+    }
+
+    /// Restoring a backup opens its file with an edit to come: that open never replaces a tab
+    /// (it could close another restore's buffer before its backup landed, and reopen it again).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replace_untouched_tab_not_by_backup_restores() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, root, state) = started(&dir);
+        let open_now =
+            |app: &mut App, name: &str| app.test_open(crate::buffer::Buffer::open(&root.join(name)).unwrap());
+        open_now(&mut app, "b.txt");
+        app.type_text("B");
+        app.test_backup_tick(crate::backup::INTERVAL);
+        assert!(app.settle(|a| !a.backups.busy()).await, "the backup job ends");
+        drop(app);
+
+        // The next start (no session: not quit) offers b's backup, with a open and untouched.
+        let trust = TrustStore::load(state.join("trust.toml"));
+        let mut app = App::new(Workspace::load(root.clone()), trust, None, true);
+        app.state_dir = Some(state.clone());
+        app.test_start();
+        app.settings.replace_untouched_tab = true;
+        open_now(&mut app, "a.txt");
+        let offered = app
+            .settle(|a| matches!(a.prompt, Some(crate::app::Prompt::RestoreBackups)))
+            .await;
+        assert!(offered, "the restore prompt");
+        app.press(
+            crossterm::event::KeyCode::Char('r'),
+            crossterm::event::KeyModifiers::NONE,
+        );
+        let restored = app
+            .settle(|a| {
+                let b = a.buffers.find_path(&root.join("b.txt"));
+                a.backups.restoring() == 0 && b.and_then(|id| a.buffers.get(id)).is_some_and(|b| b.is_dirty())
+            })
+            .await;
+        assert!(restored, "b restored: {:?}", names(&app));
+        assert_eq!(names(&app), ["a.txt", "b.txt"], "a stays");
     }
 }

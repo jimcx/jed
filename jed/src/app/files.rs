@@ -215,6 +215,9 @@ impl App {
             raw: _,
             reopen,
         } = self.opening.remove(&path).unwrap_or_default();
+        // Only a plain open replaces an untouched tab: one that brings edits or a restore would
+        // close another such open's buffer before its own edit lands.
+        let plain = edits.is_empty() && restore.is_none() && restore_lines.is_none() && backup.is_none();
         // Said after the load error's own message, which it would otherwise hide.
         let unopened = match &result {
             Err(e) => backup.take().map(|b| (b, e.to_string())),
@@ -261,7 +264,7 @@ impl App {
                         self.ui.focus = Focus::Editor;
                     }
                 } else {
-                    let untouched = self.untouched_active_tab();
+                    let untouched = self.untouched_active_tab().filter(|_| plain);
                     self.add_buffer(*buffer, goto, focus);
                     self.close_replaced(untouched);
                     self.reveal_active();
