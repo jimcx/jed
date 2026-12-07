@@ -267,8 +267,9 @@ pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> gp
         window.focus(&focus, cx);
         // The title bar's close button goes through the close path: unsaved files are asked
         // about, and the window stays unless that ends in a close.
-        let closing = root.clone();
+        let closing = root.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
+            let Some(closing) = closing.upgrade() else { return true };
             closing.update(cx, |root, cx| {
                 if root.is_shut_down() {
                     return true;
@@ -279,9 +280,12 @@ pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> gp
             })
         });
         // The language servers and terminals end with the program.
-        let quitting = root.clone();
+        // Weak: a closed window's `Root` (and its `App`) must be freed, not kept by this.
+        let quitting = root.downgrade();
         cx.on_app_quit(move |cx| {
-            quitting.update(cx, |root, _| root.shutdown());
+            if let Some(quitting) = quitting.upgrade() {
+                quitting.update(cx, |root, _| root.shutdown());
+            }
             async {}
         })
         .detach();
@@ -303,7 +307,6 @@ pub fn active_root(cx: &App) -> Option<WindowHandle<Root>> {
 /// given); otherwise the workspace loads off-thread and a new window opens on it, beside the
 /// active one. A load that fails is logged. A request for a folder already loading waits for the
 /// window and its file is opened there then.
-// The entry point of New Window, the hand-off and Open Recent (later subtasks).
 pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
     let Some(windows) = cx.try_global::<Windows>() else {
         return;

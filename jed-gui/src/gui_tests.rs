@@ -7421,3 +7421,27 @@ fn gui_windows_d_open_recent_focuses_or_opens(cx: &mut TestAppContext) {
     assert_eq!(has(&a), Some(true));
     assert_eq!(has(&d), Some(true));
 }
+
+/// A closed window's `Root` (and so its `App`) is freed: nothing registered at open (the app-quit
+/// hook, the close handler) keeps it alive.
+#[gpui::test]
+fn gui_windows_d_a_closed_window_frees_its_root(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let _first = windows_open(cx, one.path());
+    cx.update(|cx| crate::windows::open_workspace(two.path().to_path_buf(), None, cx));
+    windows_settle(cx, 2);
+    let second = windows_on(cx, two.path());
+    let weak = cx.update(|cx| second.entity(cx).unwrap().downgrade());
+    windows_run(cx, &second, Command::CloseWindow);
+    windows_settle(cx, 1);
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if weak.upgrade().is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the closed window's Root is still alive");
+}
