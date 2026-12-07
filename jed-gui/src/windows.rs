@@ -56,8 +56,9 @@ pub struct Windows {
     system_mono: Option<String>,
     /// Each open window's workspace root (as the `App` has it) and its handle.
     entries: Vec<(PathBuf, WindowHandle<Root>)>,
-    /// Folders whose window is loading, so a second request for one doesn't open two.
-    loading: Vec<PathBuf>,
+    /// Folders whose window is loading, with the files later requests asked for meanwhile (opened
+    /// once the window is there), so a second request for one doesn't open two.
+    loading: Vec<(PathBuf, Vec<FileArg>)>,
     /// New Window's folder picker.
     picker: Picker,
     /// The Quit walk, while one runs.
@@ -102,7 +103,7 @@ impl Windows {
     /// Whether a window on `path` is loading (tests: a request for an open folder starts no load).
     #[cfg(test)]
     pub fn is_loading(&self, path: &Path) -> bool {
-        self.loading.iter().any(|p| p == path)
+        self.loading.iter().any(|(p, _)| p == path)
     }
 
     fn live<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a (PathBuf, WindowHandle<Root>)> {
@@ -285,7 +286,8 @@ pub fn active_root(cx: &App) -> Option<WindowHandle<Root>> {
 
 /// Opens `path` as a workspace: the window on that folder is activated (and shows `file` when
 /// given); otherwise the workspace loads off-thread and a new window opens on it, beside the
-/// active one. A load that fails is logged. A request for a folder already loading is dropped.
+/// active one. A load that fails is logged. A request for a folder already loading waits for the
+/// window and its file is opened there then.
 // The entry point of New Window, the hand-off and Open Recent (later subtasks).
 pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
     let Some(windows) = cx.try_global::<Windows>() else {
@@ -296,13 +298,18 @@ pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
         show(handle, file, cx);
         return;
     }
-    if windows.loading.contains(&path) {
+    if let Some(i) = windows.loading.iter().position(|(p, _)| p == &path) {
         tracing::info!(path = %path.display(), "workspace already loading");
+        if let Some(file) = file
+            && let Some(windows) = registry(cx)
+        {
+            windows.loading[i].1.push(file);
+        }
         return;
     }
     let loader = windows.loader.clone();
     if let Some(windows) = registry(cx) {
-        windows.loading.push(path.clone());
+        windows.loading.push((path.clone(), Vec::new()));
     }
     cx.spawn(async move |cx| {
         let (load_path, load_file) = (path.clone(), file.clone());
@@ -318,12 +325,20 @@ pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
         cx.update(|cx| {
-            if let Some(windows) = registry(cx) {
-                windows.loading.retain(|p| p != &path);
+            let mut later = Vec::new();
+            if let Some(windows) = registry(cx)
+                && let Some(i) = windows.loading.iter().position(|(p, _)| p == &path)
+            {
+                later = windows.loading.remove(i).1;
             }
             match result {
-                Ok(loaded) => opened(loaded, file, cx),
-                Err(e) => tracing::warn!(path = %path.display(), error = %e, "can't open the workspace"),
+                Ok(loaded) => opened(loaded, file, later, cx),
+                Err(e) => tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    dropped_files = later.len(),
+                    "can't open the workspace"
+                ),
             }
         });
     })
@@ -331,23 +346,77 @@ pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
 }
 
 /// A loaded workspace: its window, or if the folder turned out to have one already (the path was
-/// spelled differently), that window.
-fn opened(loaded: Loaded, file: Option<FileArg>, cx: &mut App) {
+/// spelled differently), that window. `later` are the files asked for while it loaded.
+fn opened(loaded: Loaded, file: Option<FileArg>, later: Vec<FileArg>, cx: &mut App) {
     let mut app = loaded.into_app_gui();
     let existing = cx
         .try_global::<Windows>()
         .and_then(|w| w.window_for(&app.workspace.root, cx));
     if let Some(handle) = existing {
-        show(handle, file, cx);
+        for file in file.into_iter().chain(later) {
+            show(handle, Some(file), cx);
+        }
         return;
     }
     app.begin();
     let events = (!cfg!(test)).then(|| app.detach_events());
-    if let Err(e) = open_window(app, events, cx) {
-        tracing::error!(error = %e, "can't open a window");
-        return;
+    let handle = match open_window(app, events, cx) {
+        Ok(handle) => handle,
+        Err(e) => {
+            tracing::error!(error = %e, "can't open a window");
+            return;
+        }
+    };
+    for file in later {
+        show(handle, Some(file), cx);
     }
     cx.activate(true);
+}
+
+/// A hand-off from a second `jed-gui` (or any request for a folder or file): the window on a
+/// folder is focused; a file opens in the window of the deepest open root holding it, else in a
+/// window on the folder `jed-gui <file>` would pick (`jed::gui::route_target`).
+pub fn route(target: PathBuf, at: Option<(usize, usize)>, cx: &mut App) {
+    let roots = cx.try_global::<Windows>().map(|w| w.roots(cx)).unwrap_or_default();
+    cx.spawn(async move |cx| {
+        let resolve = move || jed::gui::route_target(&target, &roots);
+        // Tests resolve on gpui's own executor (a tokio wake fails its scheduler).
+        #[cfg(test)]
+        let (root, file) = cx.background_executor().spawn(async move { resolve() }).await;
+        #[cfg(not(test))]
+        let Ok((root, file)) = tokio::task::spawn_blocking(resolve).await else {
+            return;
+        };
+        cx.update(|cx| open_workspace(root, file.map(|f| (f, at)), cx));
+    })
+    .detach();
+}
+
+/// A Dock click with no window open (macOS `on_reopen`): the most recent workspace. Nothing while a
+/// window is open, and nothing without a recent workspace (a Dock launch's current folder is `/`).
+pub fn reopen(cx: &mut App) {
+    let windows_open = !cx.windows().is_empty();
+    if !reopen_wanted(windows_open) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let pick = || jed::gui::recent_workspaces().into_iter().next();
+        #[cfg(test)]
+        let path = cx.background_executor().spawn(async move { pick() }).await;
+        #[cfg(not(test))]
+        let Ok(path) = tokio::task::spawn_blocking(pick).await else {
+            return;
+        };
+        if let Some(path) = path {
+            cx.update(|cx| open_workspace(path, None, cx));
+        }
+    })
+    .detach();
+}
+
+/// Whether a Dock click does anything: only with no window open.
+pub(crate) fn reopen_wanted(windows_open: bool) -> bool {
+    !windows_open
 }
 
 /// Raises `handle`'s window, and opens `file` there.

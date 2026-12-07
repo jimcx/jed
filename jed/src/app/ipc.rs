@@ -120,6 +120,11 @@ impl App {
             responder.answer(Reply::default());
             return;
         }
+        if request.window.is_some() && request.open.as_os_str().is_empty() && request.query.is_none() {
+            // Only jed-gui's `gui.sock` takes these.
+            responder.answer(Reply::error("window requests go to jed-gui's gui.sock"));
+            return;
+        }
         if let Some(query) = &request.query {
             let reply = match query {
                 Query::Open { path, line, col } if path.is_absolute() => {

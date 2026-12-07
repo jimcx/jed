@@ -677,6 +677,60 @@ pub struct Process {
     tool_logs: logs::Logs,
 }
 
+/// The `window` request a second jed-gui sends for `start` (the file with its position, else the
+/// folder); `None` in single file mode, which never hands off.
+fn window_request(start: &Start) -> Option<ipc::Request> {
+    if start.mode.is_single() {
+        return None;
+    }
+    let (path, at) = match &start.file {
+        Some((path, at)) => (path.clone(), *at),
+        None => (start.root.clone(), None),
+    };
+    Some(ipc::Request {
+        window: Some(path),
+        line: at.map(|(l, _)| l),
+        col: at.map(|(_, c)| c),
+        ..Default::default()
+    })
+}
+
+/// Hands `start` to the jed-gui listening on `socket`: `Some(exit code)` when one answered (or
+/// went away mid-request), `None` to carry on as the first instance.
+///
+/// Blocking: call before the runtime.
+fn hand_off(socket: &Path, start: &Start) -> Option<u8> {
+    let request = window_request(start)?;
+    let mut connection = ipc::client::Connection::connect(socket, Some(ipc::client::NO_WAIT_TIMEOUT)).ok()?;
+    match connection.request(&request) {
+        Ok(reply) => match reply.error {
+            Some(why) => {
+                eprintln!("jed: the running jed-gui refused the request: {}", why.escape_debug());
+                Some(1)
+            }
+            None => Some(0),
+        },
+        // It has the request or may have: starting another would open the folder twice.
+        Err(_) => Some(1),
+    }
+}
+
+/// jed-gui's start before logging: the target of `args` handed to a running jed-gui over `gui.sock`
+/// in `dir`. `Err(code)`: one answered (or failed mid-request), exit with `code`; `Ok`: carry on as
+/// the first instance, with the target `start_of` made (so it isn't computed twice).
+///
+/// Blocking: call before the runtime.
+fn gui_hand_off(args: &Args, dir: &Path) -> Result<Result<Start, String>, u8> {
+    let target = start_of(args);
+    if let Ok(start) = &target
+        && ipc::prepare_dir(dir).is_ok()
+        && let Some(code) = hand_off(&ipc::gui_socket_path(dir), start)
+    {
+        return Err(code);
+    }
+    Ok(target)
+}
+
 impl Process {
     /// Parses the command line and starts the process: logging, the user's settings, plugins,
     /// tasks and keymap. Returns it with the start-up problems found (shown by the first window
@@ -684,7 +738,10 @@ impl Process {
     /// of a run that finished here (see `load`).
     ///
     /// Blocking: call before the runtime.
-    fn start() -> Result<(Process, Vec<String>, Start), ExitCode> {
+    ///
+    /// With `gui` (jed-gui), a second launch hands its folder or file to the running jed-gui over
+    /// `gui.sock` first (before logging), and `Err(0)` ends it; single file mode never does.
+    fn start(gui: bool) -> Result<(Process, Vec<String>, Start), ExitCode> {
         let args = match parse_args() {
             Ok(a) => a,
             Err(msg) => {
@@ -709,6 +766,13 @@ impl Process {
             },
             None => None,
         };
+        let mut early = None;
+        if gui {
+            match gui_hand_off(&args, &ipc::default_socket_dir()) {
+                Ok(target) => early = Some(target),
+                Err(code) => return Err(ExitCode::from(code)),
+            }
+        }
         let tool_logs = logs::Logs::default();
         let log = match logging::init(args.log_level.as_deref(), tool_logs.clone()) {
             Ok(handle) => Some(handle),
@@ -717,7 +781,7 @@ impl Process {
                 None
             }
         };
-        let start = match start_of(&args) {
+        let start = match early.unwrap_or_else(|| start_of(&args)) {
             Ok(start) => start,
             Err(e) => {
                 eprintln!("jed: {e}");
@@ -843,7 +907,11 @@ impl Loaded {
 ///
 /// Blocking: call before the runtime.
 pub fn start() -> Result<(Process, Loaded), ExitCode> {
-    let (process, errors, start) = Process::start()?;
+    start_with(true)
+}
+
+fn start_with(gui: bool) -> Result<(Process, Loaded), ExitCode> {
+    let (process, errors, start) = Process::start(gui)?;
     match process.load_workspace(start, errors) {
         Ok(loaded) => Ok((process, loaded)),
         Err(e) => {
@@ -859,7 +927,7 @@ pub fn start() -> Result<(Process, Loaded), ExitCode> {
 ///
 /// Blocking: call before the runtime and before the terminal is taken over.
 pub fn load() -> Result<Loaded, ExitCode> {
-    start().map(|(_, loaded)| loaded)
+    start_with(false).map(|(_, loaded)| loaded)
 }
 
 /// What jed-gui builds on: the app, its start-up (`load`), the editor's row model, the mouse
@@ -935,6 +1003,82 @@ pub mod gui {
     pub use crate::tools_view::RowKey as ToolsRowKey;
     pub use crate::view::View;
     pub use crate::{Loaded, Process, load, start};
+
+    /// jed-gui's single instance: where a `window` request goes in `target`'s terms. A folder is
+    /// its own root; a file goes to the deepest of `roots` (open windows' roots) holding it, else
+    /// to the root `jed-gui <file>` would pick. Returns the root and the file, if one.
+    ///
+    /// Blocking: call from `spawn_blocking`.
+    pub fn route_target(
+        target: &std::path::Path,
+        roots: &[std::path::PathBuf],
+    ) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+        if target.is_dir() {
+            return (target.to_path_buf(), None);
+        }
+        let deepest = roots
+            .iter()
+            .filter(|r| target.starts_with(r))
+            .max_by_key(|r| r.components().count());
+        let root = deepest
+            .cloned()
+            .unwrap_or_else(|| crate::workspace::root_for_file(target));
+        (root, Some(target.to_path_buf()))
+    }
+
+    /// The recent workspaces, most recent first (`recent::list`).
+    ///
+    /// Blocking: call from `spawn_blocking`.
+    pub fn recent_workspaces() -> Vec<std::path::PathBuf> {
+        crate::recent::list(&crate::paths::state_dir(), std::path::Path::new("")).unwrap_or_default()
+    }
+
+    /// A `window` request as the running jed-gui gets it.
+    pub struct HandOff {
+        /// The folder or file.
+        pub path: std::path::PathBuf,
+        pub at: Option<(usize, usize)>,
+    }
+
+    pub use crate::ipc::{Reply, Responder};
+
+    /// jed-gui's `gui.sock`, listening until dropped (which removes the file); the panic hook
+    /// removes it too.
+    pub struct Instance {
+        server: crate::ipc::Server,
+    }
+
+    impl Drop for Instance {
+        fn drop(&mut self) {
+            crate::panic::set_ipc_socket(self.server.path().to_path_buf(), None);
+        }
+    }
+
+    /// Listens on `socket` (a stale file is replaced; the directory must exist, see
+    /// `ipc::prepare_dir`): `on_window` gets every `window` request with the responder to answer
+    /// once it is routed; anything else is answered with an error. Needs a tokio runtime.
+    pub fn serve_instance(
+        socket: &std::path::Path,
+        on_window: impl Fn(HandOff, Responder) + Send + Sync + 'static,
+    ) -> std::io::Result<Instance> {
+        let server = crate::ipc::Server::start(socket, move |request, responder| match request.window {
+            Some(path) if path.is_absolute() => {
+                let at = request.line.map(|l| (l, request.col.unwrap_or(1)));
+                on_window(HandOff { path, at }, responder);
+            }
+            Some(_) => responder.answer(Reply::error("a window request needs an absolute path")),
+            None => responder.answer(Reply::error("jed-gui only takes window requests")),
+        })?;
+        crate::panic::set_ipc_socket(socket.to_path_buf(), Some(socket.to_path_buf()));
+        Ok(Instance { server })
+    }
+
+    /// The default `gui.sock` path, with its directory made.
+    pub fn instance_socket() -> std::io::Result<std::path::PathBuf> {
+        let dir = crate::ipc::default_socket_dir();
+        crate::ipc::prepare_dir(&dir)?;
+        Ok(crate::ipc::gui_socket_path(&dir))
+    }
     /// The key and mouse event types `App::handle_event` takes (the patched crossterm).
     pub use crossterm;
     /// `fakesh` and its prompt, for jed-gui's terminal tests (the `testing` feature).

@@ -7186,3 +7186,123 @@ fn gui_windows_b_quit_walk_goes_on_when_a_window_is_closed_by_hand(cx: &mut Test
     windows_run(cx, &fourth, Command::Quit);
     assert!(windows_closing(cx, &fourth));
 }
+
+// gui_windows-c: single instance (the hand-off's routing; the socket is tested in jed).
+
+/// Settles on `root`'s active buffer being the file `name`.
+fn windows_shows(cx: &mut TestAppContext, root: &gpui::WindowHandle<Root>, name: &str) {
+    for _ in 0..1000 {
+        let shown = cx
+            .update(|cx| {
+                root.update(cx, |root, _, _| {
+                    root.app.pump_app_events();
+                    root.app
+                        .active_buffer()
+                        .and_then(|b| b.path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                })
+            })
+            .unwrap();
+        if shown.as_deref() == Some(name) {
+            return;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{name} never shown");
+}
+
+/// A request for a folder with a window focuses it and opens nothing.
+#[gpui::test]
+fn gui_windows_c_a_folder_with_a_window_is_focused(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = windows_open(cx, one.path());
+    cx.update(|cx| crate::windows::open_workspace(two.path().to_path_buf(), None, cx));
+    windows_settle(cx, 2);
+    let second = windows_on(cx, two.path());
+    cx.update(|cx| second.update(cx, |_, window, _| window.activate_window()).unwrap());
+    let target = std::fs::canonicalize(one.path()).unwrap();
+    cx.update(|cx| crate::windows::route(target, None, cx));
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if cx.update(|cx| crate::windows::active_root(cx)) == Some(first) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(cx.update(|cx| crate::windows::active_root(cx)), Some(first));
+    assert_eq!(windows_count(cx), 2, "no new window");
+}
+
+/// A file under two nested open roots opens in the deepest one's window.
+#[gpui::test]
+fn gui_windows_c_a_file_goes_to_the_deepest_root(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let outer = tempfile::tempdir().unwrap();
+    let inner = outer.path().join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::write(inner.join("deep.txt"), "deep\n").unwrap();
+    let outer_window = windows_open(cx, outer.path());
+    cx.update(|cx| crate::windows::open_workspace(inner.clone(), None, cx));
+    windows_settle(cx, 2);
+    let inner_window = windows_on(cx, &inner);
+    let file = std::fs::canonicalize(inner.join("deep.txt")).unwrap();
+    cx.update(|cx| crate::windows::route(file, Some((1, 1)), cx));
+    windows_shows(cx, &inner_window, "deep.txt");
+    assert_eq!(windows_count(cx), 2, "no new window");
+    let outer_shows = cx.update(|cx| {
+        outer_window
+            .update(cx, |root, _, _| root.app.active_buffer().map(|b| b.path.clone()))
+            .unwrap()
+    });
+    assert!(
+        outer_shows.is_none_or(|p| !p.ends_with("deep.txt")),
+        "not the outer window"
+    );
+}
+
+/// A file outside every root opens a window on its folder.
+#[gpui::test]
+fn gui_windows_c_a_file_outside_every_root_opens_a_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    windows_open(cx, one.path());
+    std::fs::write(two.path().join("far.txt"), "far\n").unwrap();
+    let file = std::fs::canonicalize(two.path().join("far.txt")).unwrap();
+    cx.update(|cx| crate::windows::route(file.clone(), None, cx));
+    windows_settle(cx, 2);
+    let new = windows_on(cx, two.path());
+    windows_shows(cx, &new, "far.txt");
+}
+
+/// A file asked for while its folder is still loading is opened once the window is there.
+#[gpui::test]
+fn gui_windows_c_a_file_for_a_loading_folder_waits_for_it(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    windows_open(cx, one.path());
+    std::fs::write(two.path().join("first.txt"), "first\n").unwrap();
+    std::fs::write(two.path().join("later.txt"), "later\n").unwrap();
+    let folder = std::fs::canonicalize(two.path()).unwrap();
+    let first = (folder.join("first.txt"), None);
+    cx.update(|cx| crate::windows::open_workspace(folder.clone(), Some(first), cx));
+    assert!(cx.update(|cx| cx.global::<crate::windows::Windows>().is_loading(&folder)));
+    // Still loading (nothing ran in between): this file is queued, and opened after the first.
+    let later = (folder.join("later.txt"), None);
+    cx.update(|cx| crate::windows::open_workspace(folder.clone(), Some(later), cx));
+    windows_settle(cx, 2);
+    let new = windows_on(cx, two.path());
+    windows_shows(cx, &new, "later.txt");
+    assert_eq!(windows_count(cx), 2, "one window for both requests");
+}
+
+/// A Dock click does nothing while a window is open.
+#[test]
+fn gui_windows_c_reopen_only_without_windows() {
+    assert!(crate::windows::reopen_wanted(false));
+    assert!(!crate::windows::reopen_wanted(true));
+}

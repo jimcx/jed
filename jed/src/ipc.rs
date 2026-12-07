@@ -43,6 +43,10 @@ pub struct Request {
     /// Absolute path of the file to open (empty in a query or a log line).
     #[serde(default, skip_serializing_if = "is_empty_path")]
     pub open: PathBuf,
+    /// jed-gui's single instance: the absolute folder or file a second launch was given, to open
+    /// in a window (`line` / `col` apply to a file). Sent to `gui.sock` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<PathBuf>,
     /// 1-based position, if given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
@@ -81,8 +85,8 @@ impl Request {
     }
 
     /// Asks for something: a file to open, a query or a log line.
-    fn is_valid(&self) -> bool {
-        !self.open.as_os_str().is_empty() || self.query.is_some() || self.log.is_some()
+    pub(crate) fn is_valid(&self) -> bool {
+        !self.open.as_os_str().is_empty() || self.query.is_some() || self.log.is_some() || self.window.is_some()
     }
 }
 
@@ -294,6 +298,12 @@ pub fn decode<T: for<'de> Deserialize<'de>>(line: &str) -> Result<T, String> {
 /// [`jtui::socket::default_socket_dir`] for jed.
 pub fn default_socket_dir() -> PathBuf {
     jtui::socket::default_socket_dir(crate::APP)
+}
+
+/// jed-gui's single-instance socket in `dir`: a second `jed-gui` hands its arguments to whoever
+/// listens here (a `window` request).
+pub fn gui_socket_path(dir: &Path) -> PathBuf {
+    dir.join("gui.sock")
 }
 
 pub use jtui::socket::{prepare_dir, remove_socket, socket_path};

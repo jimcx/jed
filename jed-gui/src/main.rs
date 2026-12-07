@@ -145,7 +145,27 @@ fn main() -> ExitCode {
     app.begin();
     let events = app.detach_events();
     let system_mono = font::system_monospace();
-    gpui_platform::application().run(move |cx: &mut App| {
+    // Single instance: a second `jed-gui` hands its folder or file to this one over `gui.sock`.
+    // Without the socket (it can't be made) this is just the one process.
+    let (hand_offs, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let instance = jed::gui::instance_socket().and_then(|socket| {
+        jed::gui::serve_instance(&socket, move |request, responder| {
+            let _ = hand_offs.send((request, responder));
+        })
+    });
+    if let Err(e) = &instance {
+        tracing::warn!(error = %e, "single instance off: can't listen on gui.sock");
+    }
+    let application = gpui_platform::application();
+    application.on_reopen(windows::reopen);
+    application.run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            while let Some((request, responder)) = requests.recv().await {
+                cx.update(|cx| windows::route(request.path, request.at, cx));
+                responder.answer(jed::gui::Reply::opened());
+            }
+        })
+        .detach();
         // The program lives while a window is open.
         cx.on_window_closed(|cx, _| {
             windows::closed(cx);

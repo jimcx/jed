@@ -206,3 +206,166 @@ async fn gui_windows_an_abandoned_save_as_cancels_the_close() {
     app.press(KeyCode::Esc, KeyModifiers::NONE);
     assert!(!app.closing() && !app.quitting());
 }
+
+// gui_windows-c: single instance — the `window` request, the hand-off client and `gui.sock`.
+
+fn start_for(root: &Path, file: Option<&str>, mode: crate::app::Mode) -> crate::Start {
+    crate::Start {
+        mode,
+        root: root.to_path_buf(),
+        file: file.map(|f| (root.join(f), Some((3, 2)))),
+        hint: None,
+    }
+}
+
+/// The `window` request round-trips on the wire, and old requests (no `window`) still decode.
+#[test]
+fn gui_windows_window_request_wire_format() {
+    let request = crate::ipc::Request {
+        window: Some("/work/proj".into()),
+        line: Some(3),
+        col: Some(2),
+        ..Default::default()
+    };
+    let line = crate::ipc::encode(&request);
+    assert!(line.contains("\"window\":\"/work/proj\""), "{line}");
+    assert_eq!(crate::ipc::decode::<crate::ipc::Request>(&line).unwrap(), request);
+    assert!(request.is_valid(), "a window request asks for something");
+    let old: crate::ipc::Request = crate::ipc::decode("{\"open\":\"/a.rs\"}").unwrap();
+    assert_eq!(old.window, None);
+    assert!(!crate::ipc::encode(&old).contains("window"));
+}
+
+/// The request for a start: the file with its position, else the folder; none in single file mode.
+#[test]
+fn gui_windows_request_for_a_start() {
+    let root = Path::new("/work/proj");
+    let folder = crate::window_request(&start_for(root, None, crate::app::Mode::Workspace)).unwrap();
+    assert_eq!((folder.window.as_deref(), folder.line), (Some(root), None));
+    let file = crate::window_request(&start_for(root, Some("a.rs"), crate::app::Mode::Workspace)).unwrap();
+    assert_eq!(file.window, Some(root.join("a.rs")));
+    assert_eq!((file.line, file.col), (Some(3), Some(2)));
+    assert!(crate::window_request(&start_for(root, Some("a.rs"), crate::app::Mode::SingleFile)).is_none());
+}
+
+/// A second launch hands its request to the listening jed-gui and exits 0; with nobody listening
+/// it carries on; single file mode never connects.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_hand_off_reaches_the_instance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("sock");
+    crate::ipc::prepare_dir(&dir).unwrap();
+    let socket = crate::ipc::gui_socket_path(&dir);
+    let root = crate::workspace::normalize(tmp.path());
+    let workspace = start_for(&root, Some("a.rs"), crate::app::Mode::Workspace);
+    let single = start_for(&root, Some("a.rs"), crate::app::Mode::SingleFile);
+    assert_eq!(
+        tokio::task::spawn_blocking({
+            let (socket, root) = (socket.clone(), root.clone());
+            move || crate::hand_off(&socket, &start_for(&root, None, crate::app::Mode::Workspace))
+        })
+        .await
+        .unwrap(),
+        None,
+        "nobody listens"
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let _instance = crate::gui::serve_instance(&socket, move |request, responder| {
+        let _ = tx.send((request.path, request.at));
+        responder.answer(crate::ipc::Reply::opened());
+    })
+    .unwrap();
+    let (s, w, sg) = (socket.clone(), workspace, single);
+    let (code, single_code) = tokio::task::spawn_blocking(move || (crate::hand_off(&s, &w), crate::hand_off(&s, &sg)))
+        .await
+        .unwrap();
+    assert_eq!(code, Some(0));
+    assert_eq!(single_code, None, "single file mode doesn't hand off");
+    let got = rx.recv().await.unwrap();
+    assert_eq!(got, (root.join("a.rs"), Some((3, 2))));
+    // A relative path or a request of another kind never reaches the callback.
+    let (relative, other) = tokio::task::spawn_blocking(move || {
+        let ask = |request: crate::ipc::Request| {
+            let mut connection = crate::ipc::client::Connection::connect(&socket, None).unwrap();
+            connection.request(&request).unwrap().error.is_some()
+        };
+        let relative = ask(crate::ipc::Request {
+            window: Some("rel/dir".into()),
+            ..Default::default()
+        });
+        let other = ask(crate::ipc::Request {
+            open: root.join("a.rs"),
+            ..Default::default()
+        });
+        (relative, other)
+    })
+    .await
+    .unwrap();
+    assert!(relative && other, "both are answered with an error");
+    assert!(rx.try_recv().is_err(), "only the one request arrived");
+}
+
+/// The deepest open root holding a file wins; a folder is its own; a file outside every root
+/// gets the root `jed-gui <file>` picks.
+#[test]
+fn gui_windows_route_target_picks_the_deepest_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outer = crate::workspace::normalize(tmp.path());
+    let inner = outer.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::write(inner.join("f.txt"), "").unwrap();
+    std::fs::write(outer.join("g.txt"), "").unwrap();
+    let roots = vec![outer.clone(), inner.clone()];
+    assert_eq!(
+        crate::gui::route_target(&inner.join("f.txt"), &roots),
+        (inner.clone(), Some(inner.join("f.txt")))
+    );
+    assert_eq!(
+        crate::gui::route_target(&outer.join("g.txt"), &roots),
+        (outer.clone(), Some(outer.join("g.txt")))
+    );
+    assert_eq!(crate::gui::route_target(&inner, &roots), (inner.clone(), None));
+    let (root, file) = crate::gui::route_target(&inner.join("f.txt"), &[]);
+    assert_eq!(file, Some(inner.join("f.txt")));
+    assert_eq!(root, crate::workspace::root_for_file(&inner.join("f.txt")));
+}
+
+/// `Process::start`'s jed-gui step: a listening instance gets the request and the launch ends with
+/// its answer (0, or 1 for an error reply); with nobody listening the target comes back to carry on.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_gui_start_hands_off_before_logging() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("sock");
+    let root = crate::workspace::normalize(tmp.path());
+    let run = || {
+        let (arg, dir) = (root.to_string_lossy().into_owned(), dir.clone());
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let args = crate::parse_args_from([arg]).unwrap();
+                crate::gui_hand_off(&args, &dir)
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let carried = run().await;
+    assert_eq!(carried.unwrap().unwrap().root, root, "nobody listens: carry on");
+    let refuse = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let _instance = crate::gui::serve_instance(&crate::ipc::gui_socket_path(&dir), {
+        let refuse = refuse.clone();
+        move |request, responder| {
+            let _ = tx.send(request.path);
+            responder.answer(if refuse.load(std::sync::atomic::Ordering::SeqCst) {
+                crate::ipc::Reply::error("no")
+            } else {
+                crate::ipc::Reply::opened()
+            });
+        }
+    })
+    .unwrap();
+    assert_eq!(run().await.err(), Some(0));
+    assert_eq!(rx.recv().await.unwrap(), root);
+    refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(run().await.err(), Some(1), "an error reply is not success");
+}
