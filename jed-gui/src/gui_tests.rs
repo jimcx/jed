@@ -828,6 +828,15 @@ fn row_point(root: &Entity<Root>, cx: &VisualTestContext, n: usize) -> Point<Pix
     )
 }
 
+/// The window point of the line on the top edge of body row `n` (a history section's divider).
+fn divider_point(root: &Entity<Root>, cx: &VisualTestContext, n: usize) -> Point<Pixels> {
+    let s = side_state(root, cx);
+    point(
+        s.layout.left + gpui::px(40.),
+        s.layout.body_top + gpui::px(ROW_H * n as f32),
+    )
+}
+
 fn press(cx: &mut VisualTestContext, at: Point<Pixels>, count: usize) {
     cx.simulate_event(gpui::MouseDownEvent {
         position: at,
@@ -1093,20 +1102,20 @@ fn gui_g_history_sections_collapse_and_resize(cx: &mut TestAppContext) {
             .expect("the Git History section shows")
     };
     let g = region(&root, &cx);
-    // The header is the section's second row.
-    let at = row_point(&root, &cx, g.first + 1);
+    // The header is the section's first row.
+    let at = row_point(&root, &cx, g.first);
     click_at(&mut cx, at);
     assert!(root.read_with(&cx, |r, _| r.app.git_history.collapsed()));
-    let at = row_point(&root, &cx, region(&root, &cx).first + 1);
+    let at = row_point(&root, &cx, region(&root, &cx).first);
     click_at(&mut cx, at);
     assert!(!root.read_with(&cx, |r, _| r.app.git_history.collapsed()));
 
-    // Drag the divider up four rows.
+    // Drag the divider (the line on the header's top edge) up four rows.
     let g = region(&root, &cx);
-    let from = row_point(&root, &cx, g.first);
+    let from = divider_point(&root, &cx, g.first);
     press(&mut cx, from, 1);
     assert!(root.read_with(&cx, |r, _| r.app.side_dragging()));
-    let to = row_point(&root, &cx, g.first - 4);
+    let to = divider_point(&root, &cx, g.first - 4);
     cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
     release(&mut cx, to);
     cx.run_until_parked();
@@ -7488,4 +7497,292 @@ fn gui_windows_d_close_does_not_wait_for_the_shutdown(cx: &mut TestAppContext) {
         "the shutdown finished"
     );
     assert_eq!(cx.update(crate::windows::wait_shutdowns), 0, "nothing left to wait for");
+}
+
+/// A repository with 60 commits, opened with its Git History section showing.
+fn side_padding_repo(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    side_padding_repo_with(cx, false)
+}
+
+/// `side_padding_repo`, with `a.txt` changed after the last commit when `dirty` (it shows a git letter).
+fn side_padding_repo_with(
+    cx: &mut TestAppContext,
+    dirty: bool,
+) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path();
+    git(root_dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(root_dir.join("a.txt"), "0\n").unwrap();
+    git(root_dir, &["add", "-A"]);
+    for i in 0..60 {
+        std::fs::write(root_dir.join("a.txt"), format!("{i}\n")).unwrap();
+        git(
+            root_dir,
+            &["commit", "-qa", "-m", &format!("commit {i}"), "--allow-empty"],
+        );
+    }
+    if dirty {
+        std::fs::write(root_dir.join("a.txt"), "changed\n").unwrap();
+    }
+    let (root, mut cx) = open_dir(cx, root_dir, &root_dir.join("a.txt"));
+    until(&root, &mut cx, |a| {
+        !a.git.running() && a.git.status.is_some() && a.git_history.commits.len() >= 60
+    });
+    cx.run_until_parked();
+    (root, cx, dir)
+}
+
+/// A history section's divider is a 1 px line on its header's top edge: a press on the line (or
+/// within the grab band around it) starts a divider drag, and one just below the band hits the
+/// header, which collapses the section.
+#[gpui::test]
+fn gui_side_padding_the_divider_line_drags_and_the_header_below_it_collapses(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = side_padding_repo(cx);
+    let g = region_of(&root, &cx, |k| matches!(k, side::RegionKind::GitHistory { .. }));
+    let line = divider_point(&root, &cx, g.first);
+    press(&mut cx, line, 1);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.side_dragging()),
+        "a press on the line starts the divider drag"
+    );
+    release(&mut cx, line);
+    cx.run_until_parked();
+    assert!(
+        !root.read_with(&cx, |r, _| r.app.git_history.collapsed()),
+        "and does not toggle"
+    );
+    // The band's upper half overflows into the list above: it takes the press too.
+    let above = line - point(gpui::px(0.), gpui::px(crate::style::SASH_GRAB / 2. - 1.));
+    press(&mut cx, above, 1);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.side_dragging()),
+        "a press in the band's upper half starts the drag, not a list row's click"
+    );
+    release(&mut cx, above);
+    cx.run_until_parked();
+    // `target_at` agrees, 1 px above the line (inside the region above) for both sections.
+    let s = side_state(&root, &cx);
+    let file = region_of(&root, &cx, |k| matches!(k, side::RegionKind::FileHistory { .. }));
+    let above = |n: usize| {
+        let at = divider_point(&root, &cx, n);
+        s.layout.target_at(at - point(gpui::px(0.), gpui::px(1.)), &s)
+    };
+    assert_eq!(above(g.first), jed::gui::MouseTarget::HistoryDivider);
+    assert_eq!(above(file.first), jed::gui::MouseTarget::FileHistoryDivider);
+    let below = line + point(gpui::px(0.), gpui::px(crate::style::SASH_GRAB / 2. + 1.));
+    click_at(&mut cx, below);
+    assert!(
+        root.read_with(&cx, |r, _| r.app.git_history.collapsed()),
+        "just below the band is the header"
+    );
+}
+
+/// The first history row is directly under the 22 px header, with no divider row between.
+#[gpui::test]
+fn gui_side_padding_the_first_history_row_is_under_the_header(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = side_padding_repo(cx);
+    let g = region_of(&root, &cx, |k| matches!(k, side::RegionKind::GitHistory { .. }));
+    let s = side_state(&root, &cx);
+    let top = s.layout.body_top + gpui::px(ROW_H * g.first as f32);
+    let x = s.layout.left + gpui::px(40.);
+    let at = |dy: f32| s.layout.target_at(point(x, top + gpui::px(dy)), &s);
+    assert_eq!(at(ROW_H - 1.), jed::gui::MouseTarget::HistoryHeader);
+    assert_eq!(at(ROW_H + 1.), jed::gui::MouseTarget::HistoryRow(0));
+    let h = root.update(&mut cx, |r, _| r.app.side_explorer(s.layout.rows).history.unwrap());
+    assert_eq!(h.list_rows(), g.rows - 1, "the divider's row went to the list");
+}
+
+/// With the list scrolled by a fraction of a row, a row's hit test follows where it is painted:
+/// the first row's visible part is the top `ROW_H - shift` px of the list.
+#[gpui::test]
+fn gui_side_padding_a_pixel_scrolled_row_is_hit_where_it_is_painted(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = side_padding_repo(cx);
+    let g = region_of(&root, &cx, |k| matches!(k, side::RegionKind::GitHistory { .. }));
+    let at = row_point(&root, &cx, g.first + 3);
+    root.update_in(&mut cx, |r, _, cx| r.side_wheel(0., -0.5, at, cx));
+    cx.run_until_parked();
+    let g = region_of(&root, &cx, |k| matches!(k, side::RegionKind::GitHistory { .. }));
+    let side::RegionKind::GitHistory { top, shift, .. } = g.kind else {
+        unreachable!()
+    };
+    assert!(shift > 0, "the wheel scrolled by a fraction of a row");
+    let s = side_state(&root, &cx);
+    let list = s.layout.body_top + gpui::px(ROW_H * (g.first + 1) as f32);
+    let x = s.layout.left + gpui::px(40.);
+    let at = |dy: f32| s.layout.target_at(point(x, list + gpui::px(dy)), &s);
+    let shift = f32::from(shift);
+    assert_eq!(
+        at(0.),
+        jed::gui::MouseTarget::HistoryRow(top),
+        "the row's visible part is at the list's top"
+    );
+    assert_eq!(at(ROW_H - shift - 1.), jed::gui::MouseTarget::HistoryRow(top));
+    assert_eq!(at(ROW_H - shift + 1.), jed::gui::MouseTarget::HistoryRow(top + 1));
+    // The painted rows agree: a real click (routed by the drawn row's own listener) just under
+    // the first drawn row's bottom opens the second commit, not the unshifted grid's first.
+    assert_eq!(top, 0, "the test expects the newest commit first");
+    click_at(&mut cx, point(x, list + gpui::px(ROW_H - shift + 1.)));
+    // The commit's text loads in the background: settle on the commit expected.
+    until(&root, &mut cx, |a| {
+        a.active_buffer()
+            .is_some_and(|b| b.rope.to_string().contains("commit 58"))
+    });
+    let text = root.update(&mut cx, |r, _| r.app.active_buffer().unwrap().rope.to_string());
+    assert!(
+        !text.contains("commit 59"),
+        "not the unshifted grid's first row: {text}"
+    );
+}
+
+/// A divider drag lands the section's top on the row boundary nearest the pointer: a press on
+/// the line changes nothing, and dragging to a boundary sets the height to match.
+#[gpui::test]
+fn gui_side_padding_a_divider_drag_lands_on_the_boundary_under_the_pointer(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = side_padding_repo(cx);
+    let g = region_of(&root, &cx, |k| matches!(k, side::RegionKind::GitHistory { .. }));
+    let line = divider_point(&root, &cx, g.first);
+    let drag_to = |cx: &mut VisualTestContext, to: Point<Pixels>| {
+        press(cx, line, 1);
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+        release(cx, to);
+        cx.run_until_parked();
+    };
+    // A few px either side of the line: no change.
+    drag_to(&mut cx, line + point(gpui::px(0.), gpui::px(3.)));
+    assert_eq!(
+        region_of(&root, &cx, |k| matches!(k, side::RegionKind::GitHistory { .. })).rows,
+        g.rows
+    );
+    drag_to(&mut cx, line - point(gpui::px(0.), gpui::px(3.)));
+    assert_eq!(
+        region_of(&root, &cx, |k| matches!(k, side::RegionKind::GitHistory { .. })).rows,
+        g.rows
+    );
+    // Three rows up (a little short of the boundary): the section grew by three rows.
+    drag_to(&mut cx, line - point(gpui::px(0.), gpui::px(ROW_H * 3. - 4.)));
+    let after = region_of(&root, &cx, |k| matches!(k, side::RegionKind::GitHistory { .. }));
+    assert_eq!(after.rows, g.rows + 3);
+    assert_eq!(after.first, g.first - 3, "its top edge is where the pointer was");
+}
+
+/// A collapsed history section is just its header: no blank row under it, and the row its divider
+/// would have taken goes to the tree above.
+#[gpui::test]
+fn gui_side_padding_a_collapsed_history_section_is_one_row(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = side_padding_repo(cx);
+    let is_git = |k: &side::RegionKind| matches!(k, side::RegionKind::GitHistory { .. });
+    let is_tree = |k: &side::RegionKind| matches!(k, side::RegionKind::Tree { .. });
+    let (tree, git) = (region_of(&root, &cx, is_tree), region_of(&root, &cx, is_git));
+    let at = row_point(&root, &cx, git.first);
+    click_at(&mut cx, at);
+    assert!(root.read_with(&cx, |r, _| r.app.git_history.collapsed()));
+    let (tree_after, git_after) = (region_of(&root, &cx, is_tree), region_of(&root, &cx, is_git));
+    assert_eq!(git_after.rows, 1, "just the header");
+    let file = region_of(&root, &cx, |k| matches!(k, side::RegionKind::FileHistory { .. }));
+    assert_eq!(
+        tree_after.rows,
+        side_state(&root, &cx).layout.rows - file.rows - 1,
+        "the tree has every row but File History's and the header"
+    );
+    assert!(
+        tree_after.rows > tree.rows,
+        "the collapsed section's rows went to the tree"
+    );
+    assert_eq!(
+        git_after.first + git_after.rows,
+        side_state(&root, &cx).layout.rows,
+        "the header is the panel's last row"
+    );
+    // The header is still the toggle: a click on its row opens the section again.
+    let at = row_point(&root, &cx, git_after.first);
+    click_at(&mut cx, at);
+    assert!(!root.read_with(&cx, |r, _| r.app.git_history.collapsed()));
+    assert_eq!(region_of(&root, &cx, is_git).rows, git.rows);
+}
+
+/// Dragging File History's divider with Git History collapsed under it still lands on the row
+/// under the pointer (the drag counts in the core's rows, where a collapsed section is two).
+#[gpui::test]
+fn gui_side_padding_a_divider_drag_above_a_collapsed_section_lands_under_the_pointer(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = side_padding_repo(cx);
+    let is_git = |k: &side::RegionKind| matches!(k, side::RegionKind::GitHistory { .. });
+    let is_file = |k: &side::RegionKind| matches!(k, side::RegionKind::FileHistory { .. });
+    let git = region_of(&root, &cx, is_git);
+    let at = row_point(&root, &cx, git.first);
+    click_at(&mut cx, at);
+    assert!(root.read_with(&cx, |r, _| r.app.git_history.collapsed()));
+    let file = region_of(&root, &cx, is_file);
+    let line = divider_point(&root, &cx, file.first);
+    press(&mut cx, line, 1);
+    let to = line - point(gpui::px(0.), gpui::px(ROW_H * 3. - 4.));
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    release(&mut cx, to);
+    cx.run_until_parked();
+    let after = region_of(&root, &cx, is_file);
+    assert_eq!(after.first, file.first - 3, "its top edge is where the pointer was");
+    assert_eq!(after.rows, file.rows + 3);
+    assert_eq!(
+        region_of(&root, &cx, is_git).rows,
+        1,
+        "the collapsed header stays one row"
+    );
+}
+
+/// The painted bounds of the element selected `name` (see `InteractiveElement::debug_selector`).
+fn painted(_cx: &mut VisualTestContext, name: String) -> gpui::Bounds<Pixels> {
+    side::PAINTED
+        .with(|p| p.borrow().get(&name).copied())
+        .unwrap_or_else(|| panic!("{name} was painted"))
+}
+
+/// A nested tree row's name starts 8 px right of its parent's, as painted (`SIDE_INDENT`).
+#[gpui::test]
+fn gui_side_padding_a_nested_tree_row_is_indented_by_eight_px(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello");
+    until(&root, &mut cx, |a| a.explorer.row_count() == 2);
+    let at = row_point(&root, &cx, 0);
+    click_at(&mut cx, at);
+    until(&root, &mut cx, |a| a.explorer.row_count() == 3);
+    // Rows: sub (depth 0), sub/x.txt (depth 1), a.txt (depth 0).
+    let dir = painted(&mut cx, "explorer-name-0".into());
+    let nested = painted(&mut cx, "explorer-name-1".into());
+    let top = painted(&mut cx, "explorer-name-2".into());
+    assert_eq!(nested.left() - dir.left(), gpui::px(8.), "one level in");
+    assert_eq!(dir.left(), top.left(), "depth-0 names line up");
+}
+
+/// A row's trailing mark (the git letter) reaches into the scroll bar's track: the bar overlays
+/// the row instead of the row stopping short of it.
+#[gpui::test]
+fn gui_side_padding_a_rows_trailing_mark_reaches_under_the_scroll_bar(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = side_padding_repo_with(cx, true);
+    until(&root, &mut cx, |a| {
+        a.git
+            .status
+            .as_ref()
+            .is_some_and(|s| s.decoration(&s.repo.workdir.join("a.txt")).is_some())
+    });
+    cx.run_until_parked();
+    let s = side_state(&root, &cx);
+    let letter = painted(&mut cx, "explorer-letter-0".into());
+    let right = s.layout.left + s.layout.width;
+    let track = gpui::px(crate::style::SASH_W + crate::style::BAR_W);
+    assert!(letter.right() > right - track, "the letter ends under the bar's track");
+    assert!(right - letter.right() < track);
 }

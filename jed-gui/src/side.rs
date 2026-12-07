@@ -26,18 +26,9 @@ use crate::side_review::review_view;
 use crate::side_search::search_view;
 use crate::side_tools::tools_view;
 
-/// The activity bar's width and each icon's height.
-pub const ACTIVITY_W: f32 = 48.;
-/// The side panel's title row.
-pub const TITLE_H: f32 = 35.;
-/// The Explorer's section header row.
-pub const HEADER_H: f32 = 24.;
-/// Each list row.
-pub const ROW_H: f32 = 22.;
-/// The indent per tree level.
-const INDENT: f32 = 12.;
-/// The grab area of the panel's right edge.
-const SASH_W: f32 = 5.;
+// Every size is in `style.rs`'s side panel block; these are the ones other modules name.
+use crate::style::*;
+pub use crate::style::{ACTIVITY_W, HEADER_H, ROW_H, ROW_PR, TITLE_H};
 
 /// Where the side panel is, in window pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,9 +107,15 @@ impl SideLayout {
             .map_or((0, self.rows), |r| (r.first, r.rows));
         let body = rows.min(usize::from(u16::MAX));
         let row = self.body_row(p.y).unwrap_or(0).saturating_sub(first).min(body) as u16;
+        // The row boundary nearest `p`, for a history divider drag (the divider is a line on a
+        // boundary, not a row).
+        let near = ((f32::from(p.y - self.body_top) / ROW_H).round().max(0.) as usize)
+            .saturating_sub(first)
+            .min(body) as u16;
         SidePoint {
             width_px: self.width_px_at(p.x),
             to_bottom: body as u16 - row,
+            to_bottom_near: body as u16 - near,
             body: body as u16,
             ..SidePoint::default()
         }
@@ -144,6 +141,19 @@ impl SideLayout {
             SidePanel::Review => MouseTarget::SidePanel(SideHit::Review(None)),
             _ => MouseTarget::SidePanel(SideHit::Plain),
         };
+        // A history section's divider is the line on its header's top edge: the `SASH_GRAB` band
+        // straddling it (it reaches into the list above).
+        for region in state.regions.iter().flatten() {
+            let divider = match region.kind {
+                RegionKind::FileHistory { .. } => MouseTarget::FileHistoryDivider,
+                RegionKind::GitHistory { .. } => MouseTarget::HistoryDivider,
+                _ => continue,
+            };
+            let edge = self.body_top + px(ROW_H * region.first as f32);
+            if p.y >= edge - px(SASH_GRAB / 2.) && p.y < edge + px(SASH_GRAB / 2.) {
+                return divider;
+            }
+        }
         let Some(n) = self.body_row(p.y) else {
             return blank();
         };
@@ -156,7 +166,7 @@ impl SideLayout {
             // `p` counts from where the list's rows start in the region.
             let (skip, shift) = match region.kind {
                 RegionKind::Tree { shift, .. } | RegionKind::SearchList { shift } => (0, shift),
-                RegionKind::FileHistory { shift, .. } | RegionKind::GitHistory { shift, .. } if k >= 2 => (2, shift),
+                RegionKind::FileHistory { shift, .. } | RegionKind::GitHistory { shift, .. } if k >= 1 => (1, shift),
                 _ => (0, 0),
             };
             if shift > 0 {
@@ -173,19 +183,12 @@ impl SideLayout {
                 }
                 RegionKind::ReviewConv { .. } => blank(),
                 RegionKind::SearchList { .. } => search(Some(k)),
-                RegionKind::FileHistory { .. } | RegionKind::GitHistory { .. } if k == 0 => {
-                    if matches!(region.kind, RegionKind::FileHistory { .. }) {
-                        MouseTarget::FileHistoryDivider
-                    } else {
-                        MouseTarget::HistoryDivider
-                    }
+                RegionKind::FileHistory { .. } if k == 0 => MouseTarget::FileHistoryHeader,
+                RegionKind::GitHistory { .. } if k == 0 => MouseTarget::HistoryHeader,
+                RegionKind::FileHistory { top, len, .. } if top + k - 1 < len => {
+                    MouseTarget::FileHistoryRow(top + k - 1)
                 }
-                RegionKind::FileHistory { .. } if k == 1 => MouseTarget::FileHistoryHeader,
-                RegionKind::GitHistory { .. } if k == 1 => MouseTarget::HistoryHeader,
-                RegionKind::FileHistory { top, len, .. } if top + k - 2 < len => {
-                    MouseTarget::FileHistoryRow(top + k - 2)
-                }
-                RegionKind::GitHistory { top, len, .. } if top + k - 2 < len => MouseTarget::HistoryRow(top + k - 2),
+                RegionKind::GitHistory { top, len, .. } if top + k - 1 < len => MouseTarget::HistoryRow(top + k - 1),
                 RegionKind::FileHistory { .. } | RegionKind::GitHistory { .. } => blank(),
             };
         }
@@ -310,8 +313,16 @@ pub fn activity_bar(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .flex_none()
                 .size(px(ACTIVITY_W))
                 .text_color(fg)
-                .text_size(px(22.))
-                .child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(marker))
+                .text_size(px(ACTIVITY_ICON_TEXT))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(ACTIVITY_MARKER_W))
+                        .bg(marker),
+                )
                 .child(item.glyph)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -370,8 +381,8 @@ pub fn side_panel(
         buttons = buttons.child(
             div()
                 .id("scm-refresh")
-                .px(px(4.))
-                .text_size(px(14.))
+                .px(px(SIDE_ACTION_PAD))
+                .text_size(px(SIDE_ACTION_TEXT))
                 .text_color(colors(theme, &["sideBar", "scm.action"]).0)
                 .child("\u{21bb}")
                 .on_mouse_down(
@@ -396,8 +407,8 @@ pub fn side_panel(
         .justify_between()
         .flex_none()
         .h(px(TITLE_H))
-        .px(px(16.))
-        .text_size(px(11.))
+        .px(px(SIDE_PAD))
+        .text_size(px(SIDE_TEXT_CAPTION))
         .child(
             div()
                 .text_color(colors(theme, &["sideBar", "sideBar.title"]).0)
@@ -515,7 +526,15 @@ pub fn side_panel(
         .right_0()
         .w(px(SASH_W))
         .cursor_col_resize()
-        .child(div().absolute().right_0().top_0().bottom_0().w(px(1.)).bg(border))
+        .child(
+            div()
+                .absolute()
+                .right_0()
+                .top_0()
+                .bottom_0()
+                .w(px(SIDE_LINE))
+                .bg(border),
+        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|root, ev: &gpui::MouseDownEvent, window, cx| {
@@ -614,13 +633,6 @@ pub fn side_panel(
     (el.into_any_element(), state)
 }
 
-/// The width of a side list's scroll bar track.
-pub const BAR_W: f32 = 10.;
-/// The right padding of a list row: its content ends left of the scroll bar's track.
-pub const ROW_PR: f32 = BAR_W + SASH_W;
-// The track spans BAR_W from SASH_W off the panel's right edge: rows must end left of it.
-const _: () = assert!(ROW_PR >= SASH_W + BAR_W);
-
 /// A side list's scroll bar track in window pixels: where its target's rows are.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BarGeom {
@@ -637,8 +649,8 @@ impl Region {
     fn bar(&self, panel: SidePanel) -> Option<(ScrollTarget, usize, usize)> {
         let (target, skip) = match self.kind {
             RegionKind::Tree { .. } => (ScrollTarget::Side(panel), 0),
-            RegionKind::FileHistory { .. } => (ScrollTarget::FileHistory, 2),
-            RegionKind::GitHistory { .. } => (ScrollTarget::History, 2),
+            RegionKind::FileHistory { .. } => (ScrollTarget::FileHistory, 1),
+            RegionKind::GitHistory { .. } => (ScrollTarget::History, 1),
             RegionKind::Scm => (ScrollTarget::Side(SidePanel::SourceControl), 0),
             RegionKind::SearchList { .. } => (ScrollTarget::Side(SidePanel::Search), 0),
             RegionKind::Tools => (ScrollTarget::Side(SidePanel::Tools), 0),
@@ -678,11 +690,11 @@ pub(crate) fn thumb_element(theme: &Theme, bar: &SideBar) -> gpui::Div {
     let (fg, bg) = colors(theme, &[key]);
     div()
         .absolute()
-        .left(px(2.))
-        .right(px(2.))
+        .left(px(SIDE_THUMB_INSET))
+        .right(px(SIDE_THUMB_INSET))
         .top(px(f32::from(bar.start)))
         .h(px(f32::from(bar.len)))
-        .rounded(px(3.))
+        .rounded(px(SIDE_THUMB_RADIUS))
         .bg(bg.unwrap_or(fg))
 }
 
@@ -755,15 +767,17 @@ fn section_header(theme: &Theme, title: &str, marker: &str) -> impl IntoElement 
         .items_center()
         .flex_none()
         .h(px(HEADER_H))
-        .px(px(8.))
-        .text_size(px(11.))
+        .px(px(SIDE_PAD))
+        .text_size(px(SIDE_TEXT_CAPTION))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(colors(theme, &["sideBar", "sideBar.header"]).0)
         .child(format!("{marker} {title}"))
 }
 
-/// A history section (File History, Git History or the COMMITS pane): a draggable divider row, the
-/// collapsible header and the rows (or the note that replaces an empty list).
+/// A history section (File History, Git History or the COMMITS pane): the collapsible header and
+/// the rows (or the note that replaces an empty list). Its divider is no row of its own: a 1 px
+/// line on the header's top edge with a `SASH_GRAB` band straddling it (drawn from the section, so
+/// it overflows into the list above) that drags the section's height.
 fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &mut Context<Root>) -> AnyElement {
     let (divider, header) = if file {
         (MouseTarget::FileHistoryDivider, MouseTarget::FileHistoryHeader)
@@ -771,22 +785,15 @@ fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &m
         (MouseTarget::HistoryDivider, MouseTarget::HistoryHeader)
     };
     let border = colors(theme, &["sideBar.border"]).0;
-    let divider = div()
+    let line = div().absolute().left_0().right_0().top_0().h(px(SIDE_LINE)).bg(border);
+    let band = div()
         .id(("history-divider", usize::from(file)))
-        .relative()
-        .flex_none()
-        .w_full()
-        .h(px(ROW_H))
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(-SASH_GRAB / 2.))
+        .h(px(SASH_GRAB))
         .cursor_row_resize()
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(ROW_H / 2.))
-                .h(px(1.))
-                .bg(border),
-        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |root, ev: &gpui::MouseDownEvent, window, cx| {
@@ -812,8 +819,8 @@ fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &m
                 .flex()
                 .items_center()
                 .h_full()
-                .px(px(8.))
-                .text_size(px(11.))
+                .px(px(SIDE_PAD))
+                .text_size(px(SIDE_TEXT_CAPTION))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors(theme, &["sideBar", "sideBar.header"]).0)
                 .child(format!("{marker} {}", h.title)),
@@ -842,11 +849,11 @@ fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &m
     if let Some(note) = &h.note {
         list = list.child(
             div()
-                .px(px(12.))
+                .px(px(SIDE_PAD))
                 .h(px(ROW_H))
                 .flex()
                 .items_center()
-                .text_size(px(12.))
+                .text_size(px(SIDE_TEXT_SMALL))
                 .text_color(colors(theme, &["sideBar", "sideBar.dim"]).0)
                 .child(note.clone()),
         );
@@ -857,15 +864,16 @@ fn history_section(theme: &Theme, h: &SideHistory, file: bool, cols: u16, cx: &m
     }
     list = list.child(rows);
     div()
+        .relative()
         .flex()
         .flex_col()
         .flex_none()
         .w_full()
         .h(px(ROW_H * h.height as f32))
-        .overflow_hidden()
-        .child(divider)
         .child(header)
         .child(list)
+        .child(line)
+        .child(band)
         .into_any_element()
 }
 
@@ -900,10 +908,10 @@ fn history_row(
         .flex_none()
         .w_full()
         .h(px(ROW_H))
-        .pl(px(8.))
+        .pl(px(SIDE_PAD))
         .pr(px(ROW_PR))
-        .gap(px(6.))
-        .text_size(px(12.))
+        .gap(px(SIDE_GAP))
+        .text_size(px(SIDE_TEXT_SMALL))
         .text_color(fg);
     if let Some(bg) = bg {
         el = el.bg(bg);
@@ -988,8 +996,8 @@ fn scm_view(theme: &Theme, scm: SideScm, cols: u16, cx: &mut Context<Root>) -> A
         .items_center()
         .flex_none()
         .h(px(HEADER_H))
-        .px(px(8.))
-        .text_size(px(11.))
+        .px(px(SIDE_PAD))
+        .text_size(px(SIDE_TEXT_CAPTION))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(colors(theme, &["sideBar", "sideBar.header"]).0)
         .child(scm.branch.as_ref().map(|b| format!("\u{2387} {b}")).unwrap_or_default());
@@ -1003,9 +1011,11 @@ fn scm_view(theme: &Theme, scm: SideScm, cols: u16, cx: &mut Context<Root>) -> A
     if let Some(note) = scm.note {
         list = list.child(
             div()
-                .px(px(12.))
-                .py(px(4.))
-                .text_size(px(12.))
+                .px(px(SIDE_PAD))
+                .h(px(ROW_H))
+                .flex()
+                .items_center()
+                .text_size(px(SIDE_TEXT_SMALL))
                 .text_color(colors(theme, &["sideBar", "sideBar.dim"]).0)
                 .child(note),
         );
@@ -1041,10 +1051,10 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
         .flex_none()
         .w_full()
         .h(px(ROW_H))
-        .pl(px(8.))
+        .pl(px(SIDE_PAD))
         .pr(px(ROW_PR))
-        .gap(px(6.))
-        .text_size(px(13.))
+        .gap(px(SIDE_GAP))
+        .text_size(px(SIDE_TEXT))
         .text_color(fg);
     if let Some(bg) = bg {
         el = el.bg(bg);
@@ -1054,7 +1064,7 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
         div()
             .id((id, row.index))
             .flex_none()
-            .w(px(16.))
+            .w(px(SIDE_BUTTON_W))
             .text_center()
             .text_color(
                 colors(
@@ -1105,22 +1115,28 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
             let (badge_fg, badge_bg) = colors(theme, &["sideBar", "scm.count"]);
             let mut badge = div()
                 .flex_none()
-                .px(px(6.))
-                .text_size(px(11.))
+                .px(px(SIDE_BADGE_PAD))
+                .text_size(px(SIDE_TEXT_CAPTION))
                 .text_color(badge_fg)
                 .child(count.to_string());
             if let Some(b) = badge_bg {
                 badge = badge.bg(b);
             }
             let mut el = el
-                .child(div().flex_none().w(px(12.)).text_size(px(10.)).child(marker))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(SIDE_CHEVRON_W))
+                        .text_size(px(SIDE_CHEVRON_TEXT))
+                        .child(marker),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .font_weight(gpui::FontWeight::BOLD)
-                        .text_size(px(11.))
+                        .text_size(px(SIDE_TEXT_CAPTION))
                         .text_color(
                             colors(
                                 theme,
@@ -1159,12 +1175,12 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
             if *deleted {
                 name_el = name_el.line_through();
             }
-            let mut el = el.pl(px(26.)).child(name_el).child(
+            let mut el = el.pl(px(SIDE_SCM_FILE_PL)).child(name_el).child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(px(SIDE_TEXT_CAPTION))
                     .text_color(
                         colors(
                             theme,
@@ -1184,8 +1200,8 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
             el.child(
                 div()
                     .flex_none()
-                    .w(px(12.))
-                    .text_size(px(11.))
+                    .w(px(SIDE_CHEVRON_W))
+                    .text_size(px(SIDE_TEXT_CAPTION))
                     .text_color(colour)
                     .child(letter.to_string()),
             )
@@ -1228,6 +1244,36 @@ fn scm_row(theme: &Theme, row: &ScmRow, focused: bool, cx: &mut Context<Root>) -
     }))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Where the last frame painted each probed element of a side row (tests read it).
+    pub(crate) static PAINTED: std::cell::RefCell<std::collections::HashMap<String, gpui::Bounds<Pixels>>> =
+        Default::default();
+}
+
+/// `el`, recording its painted bounds under `"{what}-{index}"` in `PAINTED` (an absolute child
+/// spans it).
+#[cfg(test)]
+fn probe<E: ParentElement>(el: E, what: &'static str, index: usize) -> E {
+    let key = format!("{what}-{index}");
+    el.child(
+        gpui::canvas(
+            move |bounds, _, _| {
+                PAINTED.with(|p| p.borrow_mut().insert(key, bounds));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full(),
+    )
+}
+
+/// `el` as it is: only tests record where side rows were painted.
+#[cfg(not(test))]
+fn probe<E>(el: E, _what: &'static str, _index: usize) -> E {
+    el
+}
+
 /// One row: indent, chevron, name (or the rename field) and a changed file's git letter.
 fn explorer_row(theme: &Theme, row: &ExplorerRow, focused: bool, cx: &mut Context<Root>) -> impl IntoElement {
     let fill: &[&str] = if row.dropping {
@@ -1254,7 +1300,12 @@ fn explorer_row(theme: &Theme, row: &ExplorerRow, focused: bool, cx: &mut Contex
             .min_w_0()
             .child(FieldElement::new(field.clone(), "", field_colors(theme), focused))
             .into_any_element(),
-        None => div().flex_1().truncate().child(row.name.clone()).into_any_element(),
+        None => probe(
+            div().flex_1().truncate().child(row.name.clone()),
+            "explorer-name",
+            index,
+        )
+        .into_any_element(),
     };
     let mut el = div()
         .id(("explorer-row", index))
@@ -1263,18 +1314,31 @@ fn explorer_row(theme: &Theme, row: &ExplorerRow, focused: bool, cx: &mut Contex
         .flex_none()
         .w_full()
         .h(px(ROW_H))
-        .pl(px(8. + INDENT * row.depth as f32))
+        .pl(px(SIDE_PAD + SIDE_INDENT * row.depth as f32))
         .pr(px(ROW_PR))
-        .gap(px(4.))
-        .text_size(px(13.))
+        .gap(px(SIDE_GAP_TIGHT))
+        .text_size(px(SIDE_TEXT))
         .text_color(fg)
-        .child(div().flex_none().w(px(12.)).text_size(px(10.)).child(chevron))
+        .child(
+            div()
+                .flex_none()
+                .w(px(SIDE_CHEVRON_W))
+                .text_size(px(SIDE_CHEVRON_TEXT))
+                .child(chevron),
+        )
         .child(name);
     if let Some(bg) = bg {
         el = el.bg(bg);
     }
     if let Some(letter) = row.letter() {
-        el = el.child(div().flex_none().text_size(px(11.)).child(letter.to_string()));
+        el = el.child(probe(
+            div()
+                .flex_none()
+                .text_size(px(SIDE_TEXT_CAPTION))
+                .child(letter.to_string()),
+            "explorer-letter",
+            index,
+        ));
     }
     el.on_mouse_down(
         MouseButton::Left,
@@ -1403,12 +1467,12 @@ mod tests {
             layout.target_at(gpui::point(px(100.), px(59. + ROW_H - 9.)), &state),
             MouseTarget::ExplorerRow(6)
         );
-        // A history's divider and header don't shift; its rows do.
+        // A history's divider line and header don't shift; its rows do.
         assert_eq!(at(10.), MouseTarget::HistoryDivider);
-        assert_eq!(at(11.), MouseTarget::HistoryHeader);
-        assert_eq!(at(12.), MouseTarget::HistoryRow(2));
+        assert_eq!(at(10.5), MouseTarget::HistoryHeader);
+        assert_eq!(at(11.), MouseTarget::HistoryRow(2));
         assert_eq!(
-            layout.target_at(gpui::point(px(100.), px(59. + ROW_H * 13. - 9.)), &state),
+            layout.target_at(gpui::point(px(100.), px(59. + ROW_H * 12. - 9.)), &state),
             MouseTarget::HistoryRow(3)
         );
     }
@@ -1452,21 +1516,36 @@ mod tests {
                 None,
             ],
         };
-        let at = |n: f32| layout.target_at(gpui::point(px(100.), px(59. + ROW_H * n + 1.)), &state);
+        let at = |n: f32| layout.target_at(gpui::point(px(100.), px(59. + ROW_H * n + 5.)), &state);
         assert_eq!(at(3.), MouseTarget::ExplorerRow(3));
         assert_eq!(
             at(4.),
             MouseTarget::SidePanel(SideHit::Plain),
             "below the tree's last row"
         );
-        assert_eq!(at(10.), MouseTarget::FileHistoryDivider);
-        assert_eq!(at(11.), MouseTarget::FileHistoryHeader);
-        assert_eq!(at(12.), MouseTarget::FileHistoryRow(0));
-        assert_eq!(at(13.), MouseTarget::SidePanel(SideHit::Plain), "past the entries");
-        assert_eq!(at(14.), MouseTarget::HistoryDivider);
-        assert_eq!(at(15.), MouseTarget::HistoryHeader);
-        assert_eq!(at(16.), MouseTarget::HistoryRow(3), "the list's top is added");
-        assert_eq!(at(19.), MouseTarget::HistoryRow(6));
+        assert_eq!(at(10.), MouseTarget::FileHistoryHeader);
+        assert_eq!(
+            at(11.),
+            MouseTarget::FileHistoryRow(0),
+            "the list starts right under the header"
+        );
+        assert_eq!(at(12.), MouseTarget::SidePanel(SideHit::Plain), "past the entries");
+        assert_eq!(at(14.), MouseTarget::HistoryHeader);
+        assert_eq!(at(15.), MouseTarget::HistoryRow(3), "the list's top is added");
+        assert_eq!(at(19.), MouseTarget::HistoryRow(7));
+        // The divider is the SASH_GRAB band on the header's top edge, half of it above.
+        let y = |dy: f32| layout.target_at(gpui::point(px(100.), px(59. + ROW_H * 14. + dy)), &state);
+        assert_eq!(y(-2.), MouseTarget::HistoryDivider);
+        assert_eq!(y(0.), MouseTarget::HistoryDivider);
+        assert_eq!(y(1.9), MouseTarget::HistoryDivider);
+        assert_eq!(y(2.), MouseTarget::HistoryHeader);
+        assert_eq!(y(-2.1), MouseTarget::SidePanel(SideHit::Plain), "the list above");
+        // File History's divider likewise, with its upper half over the tree's last row.
+        let f = |dy: f32| layout.target_at(gpui::point(px(100.), px(59. + ROW_H * 10. + dy)), &state);
+        assert_eq!(f(-1.), MouseTarget::FileHistoryDivider, "1 px above the top edge");
+        assert_eq!(f(0.), MouseTarget::FileHistoryDivider);
+        assert_eq!(f(2.), MouseTarget::FileHistoryHeader);
+        assert_eq!(y(-1.), MouseTarget::HistoryDivider, "1 px above the top edge");
     }
 
     #[test]
@@ -1587,17 +1666,28 @@ mod tests {
                     rows: 6,
                     kind: RegionKind::ReviewBody,
                 }),
-                None,
+                Some(Region {
+                    first: 20,
+                    rows: 5,
+                    kind: RegionKind::GitHistory {
+                        top: 0,
+                        len: 9,
+                        shift: 0,
+                    },
+                }),
                 None,
                 None,
             ],
         };
         let bars = state.bars();
-        assert_eq!(bars.len(), 2, "the review body has no bar of its own");
+        assert_eq!(bars.len(), 3, "the review body has no bar of its own");
+        assert_eq!(bars[2].target, ScrollTarget::History);
+        assert_eq!(bars[2].top, px(59. + ROW_H * 21.), "under the header row");
+        assert_eq!(bars[2].len, (ROW_H * 4.) as u16);
         assert_eq!((bars[0].top, bars[0].len), (px(59.), (ROW_H * 10.) as u16));
         assert_eq!(bars[1].target, ScrollTarget::FileHistory);
-        assert_eq!(bars[1].top, px(59. + ROW_H * 12.), "under the divider and header rows");
-        assert_eq!(bars[1].len, (ROW_H * 2.) as u16);
+        assert_eq!(bars[1].top, px(59. + ROW_H * 11.), "under the header row");
+        assert_eq!(bars[1].len, (ROW_H * 3.) as u16);
         // A review divider drag measures from the review body's rows.
         let p = layout.point_at(gpui::point(px(100.), px(59. + ROW_H * 16.5)), &state);
         assert_eq!((p.body, p.to_bottom), (6, 4));

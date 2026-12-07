@@ -316,6 +316,7 @@ async fn repo_app() -> (tempfile::TempDir, App) {
 fn at(to_bottom: u16, body: u16) -> SidePoint {
     SidePoint {
         to_bottom,
+        to_bottom_near: to_bottom,
         body,
         ..SidePoint::default()
     }

@@ -15,13 +15,8 @@ use jed::gui::{
 };
 
 use crate::root::Root;
-use crate::side::{ROW_H, ROW_PR, colors, painted};
-
-/// The submit buttons' text size, padding and gap, and their rows' side padding.
-const BUTTON_TEXT: f32 = 12.;
-const BUTTON_PAD: f32 = 6.;
-const BUTTON_GAP: f32 = 6.;
-const BUTTON_ROW_PAD: f32 = 8.;
+use crate::side::{colors, painted};
+use crate::style::*;
 
 /// A submit button flowed onto its row: its index in `BUTTONS`, and its left edge (from the
 /// panel's) and width as `review_view` paints it.
@@ -37,7 +32,7 @@ pub struct FlowButton {
 /// core keeps for them (`App::side_review`).
 pub fn button_flow(window: &Window, width: Pixels) -> Vec<Vec<FlowButton>> {
     let font = window.text_style().font();
-    let room = width - px(2. * BUTTON_ROW_PAD);
+    let room = width - px(2. * SIDE_BUTTON_ROW_PAD);
     let mut rows: Vec<Vec<FlowButton>> = Vec::new();
     let mut x = px(0.);
     for (i, (label, _)) in BUTTONS.iter().enumerate() {
@@ -53,17 +48,17 @@ pub fn button_flow(window: &Window, width: Pixels) -> Vec<Vec<FlowButton>> {
         let shaped =
             window
                 .text_system()
-                .shape_line(SharedString::from(text.to_string()), px(BUTTON_TEXT), &[run], None);
-        let w = shaped.width() + px(2. * BUTTON_PAD);
+                .shape_line(SharedString::from(text.to_string()), px(SIDE_BUTTON_TEXT), &[run], None);
+        let w = shaped.width() + px(2. * SIDE_BUTTON_PAD);
         let at = |x: Pixels| FlowButton {
             index: i,
-            x: px(BUTTON_ROW_PAD) + x,
+            x: px(SIDE_BUTTON_ROW_PAD) + x,
             width: w,
         };
         match rows.last_mut() {
-            Some(row) if x + px(BUTTON_GAP) + w <= room => {
-                row.push(at(x + px(BUTTON_GAP)));
-                x += px(BUTTON_GAP) + w;
+            Some(row) if x + px(SIDE_BUTTON_GAP) + w <= room => {
+                row.push(at(x + px(SIDE_BUTTON_GAP)));
+                x += px(SIDE_BUTTON_GAP) + w;
             }
             _ => {
                 rows.push(vec![at(px(0.))]);
@@ -96,9 +91,9 @@ fn row(theme: &Theme, keys: &[&str], h: usize) -> Div {
             .flex_none()
             .w_full()
             .h(px(ROW_H * h as f32))
-            .px(px(8.))
-            .gap(px(6.))
-            .text_size(px(13.))
+            .px(px(SIDE_PAD))
+            .gap(px(SIDE_GAP))
+            .text_size(px(SIDE_TEXT))
             .overflow_hidden(),
         colors(theme, keys),
     )
@@ -153,7 +148,7 @@ pub fn review_view(theme: &Theme, r: SideReview, flow: &[Vec<FlowButton>], cx: &
         let header = row(theme, &[keys, &["sideBar.header"]].concat(), 1)
             .id("review-files-header")
             .font_weight(gpui::FontWeight::BOLD)
-            .text_size(px(11.))
+            .text_size(px(SIDE_TEXT_CAPTION))
             .child(files.header.trim_start().to_string());
         body = body.child(pressable(header, part(ReviewPart::FilesHeader), cx));
         for (i, e) in files.error.iter().enumerate() {
@@ -178,14 +173,14 @@ pub fn review_view(theme: &Theme, r: SideReview, flow: &[Vec<FlowButton>], cx: &
                 .child(
                     div()
                         .flex_none()
-                        .w(px(12.))
+                        .w(px(SIDE_CHEVRON_W))
                         .text_color(with("review.viewed"))
                         .child(if f.viewed { "\u{2713}" } else { "" }),
                 )
                 .child(
                     div()
                         .flex_none()
-                        .w(px(10.))
+                        .w(px(SIDE_REVIEW_MARK_W))
                         .text_color(with(f.status_key))
                         .child(f.status.to_string()),
                 )
@@ -194,7 +189,7 @@ pub fn review_view(theme: &Theme, r: SideReview, flow: &[Vec<FlowButton>], cx: &
                 el = el.child(
                     div()
                         .flex_none()
-                        .text_size(px(11.))
+                        .text_size(px(SIDE_TEXT_CAPTION))
                         .text_color(with("review.added"))
                         .child(format!("+{}", f.additions)),
                 );
@@ -203,7 +198,7 @@ pub fn review_view(theme: &Theme, r: SideReview, flow: &[Vec<FlowButton>], cx: &
                 el = el.child(
                     div()
                         .flex_none()
-                        .text_size(px(11.))
+                        .text_size(px(SIDE_TEXT_CAPTION))
                         .text_color(with("review.deleted"))
                         .child(format!("-{}", f.deletions)),
                 );
@@ -223,7 +218,7 @@ pub fn review_view(theme: &Theme, r: SideReview, flow: &[Vec<FlowButton>], cx: &
         let header = row(theme, &["sideBar", "sideBar.header"], 1)
             .id("review-conv-header")
             .font_weight(gpui::FontWeight::BOLD)
-            .text_size(px(11.))
+            .text_size(px(SIDE_TEXT_CAPTION))
             .child(c.header.trim_start().to_string());
         body = body.child(pressable(header, part(ReviewPart::ConvHeader), cx));
         let mut used = 2;
@@ -256,7 +251,7 @@ pub fn review_view(theme: &Theme, r: SideReview, flow: &[Vec<FlowButton>], cx: &
         let header = row(theme, &["sideBar", "sideBar.header"], 1)
             .id("review-pending-header")
             .font_weight(gpui::FontWeight::BOLD)
-            .text_size(px(11.))
+            .text_size(px(SIDE_TEXT_CAPTION))
             .child(p.header.trim_start().to_string());
         body = body.child(pressable(header, part(ReviewPart::PendingHeader), cx));
         // The buttons on the rows the GUI flowed them onto, in the rows the core kept for them.
@@ -273,8 +268,8 @@ pub fn review_view(theme: &Theme, r: SideReview, flow: &[Vec<FlowButton>], cx: &
                 .items_center()
                 .flex_none()
                 .h(px(ROW_H))
-                .px(px(BUTTON_ROW_PAD))
-                .gap(px(BUTTON_GAP));
+                .px(px(SIDE_BUTTON_ROW_PAD))
+                .gap(px(SIDE_BUTTON_GAP));
             for &FlowButton { index: j, .. } in row {
                 let Some((label, command)) = p.buttons.get(j) else {
                     continue;
@@ -289,11 +284,11 @@ pub fn review_view(theme: &Theme, r: SideReview, flow: &[Vec<FlowButton>], cx: &
                         .id(("review-button", k * 8 + j))
                         .flex_none()
                         .whitespace_nowrap()
-                        .text_size(px(BUTTON_TEXT))
+                        .text_size(px(SIDE_BUTTON_TEXT))
                         .child(label.trim().to_string()),
                     colors(theme, &[key]),
                 )
-                .px(px(BUTTON_PAD));
+                .px(px(SIDE_BUTTON_PAD));
                 line = line.child(pressable(button, part(ReviewPart::Button(*command)), cx));
             }
             block = block.child(line);
@@ -325,7 +320,7 @@ fn divider(theme: &Theme, id: &'static str) -> gpui::Stateful<Div> {
         .flex_none()
         .w_full()
         .h(px(ROW_H))
-        .child(div().w_full().h(px(1.)).bg(line))
+        .child(div().w_full().h(px(SIDE_LINE)).bg(line))
 }
 
 /// One line above FILES.
@@ -383,11 +378,11 @@ fn conv_row(
         .flex()
         .items_center()
         .h(px(ROW_H))
-        .gap(px(6.))
+        .gap(px(SIDE_GAP))
         .child(
             div()
                 .flex_none()
-                .w(px(10.))
+                .w(px(SIDE_REVIEW_MARK_W))
                 .text_color(with(item.glyph_key))
                 .child(item.glyph),
         )
@@ -403,16 +398,16 @@ fn conv_row(
         first = first.child(
             div()
                 .flex_none()
-                .text_size(px(11.))
+                .text_size(px(SIDE_TEXT_CAPTION))
                 .text_color(with("sideBar.dim"))
                 .child(item.tag.clone()),
         );
     }
     let second = div()
         .h(px(ROW_H))
-        .pl(px(16.))
+        .pl(px(SIDE_REVIEW_INDENT))
         .truncate()
-        .text_size(px(12.))
+        .text_size(px(SIDE_TEXT_SMALL))
         .text_color(with("sideBar.dim"))
         .child(item.first.clone());
     let el = painted(
@@ -423,8 +418,8 @@ fn conv_row(
             .flex_none()
             .w_full()
             .h(px(ROW_H * 2.))
-            .px(px(8.))
-            .text_size(px(13.))
+            .px(px(SIDE_PAD))
+            .text_size(px(SIDE_TEXT))
             .overflow_hidden(),
         colors(theme, keys),
     )
@@ -455,7 +450,7 @@ fn draft_row(
         .child(
             div()
                 .flex_none()
-                .w(px(10.))
+                .w(px(SIDE_REVIEW_MARK_W))
                 .text_color(with("review.unresolved"))
                 .child("\u{25cf}"),
         )
@@ -465,7 +460,7 @@ fn draft_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.))
+                .text_size(px(SIDE_TEXT_SMALL))
                 .text_color(status)
                 .child(d.status.clone()),
         );

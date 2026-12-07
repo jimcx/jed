@@ -113,15 +113,16 @@ pub struct HistoryRow {
     pub cells: HistoryCells,
 }
 
-/// One history section as a frontend draws it: a divider row, a header row and `height - 2` list
-/// rows (none while collapsed).
+/// One history section as the GUI draws it: a header row and `height - 1` list rows (none while
+/// collapsed). The divider row of `side_sections::split`'s count has no height of its own there
+/// (a 1 px line on the header's top edge): its row goes to the list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SideHistory {
     pub title: &'static str,
     pub collapsed: bool,
     /// The list has the keyboard (the selection shows in its active colour).
     pub focused: bool,
-    /// The rows the section occupies, divider and header included.
+    /// The rows the section occupies, header included (and the divider's row, given to the list).
     pub height: usize,
     /// The list's first row.
     pub top: usize,
@@ -142,7 +143,7 @@ impl SideHistory {
         if self.collapsed {
             0
         } else {
-            self.height.saturating_sub(2)
+            self.height.saturating_sub(1)
         }
     }
 }

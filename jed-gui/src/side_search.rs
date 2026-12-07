@@ -15,10 +15,8 @@ use jed::gui::{
 
 use crate::field::{FieldElement, Fields};
 use crate::root::Root;
-use crate::side::{ROW_H, ROW_PR, colors, field_colors};
-
-/// The width of the toggles' block (and of Replace All, which stands where they do).
-const TOGGLES_W: f32 = 4. * 22. + 20.;
+use crate::side::{colors, field_colors};
+use crate::style::*;
 
 fn search_target(part: SearchPart, list_row: Option<usize>, row: Option<SearchRowKey>) -> MouseTarget {
     MouseTarget::SidePanel(SideHit::Search(Some(SearchPoint { part, list_row, row })))
@@ -38,7 +36,7 @@ fn button(
         .flex_none()
         .w(px(w))
         .text_center()
-        .text_size(px(11.))
+        .text_size(px(SIDE_TEXT_CAPTION))
         .text_color(color)
         .child(label)
         .on_mouse_down(
@@ -99,8 +97,8 @@ fn header_row() -> gpui::Div {
         .flex_none()
         .w_full()
         .h(px(ROW_H))
-        .px(px(8.))
-        .gap(px(4.))
+        .px(px(SIDE_PAD))
+        .gap(px(SIDE_GAP_TIGHT))
 }
 
 /// A line of text in the header (a message or the summary).
@@ -109,10 +107,10 @@ fn note(text: &str, color: Hsla) -> impl IntoElement {
         .flex_none()
         .w_full()
         .h(px(ROW_H))
-        .px(px(12.))
+        .px(px(SIDE_PAD))
         .flex()
         .items_center()
-        .text_size(px(12.))
+        .text_size(px(SIDE_TEXT_SMALL))
         .text_color(color)
         .truncate()
         .child(text.to_string())
@@ -127,8 +125,8 @@ pub fn search_view(theme: &Theme, search: SideSearch, fields: &Fields, cx: &mut 
     let chevron = div()
         .id("search-replace-toggle")
         .flex_none()
-        .w(px(12.))
-        .text_size(px(10.))
+        .w(px(SIDE_CHEVRON_W))
+        .text_size(px(SIDE_CHEVRON_TEXT))
         .text_color(colors(theme, &["sideBar", "search.chevron"]).0)
         .child(if search.replacing { "\u{25be}" } else { "\u{25b8}" })
         .on_mouse_down(
@@ -145,7 +143,7 @@ pub fn search_view(theme: &Theme, search: SideSearch, fields: &Fields, cx: &mut 
                 cx.stop_propagation();
             }),
         );
-    let mut toggles = div().flex().flex_none().w(px(TOGGLES_W));
+    let mut toggles = div().flex().flex_none().w(px(SIDE_TOGGLES_W));
     let commands = [
         SearchCommand::ToggleCase,
         SearchCommand::ToggleWholeWord,
@@ -160,7 +158,7 @@ pub fn search_view(theme: &Theme, search: SideSearch, fields: &Fields, cx: &mut 
             TOGGLES[i],
             color,
             SearchPart::Toggle(commands[i]),
-            22.,
+            SIDE_TOGGLE_W,
             cx,
         ));
     }
@@ -169,7 +167,7 @@ pub fn search_view(theme: &Theme, search: SideSearch, fields: &Fields, cx: &mut 
         "\u{2026}",
         colors(theme, &["sideBar", key(search.details_lit)]).0,
         SearchPart::Details,
-        20.,
+        SIDE_DETAILS_W,
         cx,
     ));
     body = body.child(
@@ -182,14 +180,14 @@ pub fn search_view(theme: &Theme, search: SideSearch, fields: &Fields, cx: &mut 
         let action = colors(theme, &["sideBar", "search.action"]).0;
         body = body.child(
             header_row()
-                .child(div().flex_none().w(px(12.)))
+                .child(div().flex_none().w(px(SIDE_CHEVRON_W)))
                 .child(input(theme, &search, SearchInput::Replace, fields, cx))
-                .child(div().flex_none().w(px(TOGGLES_W)).flex().child(button(
+                .child(div().flex_none().w(px(SIDE_TOGGLES_W)).flex().child(button(
                     "search-replace-all",
                     REPLACE_ALL,
                     action,
                     SearchPart::ReplaceAll,
-                    52.,
+                    SIDE_REPLACE_ALL_W,
                     cx,
                 ))),
         );
@@ -198,7 +196,7 @@ pub fn search_view(theme: &Theme, search: SideSearch, fields: &Fields, cx: &mut 
         for which in [SearchInput::Include, SearchInput::Exclude] {
             body = body.child(
                 header_row()
-                    .child(div().flex_none().w(px(12.)))
+                    .child(div().flex_none().w(px(SIDE_CHEVRON_W)))
                     .child(input(theme, &search, which, fields, cx)),
             );
         }
@@ -260,8 +258,8 @@ fn result_row(
         .w_full()
         .h(px(ROW_H))
         .pr(px(ROW_PR))
-        .gap(px(6.))
-        .text_size(px(13.))
+        .gap(px(SIDE_GAP))
+        .text_size(px(SIDE_TEXT))
         .text_color(fg)
         .overflow_hidden();
     if let Some(bg) = bg {
@@ -276,13 +274,13 @@ fn result_row(
         } => {
             let path = row.key.0.clone();
             el = el
-                .pl(px(6.))
+                .pl(px(SIDE_FILE_PL))
                 .child(
                     div()
                         .id(("search-chevron", list_row))
                         .flex_none()
-                        .w(px(14.))
-                        .text_size(px(10.))
+                        .w(px(SIDE_MARK_W))
+                        .text_size(px(SIDE_CHEVRON_TEXT))
                         .text_color(with("search.chevron"))
                         .child(if *collapsed { "\u{25b8}" } else { "\u{25be}" })
                         .on_mouse_down(MouseButton::Left, {
@@ -311,14 +309,14 @@ fn result_row(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.))
+                        .text_size(px(SIDE_TEXT_SMALL))
                         .text_color(with("sideBar.dim"))
                         .child(dir.clone()),
                 )
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.))
+                        .text_size(px(SIDE_TEXT_CAPTION))
                         .text_color(with("search.count"))
                         .child(count.clone()),
                 );
@@ -337,7 +335,7 @@ fn result_row(
                     color: Some(color),
                     background_color: background,
                     strikethrough: (kind == PieceKind::Removed).then_some(StrikethroughStyle {
-                        thickness: px(1.),
+                        thickness: px(SIDE_LINE),
                         color: Some(color),
                     }),
                     ..HighlightStyle::default()
@@ -353,7 +351,7 @@ fn result_row(
                     highlights.push((start..text.len(), style));
                 }
             }
-            el = el.pl(px(24.)).child(
+            el = el.pl(px(SIDE_MATCH_PL)).child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -370,7 +368,7 @@ fn result_row(
             div()
                 .id((id, list_row))
                 .flex_none()
-                .w(px(16.))
+                .w(px(SIDE_BUTTON_W))
                 .text_center()
                 .text_color(action)
                 .child(glyph)

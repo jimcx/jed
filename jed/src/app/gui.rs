@@ -57,7 +57,7 @@ use crate::scrollbar::{Scroll, Scrollable};
 use crate::scrollbar_rows::{BarPlace, BarView, GroupBarViews, GroupBars, MarksView, PxThumb};
 use crate::search_rows::{self, SideSearch, field_text, result_rows};
 use crate::selection::{Selection, Selections};
-use crate::side_sections::split;
+use crate::side_sections::{Section, split};
 use crate::status_rows::{self, StatusView};
 
 use crate::tasks::TerminalScroll;
@@ -2026,6 +2026,9 @@ pub struct SidePoint {
     pub width_px: u16,
     /// Body rows from the pointer's row to the panel's bottom.
     pub to_bottom: u16,
+    /// The same counted from the row boundary nearest the pointer (a history divider drag: the
+    /// divider is a line on a boundary, so the section's top follows it).
+    pub to_bottom_near: u16,
     /// The body's rows.
     pub body: u16,
     /// A text field drag's offset in the field's text (byte).
@@ -2034,6 +2037,32 @@ pub struct SidePoint {
     /// units: [`App::side_bar`] and [`App::side_bar_point`] are asked in the same ones).
     pub bar_along: i32,
     pub bar_len: u16,
+}
+
+/// `side_sections::split` for the GUI, which gives a section's divider row no height: a collapsed
+/// section is just its header (1 row), and the row it frees goes to the tree (the list above).
+fn gui_split(body: usize, sections: &[Section]) -> (u16, Vec<u16>) {
+    let (mut tree, mut heights) = split(body.min(usize::from(u16::MAX)) as u16, sections);
+    for (h, s) in heights.iter_mut().zip(sections) {
+        if s.collapsed && *h >= 2 {
+            *h -= 1;
+            tree += 1;
+        }
+    }
+    (tree, heights)
+}
+
+/// A history divider drag's `to_bottom` (the GUI's rows) in `split`'s rows, which `drag_side_section`
+/// counts in: each collapsed section from the dragged one down is a row taller there.
+fn split_rows(to_bottom: u16, body: u16, sections: &[Section], dragged: usize) -> u16 {
+    let (_, heights) = split(body, sections);
+    let collapsed = heights
+        .iter()
+        .zip(sections)
+        .skip(dragged)
+        .filter(|(h, s)| **h > 0 && s.collapsed)
+        .count();
+    to_bottom + collapsed as u16
 }
 
 impl SidePoint {
@@ -2081,7 +2110,7 @@ impl App {
     /// Fits the Explorer to a body of `body` rows (the tree and the history sections under it, as
     /// `side_sections::split` divides them) and gives what it shows: the GUI's `ui::side`.
     pub fn side_explorer(&mut self, body: usize) -> SideExplorer {
-        let (tree_rows, heights) = split(body.min(usize::from(u16::MAX)) as u16, &self.side_sections());
+        let (tree_rows, heights) = gui_split(body, &self.side_sections());
         let tree_rows = usize::from(tree_rows);
         self.explorer.fit(tree_rows);
         let drop = self.explorer_drop_target();
@@ -2111,7 +2140,7 @@ impl App {
         }
     }
 
-    /// The File History section in `height` rows (its divider and header included).
+    /// The File History section in `height` rows (its header included; see `SideHistory`).
     fn side_file_history(&mut self, height: usize, panel_focus: bool) -> SideHistory {
         let frac = self.list_frac(ListSurface::FileHistory);
         let view = &mut self.file_history_view;
@@ -2126,10 +2155,10 @@ impl App {
             rows: Vec::new(),
             note: None,
         };
-        if out.collapsed || height <= 2 {
+        if out.collapsed || height <= 1 {
             return out;
         }
-        view.fit(height - 2);
+        view.fit(height - 1);
         out.top = view.scroll();
         if view.entries.is_empty() {
             out.note = Some(placeholder(view.loading, view.error.as_deref()));
@@ -2137,7 +2166,7 @@ impl App {
         }
         let now = history::now_ms();
         let selected = view.selected_row();
-        let frac = if frac > 0.0 && view.entries.len() > height - 2 {
+        let frac = if frac > 0.0 && view.entries.len() > height - 1 {
             frac
         } else {
             0.0
@@ -2148,7 +2177,7 @@ impl App {
             .iter()
             .enumerate()
             .skip(out.top)
-            .take(height - 2 + usize::from(frac > 0.0))
+            .take(height - 1 + usize::from(frac > 0.0))
             .map(|(index, e)| HistoryRow {
                 index,
                 selected: selected == Some(index),
@@ -2177,10 +2206,10 @@ impl App {
             rows: Vec::new(),
             note: None,
         };
-        if out.collapsed || height <= 2 {
+        if out.collapsed || height <= 1 {
             return out;
         }
-        view.fit(height - 2);
+        view.fit(height - 1);
         out.top = view.scroll();
         out.len = view.row_count();
         let commits = view.rows().len();
@@ -2190,13 +2219,13 @@ impl App {
         }
         let now = history::now_ms();
         let selected = view.selected_row();
-        let frac = if frac > 0.0 && view.row_count() > height - 2 {
+        let frac = if frac > 0.0 && view.row_count() > height - 1 {
             frac
         } else {
             0.0
         };
         out.frac = frac;
-        out.rows = (out.top..view.row_count().min(out.top + height - 2 + usize::from(frac > 0.0)))
+        out.rows = (out.top..view.row_count().min(out.top + height - 1 + usize::from(frac > 0.0)))
             .map(|index| HistoryRow {
                 index,
                 selected: selected == Some(index),
@@ -2232,7 +2261,7 @@ impl App {
             };
         };
         let branch = status.label();
-        let (list_rows, heights) = split(body.min(usize::from(u16::MAX)) as u16, &self.scm_sections());
+        let (list_rows, heights) = gui_split(body, &self.scm_sections());
         let list_rows = usize::from(list_rows);
         let mut out = SideScm {
             branch: Some(branch),
@@ -2485,10 +2514,17 @@ impl App {
         self.input_turn(|app| {
             let point = match app.drag {
                 Some(Drag::SideBorder) => DragPoint::SideWidthPx(at.width_px),
-                Some(Drag::HistoryDivider | Drag::FileHistoryDivider) => DragPoint::SideSection {
-                    to_bottom: at.to_bottom,
-                    body: at.body,
-                },
+                Some(Drag::HistoryDivider | Drag::FileHistoryDivider) => {
+                    let (sections, dragged) = match app.drag {
+                        Some(Drag::FileHistoryDivider) => (app.side_sections().to_vec(), 0),
+                        _ if app.ui.side_panel == SidePanel::SourceControl => (app.scm_sections().to_vec(), 0),
+                        _ => (app.side_sections().to_vec(), 1),
+                    };
+                    DragPoint::SideSection {
+                        to_bottom: split_rows(at.to_bottom_near, at.body, &sections, dragged),
+                        body: at.body,
+                    }
+                }
                 Some(Drag::ReviewDivider(_)) => DragPoint::ReviewSection {
                     to_bottom: at.to_bottom,
                     body: at.body,

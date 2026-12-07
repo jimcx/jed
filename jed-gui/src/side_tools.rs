@@ -6,7 +6,8 @@ use gpui::{AnyElement, Context, InteractiveElement, IntoElement, MouseButton, Pa
 use jed::gui::{MouseTarget, SideHit, SideTools, Theme, ToolsRowKey};
 
 use crate::root::Root;
-use crate::side::{ROW_H, ROW_PR, colors};
+use crate::side::colors;
+use crate::style::*;
 
 /// The Tools view's body: a row per tool.
 pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> AnyElement {
@@ -30,10 +31,10 @@ pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> An
             .flex_none()
             .w_full()
             .h(px(ROW_H))
-            .pl(px(8.))
+            .pl(px(SIDE_PAD))
             .pr(px(ROW_PR))
-            .gap(px(6.))
-            .text_size(px(13.))
+            .gap(px(SIDE_GAP))
+            .text_size(px(SIDE_TEXT))
             .text_color(fg)
             .overflow_hidden();
         if let Some(bg) = bg {
@@ -43,7 +44,7 @@ pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> An
             .child(
                 div()
                     .flex_none()
-                    .w(px(14.))
+                    .w(px(SIDE_MARK_W))
                     .text_center()
                     .text_color(with(row.mark_key))
                     .child(row.mark.clone()),
@@ -54,7 +55,7 @@ pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> An
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(px(SIDE_TEXT_SMALL))
                     .text_color(with("sideBar.dim"))
                     .child(row.detail.clone()),
             );
@@ -62,12 +63,12 @@ pub fn tools_view(theme: &Theme, tools: SideTools, cx: &mut Context<Root>) -> An
             let (badge_fg, badge_bg) = colors(theme, &[fill, &["tools.errorBadge"]].concat());
             let mut badge = div()
                 .flex_none()
-                .px(px(5.))
-                .text_size(px(11.))
+                .px(px(SIDE_ERROR_BADGE_PAD))
+                .text_size(px(SIDE_TEXT_CAPTION))
                 .text_color(badge_fg)
                 .child(row.errors.to_string());
             if let Some(b) = badge_bg {
-                badge = badge.bg(b).rounded(px(8.));
+                badge = badge.bg(b).rounded(px(SIDE_BADGE_RADIUS));
             }
             el = el.child(badge);
         }
