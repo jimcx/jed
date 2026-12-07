@@ -145,7 +145,8 @@ pub const ROW_H: f32 = 22.0;
 /// The indent per tree level (VS Code's 8 px).
 pub const SIDE_INDENT: f32 = 8.0;
 /// The grab area of the panel's right edge (its 1 px line is `SIDE_LINE`), and the width of a
-/// side list's scroll bar track, which overlays the rows' right end, inside the grab area.
+/// side list's scroll bar track: it spans `BAR_W` just left of the grab area, overlaying the rows'
+/// right end.
 pub const SASH_W: f32 = 5.0;
 pub const BAR_W: f32 = 10.0;
 /// The right padding of a list row: its content ends this far from the panel's edge. The scroll

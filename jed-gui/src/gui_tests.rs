@@ -7740,10 +7740,10 @@ fn gui_side_padding_a_divider_drag_above_a_collapsed_section_lands_under_the_poi
     );
 }
 
-/// The painted bounds of the element selected `name` (see `InteractiveElement::debug_selector`).
-fn painted(_cx: &mut VisualTestContext, name: String) -> gpui::Bounds<Pixels> {
+/// The bounds `side::probe` recorded under `name` in `side::PAINTED` on the last frame.
+fn painted(name: &str) -> gpui::Bounds<Pixels> {
     side::PAINTED
-        .with(|p| p.borrow().get(&name).copied())
+        .with(|p| p.borrow().get(name).copied())
         .unwrap_or_else(|| panic!("{name} was painted"))
 }
 
@@ -7758,9 +7758,9 @@ fn gui_side_padding_a_nested_tree_row_is_indented_by_eight_px(cx: &mut TestAppCo
     click_at(&mut cx, at);
     until(&root, &mut cx, |a| a.explorer.row_count() == 3);
     // Rows: sub (depth 0), sub/x.txt (depth 1), a.txt (depth 0).
-    let dir = painted(&mut cx, "explorer-name-0".into());
-    let nested = painted(&mut cx, "explorer-name-1".into());
-    let top = painted(&mut cx, "explorer-name-2".into());
+    let dir = painted("explorer-name-0");
+    let nested = painted("explorer-name-1");
+    let top = painted("explorer-name-2");
     assert_eq!(nested.left() - dir.left(), gpui::px(8.), "one level in");
     assert_eq!(dir.left(), top.left(), "depth-0 names line up");
 }
@@ -7780,7 +7780,7 @@ fn gui_side_padding_a_rows_trailing_mark_reaches_under_the_scroll_bar(cx: &mut T
     });
     cx.run_until_parked();
     let s = side_state(&root, &cx);
-    let letter = painted(&mut cx, "explorer-letter-0".into());
+    let letter = painted("explorer-letter-0");
     let right = s.layout.left + s.layout.width;
     let track = gpui::px(crate::style::SASH_W + crate::style::BAR_W);
     assert!(letter.right() > right - track, "the letter ends under the bar's track");
