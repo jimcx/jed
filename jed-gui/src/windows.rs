@@ -3,10 +3,12 @@
 //! holds how a workspace is loaded; [`open_workspace`] focuses the window on a folder or opens a
 //! new one (the load runs in `spawn_blocking`); the menu's actions run on [`active_root`].
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
@@ -63,6 +65,11 @@ pub struct Windows {
     shared: WindowRoots,
     /// New Window's folder picker.
     picker: Picker,
+    /// Shutdowns of closed windows' `App`s (`Root::detach_shutdown`) the program waits for.
+    shutdowns: Vec<Shutdown>,
+    /// Tests: while set, a closing window's shutdown waits (it proves the close doesn't).
+    #[cfg(test)]
+    hold: Option<Hold>,
     /// The Quit walk, while one runs.
     walk: Option<Walk>,
 }
@@ -78,6 +85,9 @@ pub fn init(loader: Loader, system_mono: Option<String>, cx: &mut App) {
         loading: Vec::new(),
         shared: WindowRoots::default(),
         picker: system_picker(),
+        shutdowns: Vec::new(),
+        #[cfg(test)]
+        hold: None,
         walk: None,
     });
 }
@@ -286,6 +296,8 @@ pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> gp
             if let Some(quitting) = quitting.upgrade() {
                 quitting.update(cx, |root, _| root.shutdown());
             }
+            // The program's end: wait for the windows closed earlier too.
+            wait_shutdowns(cx);
             async {}
         })
         .detach();
@@ -296,6 +308,96 @@ pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> gp
         windows.share_roots();
     }
     Ok(handle)
+}
+
+/// A closed window's `App` shutdown, until it has finished.
+type Shutdown = Rc<RefCell<Option<Pin<Box<dyn Future<Output = ()>>>>>>;
+
+/// Runs a closed window's `shutdown` (its `App` is not `Send`) as a task on the UI thread's
+/// executor, polling it between frames; the program's end finishes it if still pending
+/// (`wait_shutdowns`).
+pub fn detach_shutdown(shutdown: Pin<Box<dyn Future<Output = ()>>>, cx: &mut App) {
+    // Tests: gpui's test scheduler refuses wakes from tokio's threads, so the shutdown runs to
+    // its end inside one poll (after the test's gate, when it set one).
+    #[cfg(test)]
+    let shutdown: Pin<Box<dyn Future<Output = ()>>> = {
+        let hold = registry(cx).and_then(|w| w.hold.clone());
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                std::future::poll_fn(|task| {
+                    let mut hold = hold.borrow_mut();
+                    if hold.0 {
+                        hold.1 = Some(task.waker().clone());
+                        std::task::Poll::Pending
+                    } else {
+                        std::task::Poll::Ready(())
+                    }
+                })
+                .await;
+            }
+            tokio::runtime::Handle::current().block_on(shutdown)
+        })
+    };
+    let slot: Shutdown = Rc::new(RefCell::new(Some(shutdown)));
+    if let Some(windows) = registry(cx) {
+        windows.shutdowns.retain(|s| s.borrow().is_some());
+        windows.shutdowns.push(slot.clone());
+    }
+    // The slot is polled from here and, at the end, from `wait_shutdowns`; whichever takes the
+    // future out polls it, so it runs once.
+    cx.spawn(async move |_| {
+        std::future::poll_fn(|task| poll_slot(&slot, task)).await;
+    })
+    .detach();
+}
+
+fn poll_slot(slot: &Shutdown, task: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+    let Some(mut future) = slot.borrow_mut().take() else {
+        return std::task::Poll::Ready(());
+    };
+    match future.as_mut().poll(task) {
+        std::task::Poll::Ready(()) => std::task::Poll::Ready(()),
+        std::task::Poll::Pending => {
+            *slot.borrow_mut() = Some(future);
+            std::task::Poll::Pending
+        }
+    }
+}
+
+/// A test's gate on closing windows' shutdowns: held while `.0`, and the waker to run on release.
+#[cfg(test)]
+pub type Hold = Rc<RefCell<(bool, Option<std::task::Waker>)>>;
+
+/// Shutdowns of closed windows that haven't finished (tests).
+#[cfg(test)]
+pub fn pending_shutdowns(cx: &App) -> usize {
+    cx.try_global::<Windows>()
+        .map_or(0, |w| w.shutdowns.iter().filter(|s| s.borrow().is_some()).count())
+}
+
+/// Holds (`true`) or releases closing windows' shutdowns (tests).
+#[cfg(test)]
+pub fn hold_shutdowns(hold: Hold, cx: &mut App) {
+    if let Some(windows) = registry(cx) {
+        windows.hold = Some(hold);
+    }
+}
+
+/// Blocks until every closed window's shutdown has finished (the program is ending, or a test
+/// drives its runtime); returns how many were still pending.
+pub fn wait_shutdowns(cx: &mut App) -> usize {
+    let pending = registry(cx)
+        .map(|w| std::mem::take(&mut w.shutdowns))
+        .unwrap_or_default();
+    let mut n = 0;
+    for slot in pending {
+        let future = slot.borrow_mut().take();
+        if let Some(future) = future {
+            n += 1;
+            tokio::runtime::Handle::current().block_on(future);
+        }
+    }
+    n
 }
 
 /// The `Root` of the active window, if it is one of ours.

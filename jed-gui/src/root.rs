@@ -73,7 +73,7 @@ struct TabPress {
 }
 
 pub struct Root {
-    pub app: App,
+    pub app: AppSlot,
     pub focus: FocusHandle,
     /// What the editor element drew last.
     pub frame: Option<Frame>,
@@ -172,7 +172,7 @@ impl Root {
         // Tests drive `blink_tick` themselves: their window never redraws on its own.
         let blink = real.then(|| cx.spawn(async move |this, cx| blink_loop(this, cx).await));
         Root {
-            app,
+            app: AppSlot(Some(app)),
             focus: cx.focus_handle(),
             frame: None,
             marked: None,
@@ -390,11 +390,12 @@ impl Root {
         (moving.then_some(drawn), moving)
     }
 
-    /// Shuts the app down (language servers, terminals) and closes this window; the program
-    /// ends with its last one (`on_window_closed`). Blocks the UI thread until the shutdown is
-    /// done: the window is going away anyway.
+    /// Closes this window and shuts its app down (language servers, terminals) in the
+    /// background; the program ends with its last window (`on_window_closed`).
     fn quit(&mut self, cx: &mut Context<Self>) {
-        self.shutdown();
+        if self.shut_down {
+            return;
+        }
         let me = cx.entity();
         // Not inside this window's own update: close it once that has finished.
         cx.defer(move |cx| {
@@ -404,7 +405,11 @@ impl Root {
                 .filter_map(|w| w.downcast::<Root>())
                 .find(|w| w.entity(cx).is_ok_and(|root| root == me));
             if let Some(window) = mine {
-                let _ = window.update(cx, |_, window, _| window.remove_window());
+                // The window goes at once; its `App` shuts down on the runtime meanwhile.
+                let _ = window.update(cx, |root, window, cx| {
+                    root.detach_shutdown(cx);
+                    window.remove_window();
+                });
             }
         });
     }
@@ -424,6 +429,9 @@ impl Root {
     /// The blink task's step: hides or shows the caret, and asks for the frame that paints it. A
     /// steady caret without `cursor_blinking`.
     pub(crate) fn blink_tick(&mut self, cx: &mut Context<Self>) {
+        if self.shut_down {
+            return;
+        }
         if !self.app.settings.cursor_blinking {
             self.blink = true;
             return;
@@ -449,10 +457,26 @@ impl Root {
         }
     }
 
-    /// `App::shutdown`, once.
+    /// `App::shutdown`, once, blocking: the program's end (`on_app_quit`), where nothing is left
+    /// to freeze. A closed window's shutdown is `detach_shutdown`.
     pub fn shutdown(&mut self) {
-        if !std::mem::replace(&mut self.shut_down, true) {
-            tokio::runtime::Handle::current().block_on(self.app.shutdown());
+        if !std::mem::replace(&mut self.shut_down, true)
+            && let Some(mut app) = self.app.0.take()
+        {
+            tokio::runtime::Handle::current().block_on(app.shutdown());
+        }
+    }
+
+    /// The window is closing: the `App` moves into a task that shuts it down
+    /// (servers, terminals, session, backups) while the UI goes on (`windows::detach_shutdown`;
+    /// the program's end finishes it if it hasn't). Once: later calls and `shutdown` do nothing. The `Root`
+    /// must not be used afterwards (its loops stop on `is_shut_down`).
+    fn detach_shutdown(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.shut_down, true) {
+            return;
+        }
+        if let Some(mut app) = self.app.0.take() {
+            windows::detach_shutdown(Box::pin(async move { app.shutdown().await }), cx);
         }
     }
 
@@ -1262,7 +1286,8 @@ impl Root {
             Drag::Diff(id) | Drag::Hex(id) => match frame.area.group(*id) {
                 Some(g) => {
                     let (col, row) = frame.drag_cell(g, position);
-                    self.app.content_drag_point(*id, frame.layouts.get(*id), col, row)
+                    let id = *id;
+                    self.app.content_drag_point(id, frame.layouts.get(id), col, row)
                 }
                 None => DragPoint::None,
             },
@@ -1892,7 +1917,7 @@ async fn blink_loop(this: WeakEntity<Root>, cx: &mut AsyncApp) {
 /// sender of results is.
 async fn run_loop(this: WeakEntity<Root>, cx: &mut AsyncApp, mut events: EventSource, poke: Arc<Notify>) {
     loop {
-        let Ok(mut deadline) = this.update(cx, |root, _| root.app.deadline()) else {
+        let Ok(Some(mut deadline)) = this.update(cx, |root, _| (!root.shut_down).then(|| root.app.deadline())) else {
             return;
         };
         let wake = tokio::select! {
@@ -1903,6 +1928,9 @@ async fn run_loop(this: WeakEntity<Root>, cx: &mut AsyncApp, mut events: EventSo
             _ = poke.notified() => continue,
         };
         let done = this.update(cx, |root, cx| {
+            if root.shut_down {
+                return;
+            }
             root.app.handle_wake(wake);
             // A burst of results is one frame.
             while let Some(wake) = events.try_next() {
@@ -1913,6 +1941,23 @@ async fn run_loop(this: WeakEntity<Root>, cx: &mut AsyncApp, mut events: EventSo
         if done.is_err() {
             return;
         }
+    }
+}
+
+/// The window's `App`; moved out when the window closes (`detach_shutdown`), after which the
+/// `Root` is only waiting to be dropped and nothing touches the app.
+pub struct AppSlot(Option<App>);
+
+impl std::ops::Deref for AppSlot {
+    type Target = App;
+    fn deref(&self) -> &App {
+        self.0.as_ref().expect("the window's app was moved out by its close")
+    }
+}
+
+impl std::ops::DerefMut for AppSlot {
+    fn deref_mut(&mut self) -> &mut App {
+        self.0.as_mut().expect("the window's app was moved out by its close")
     }
 }
 

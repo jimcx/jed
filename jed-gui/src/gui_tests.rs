@@ -7445,3 +7445,47 @@ fn gui_windows_d_a_closed_window_frees_its_root(cx: &mut TestAppContext) {
     }
     panic!("the closed window's Root is still alive");
 }
+
+/// Close Window removes the window at once and shuts its `App` down in the background, once: the
+/// shutdown is held here, yet the window is gone and the other keeps working; released, it runs
+/// to its end and nothing is left for the program's end to wait for.
+#[gpui::test]
+fn gui_windows_d_close_does_not_wait_for_the_shutdown(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = windows_open(cx, one.path());
+    cx.update(|cx| crate::windows::open_workspace(two.path().to_path_buf(), None, cx));
+    windows_settle(cx, 2);
+    let second = windows_on(cx, two.path());
+    let hold: crate::windows::Hold = std::rc::Rc::new(std::cell::RefCell::new((true, None)));
+    cx.update(|cx| crate::windows::hold_shutdowns(hold.clone(), cx));
+    windows_run(cx, &second, Command::CloseWindow);
+    windows_settle(cx, 1);
+    assert_eq!(
+        cx.update(|cx| crate::windows::pending_shutdowns(cx)),
+        1,
+        "still shutting down"
+    );
+    windows_run(cx, &first, Command::NewUntitledFile);
+    assert_eq!(windows_count(cx), 1, "the other window works meanwhile");
+    let waker = {
+        let mut gate = hold.borrow_mut();
+        gate.0 = false;
+        gate.1.take()
+    };
+    waker.expect("the shutdown is waiting").wake();
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if cx.update(|cx| crate::windows::pending_shutdowns(cx)) == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        cx.update(|cx| crate::windows::pending_shutdowns(cx)),
+        0,
+        "the shutdown finished"
+    );
+    assert_eq!(cx.update(crate::windows::wait_shutdowns), 0, "nothing left to wait for");
+}
