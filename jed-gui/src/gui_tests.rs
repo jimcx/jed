@@ -6983,7 +6983,8 @@ fn gui_windows_a_quit_closes_only_its_own_window(cx: &mut TestAppContext) {
     windows_settle(cx, 2);
 }
 
-/// A window opens titled by its workspace's identity (the folder name), not `jed`.
+/// A window opens titled by its workspace's identity (the folder name), not `jed`, and carries
+/// the app id Wayland needs to raise it.
 #[gpui::test]
 fn gui_windows_a_first_title_comes_from_the_identity(_cx: &mut TestAppContext) {
     let parent = tempfile::tempdir().unwrap();
@@ -6998,6 +6999,8 @@ fn gui_windows_a_first_title_comes_from_the_identity(_cx: &mut TestAppContext) {
         gpui::size(gpui::px(10.), gpui::px(10.)),
     );
     let options = crate::windows::window_options(bounds, title.clone());
+    // Wayland raises a window (`activate_window`) only when it has an app id.
+    assert_eq!(options.app_id.as_deref(), Some(crate::windows::APP_ID));
     assert_eq!(options.titlebar.and_then(|t| t.title).as_deref(), Some(title.as_str()));
 }
 

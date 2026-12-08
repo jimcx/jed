@@ -230,9 +230,15 @@ pub(crate) fn first_title(app: &JedApp) -> String {
     app.identity.title_text()
 }
 
+/// The windows' application id: the Wayland `app_id` (X11 `WM_CLASS`). gpui's Wayland
+/// `activate_window` asks the compositor for focus only when the window has one, so without it
+/// Open Recent or a hand-off to an open workspace can't raise that window.
+pub(crate) const APP_ID: &str = "jed";
+
 pub(crate) fn window_options(bounds: Bounds<Pixels>, title: String) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        app_id: Some(APP_ID.to_string()),
         titlebar: Some(TitlebarOptions {
             title: Some(SharedString::from(title)),
             ..Default::default()
