@@ -134,8 +134,8 @@ pub fn kind_glyph(kind: jed::gui::TabKind) -> &'static str {
 
 /// The activity bar's width (and each icon's height), its icons' text size and the width of the
 /// active marker on the icon's left edge.
-pub const ACTIVITY_W: f32 = 48.0;
-pub const ACTIVITY_ICON_TEXT: f32 = 22.0;
+pub const ACTIVITY_W: f32 = 24.0;
+pub const ACTIVITY_ICON_TEXT: f32 = 12.0;
 pub const ACTIVITY_MARKER_W: f32 = 2.0;
 /// The side panel's title row, and the Explorer's / Source Control's section header row.
 pub const TITLE_H: f32 = 35.0;
