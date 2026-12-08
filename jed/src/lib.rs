@@ -737,9 +737,20 @@ const GUI_FOREGROUND: &str = "JED_GUI_FOREGROUND";
 
 /// Whether a first-instance jed-gui hands itself to a detached copy and returns the shell: only
 /// when started from a terminal (`stderr_tty`), not in single file mode (`-s`, `--wait`, a git
-/// message file: the caller waits for it) and without `JED_GUI_FOREGROUND`.
-fn gui_detaches(single: bool, stderr_tty: bool, foreground: Option<std::ffi::OsString>) -> bool {
-    stderr_tty && !single && foreground.is_none()
+/// message file: the caller waits for it) and without `JED_GUI_FOREGROUND`. A target that didn't
+/// resolve, or a file that can't be opened (`load_workspace`'s only failure), stays too, so its
+/// error is printed here and not into the detached copy's null stderr.
+///
+/// Blocking: opens the target file.
+fn gui_detaches(target: &Result<Start, String>, stderr_tty: bool, foreground: Option<std::ffi::OsString>) -> bool {
+    let Ok(start) = target else { return false };
+    stderr_tty
+        && foreground.is_none()
+        && !start.mode.is_single()
+        && start
+            .file
+            .as_ref()
+            .is_none_or(|(path, _)| std::fs::File::open(path).is_ok())
 }
 
 /// Starts this program again with the same arguments in its own session (`setsid`: closing the
@@ -809,9 +820,8 @@ impl Process {
         if gui {
             match gui_hand_off(&args, &ipc::default_socket_dir()) {
                 Ok(target) => {
-                    let single = target.as_ref().is_ok_and(|s| s.mode.is_single());
                     if gui_detaches(
-                        single,
+                        &target,
                         std::io::IsTerminal::is_terminal(&std::io::stderr()),
                         std::env::var_os(GUI_FOREGROUND),
                     ) {
@@ -1209,10 +1219,35 @@ mod tests {
 
     #[test]
     fn gui_detaches_only_from_a_terminal_outside_single_file_mode() {
-        assert!(gui_detaches(false, true, None));
-        assert!(!gui_detaches(true, true, None), "-s / --wait: the caller waits");
-        assert!(!gui_detaches(false, false, None), "not started from a terminal");
-        assert!(!gui_detaches(false, true, Some("1".into())), "JED_GUI_FOREGROUND");
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.rs");
+        std::fs::write(&file, "").unwrap();
+        let start = |mode, file: Option<&Path>| {
+            Ok(Start {
+                mode,
+                root: tmp.path().to_path_buf(),
+                file: file.map(|f| (f.to_path_buf(), None)),
+                hint: None,
+            })
+        };
+        let folder = start(app::Mode::Workspace, None);
+        assert!(gui_detaches(&folder, true, None));
+        assert!(gui_detaches(&start(app::Mode::Workspace, Some(&file)), true, None));
+        assert!(
+            !gui_detaches(&start(app::Mode::SingleFile, Some(&file)), true, None),
+            "-s / --wait: the caller waits"
+        );
+        assert!(!gui_detaches(&folder, false, None), "not started from a terminal");
+        assert!(!gui_detaches(&folder, true, Some("1".into())), "JED_GUI_FOREGROUND");
+        assert!(
+            !gui_detaches(&Err("no such folder".into()), true, None),
+            "a target error is printed in the foreground"
+        );
+        let missing = tmp.path().join("missing.rs");
+        assert!(
+            !gui_detaches(&start(app::Mode::Workspace, Some(&missing)), true, None),
+            "a file that can't be opened is reported in the foreground"
+        );
     }
 
     #[test]
