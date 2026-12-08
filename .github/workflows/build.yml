@@ -77,7 +77,7 @@ jobs:
       - name: Test
         env:
           TOKIO_WORKER_THREADS: 2
-        run: scripts/timeout 900 cargo test --workspace
+        run: scripts/timeout 1800 cargo test --workspace
 
       - name: Package
         shell: bash

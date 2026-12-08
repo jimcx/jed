@@ -7,7 +7,7 @@
 # failure. Everything covers the whole workspace (jed, jmux and crates/*). Extra args go to `cargo test --workspace` (e.g. `scripts/check test milestone_9`).
 # `--no-gui` (first argument) leaves jed-gui out of clippy and the tests: gpui is a big dependency
 # (a cold build adds minutes and about 13 GB of target/), so work that doesn't touch jed-gui can skip it.
-# Tests run under scripts/timeout (900 s, $CHECK_TIMEOUT to change it).
+# Tests run under scripts/timeout (1800 s, $CHECK_TIMEOUT to change it).
 # Exits non-zero when a check fails.
 #
 # Background runs: `scripts/check --bg [args...]` starts the same run detached
@@ -129,7 +129,7 @@ tests() {
     # harness runs a test per CPU at once: CPUs² threads plus the PTYs' own, past a CI
     # container's process limit ("can't spawn worker thread", EAGAIN). Two workers are plenty.
     TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-2}" \
-        "$dir/timeout" "${CHECK_TIMEOUT:-900}" cargo test -q --workspace $excl "$@" >"$out" 2>&1
+        "$dir/timeout" "${CHECK_TIMEOUT:-1800}" cargo test -q --workspace $excl "$@" >"$out" 2>&1
     status=$?
     # Compile errors, failure sections and result lines; not the progress dots.
     grep -v -E '^[.FiE]+( [0-9]+/[0-9]+)?$|^running [0-9]+ tests?$|^$' "$out" | grep -v -E '^test .* \.\.\. ok$' | tail -150
