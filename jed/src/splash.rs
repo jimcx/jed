@@ -91,7 +91,7 @@ mod tests {
     use super::*;
 
     /// The app icon drawn from `LOGO`: each cell is two square pixels (its upper and lower
-    /// halves), in the splash logo's blue on the editor's background, in a rounded square.
+    /// halves), in Dark+'s `splash.logo` colour on its editor background, in a rounded square.
     fn icon_svg() -> String {
         const SIZE: usize = 512;
         const PX: usize = 14;
@@ -130,11 +130,18 @@ mod tests {
                 }
             }
         }
+        let theme = crate::theme::Theme::dark_plus(true);
+        let hex = |color: Option<_>| {
+            let (r, g, b) = color.and_then(jtui::theme::rgb_of).expect("an RGB colour");
+            format!("#{r:02X}{g:02X}{b:02X}")
+        };
+        let bg = hex(theme.get("editor").bg);
+        let fg = hex(theme.get("splash.logo").fg);
         format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{SIZE}\" height=\"{SIZE}\" \
              viewBox=\"0 0 {SIZE} {SIZE}\">\n  <!-- Generated from jed/src/splash.rs's LOGO by \
              its icon_matches_logo test. -->\n  <rect width=\"{SIZE}\" height=\"{SIZE}\" \
-             rx=\"96\" fill=\"#1E1E1E\"/>\n  <g fill=\"#3B6EA5\" \
+             rx=\"96\" fill=\"{bg}\"/>\n  <g fill=\"{fg}\" \
              shape-rendering=\"crispEdges\">\n{rects}  </g>\n</svg>\n"
         )
     }

@@ -43,7 +43,12 @@ case " $bins " in *" jed-gui "*)
     data="${XDG_DATA_HOME:-$HOME/.local/share}"
     mkdir -p "$data/icons/hicolor/scalable/apps" "$data/applications"
     install -m 644 assets/jed.svg "$data/icons/hicolor/scalable/apps/jed.svg"
-    sed "s|^Exec=jed-gui|Exec=$dest/jed-gui|" assets/jed.desktop > "$data/applications/jed.desktop"
+    # Exec= takes the path as a quoted argument (the desktop entry spec): " ` $ get a backslash,
+    # a backslash four (quoting, then the string escape), % doubles. awk reads it from the
+    # environment, so nothing in the path is special to the substitution itself.
+    exec=$(printf '%s' "$dest/jed-gui" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
+    EXEC="$exec" awk '/^Exec=/ { print "Exec=\"" ENVIRON["EXEC"] "\" %F"; next } { print }' \
+      assets/jed.desktop > "$data/applications/jed.desktop"
     echo "installed $data/applications/jed.desktop and its icon"
   fi ;;
 esac
