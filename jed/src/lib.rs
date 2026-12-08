@@ -731,6 +731,44 @@ fn gui_hand_off(args: &Args, dir: &Path) -> Result<Result<Start, String>, u8> {
     Ok(target)
 }
 
+/// Set (to anything) to keep jed-gui in the foreground of the terminal it was started from; the
+/// detached copy gets it so it doesn't detach again.
+const GUI_FOREGROUND: &str = "JED_GUI_FOREGROUND";
+
+/// Whether a first-instance jed-gui hands itself to a detached copy and returns the shell: only
+/// when started from a terminal (`stderr_tty`), not in single file mode (`-s`, `--wait`, a git
+/// message file: the caller waits for it) and without `JED_GUI_FOREGROUND`.
+fn gui_detaches(single: bool, stderr_tty: bool, foreground: Option<std::ffi::OsString>) -> bool {
+    stderr_tty && !single && foreground.is_none()
+}
+
+/// Starts this program again with the same arguments in its own session (`setsid`: closing the
+/// terminal doesn't hang it up) with null stdio and `JED_GUI_FOREGROUND` set, not waited for.
+/// A new process rather than a `fork`: macOS's frameworks don't survive a fork.
+///
+/// Blocking: call before the runtime (`pre_exec` makes std fork, cheap this early).
+fn spawn_detached() -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(std::env::args_os().skip(1))
+        .env(GUI_FOREGROUND, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn().map(drop)
+}
+
 impl Process {
     /// Parses the command line and starts the process: logging, the user's settings, plugins,
     /// tasks and keymap. Returns it with the start-up problems found (shown by the first window
@@ -741,6 +779,7 @@ impl Process {
     ///
     /// With `gui` (jed-gui), a second launch hands its folder or file to the running jed-gui over
     /// `gui.sock` first (before logging), and `Err(0)` ends it; single file mode never does.
+    /// Started from a terminal, the first instance then detaches (`gui_detaches`): `Err(0)` too.
     fn start(gui: bool) -> Result<(Process, Vec<String>, Start), ExitCode> {
         let args = match parse_args() {
             Ok(a) => a,
@@ -769,7 +808,20 @@ impl Process {
         let mut early = None;
         if gui {
             match gui_hand_off(&args, &ipc::default_socket_dir()) {
-                Ok(target) => early = Some(target),
+                Ok(target) => {
+                    let single = target.as_ref().is_ok_and(|s| s.mode.is_single());
+                    if gui_detaches(
+                        single,
+                        std::io::IsTerminal::is_terminal(&std::io::stderr()),
+                        std::env::var_os(GUI_FOREGROUND),
+                    ) {
+                        match spawn_detached() {
+                            Ok(()) => return Err(ExitCode::SUCCESS),
+                            Err(e) => eprintln!("jed-gui: can't detach, staying in the foreground: {e}"),
+                        }
+                    }
+                    early = Some(target);
+                }
                 Err(code) => return Err(ExitCode::from(code)),
             }
         }
@@ -1153,6 +1205,14 @@ mod tests {
             assert!(err.contains("unknown option"), "{err}");
         }
         assert_eq!(parse(&["a.rs:3"]).unwrap().target.as_deref(), Some("a.rs:3"));
+    }
+
+    #[test]
+    fn gui_detaches_only_from_a_terminal_outside_single_file_mode() {
+        assert!(gui_detaches(false, true, None));
+        assert!(!gui_detaches(true, true, None), "-s / --wait: the caller waits");
+        assert!(!gui_detaches(false, false, None), "not started from a terminal");
+        assert!(!gui_detaches(false, true, Some("1".into())), "JED_GUI_FOREGROUND");
     }
 
     #[test]
