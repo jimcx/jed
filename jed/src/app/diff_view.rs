@@ -1221,8 +1221,8 @@ fn refused(name: &str, why: &str) -> String {
 
 #[cfg(test)]
 impl App {
-    /// Every diff tab loaded and current (nothing running or due), no stage or git status
-    /// refresh running.
+    /// Every diff tab loaded and current (nothing running or due), no stage, git status refresh
+    /// or file open running (a review tab opens its file's buffer in the background).
     pub fn diffs_settled(&self) -> bool {
         let mut current = true;
         for id in self.groups.ids() {
@@ -1242,5 +1242,6 @@ impl App {
             && self.diffs.staging == 0
             && self.quick_diff.staging == 0
             && !self.git.running()
+            && self.opening.is_empty()
     }
 }

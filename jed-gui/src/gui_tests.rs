@@ -811,17 +811,24 @@ fn until(root: &Entity<Root>, cx: &mut VisualTestContext, done: impl Fn(&jed::gu
     // No wall-clock upper bound worth the name: only a real hang (minutes) fails.
     for _ in 0..30_000 {
         if root.read_with(cx, |r, _| done(&r.app)) {
+            // `done` can turn true off-thread (a run's status is shared with its waiter) with no
+            // frame since: one more turn paints it, so callers reading painted state see it.
+            pump_and_paint(root, cx);
             return;
         }
-        root.update(cx, |r, cx| {
-            r.app.pump_app_events();
-            r.app.fire_due_timers();
-            r.turn(cx);
-        });
-        cx.run_until_parked();
+        pump_and_paint(root, cx);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     panic!("the app never reached the state waited for");
+}
+
+fn pump_and_paint(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    root.update(cx, |r, cx| {
+        r.app.pump_app_events();
+        r.app.fire_due_timers();
+        r.turn(cx);
+    });
+    cx.run_until_parked();
 }
 
 fn side_state(root: &Entity<Root>, cx: &VisualTestContext) -> side::SideState {

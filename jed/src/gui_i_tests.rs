@@ -478,9 +478,8 @@ async fn gui_i_a_blame_hash_press_opens_the_commit() {
     );
 }
 
-// FLAKE: 2026-12-01, `app.buffers` had no file buffer once in a full workspace run (the setup
-// hadn't loaded the reviewed file yet); it passed on every re-run. The failing path below dumps
-// what was loaded so the next occurrence can be told apart from a real setup break.
+// A review tab opens its file's buffer in the background: `boot` settles on `diffs_settled`, which
+// waits for `opening` to empty (it once didn't, and this test found no file buffer under load).
 /// `popup_place::diff_cell_of` puts a diff's anchor in the right side's text column, on the row
 /// showing its line. A review diff is always inline (both columns coincide), so the hit's
 /// columns are set apart by hand.
