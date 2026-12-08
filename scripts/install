@@ -1,5 +1,6 @@
 #!/bin/sh
 # Build the release binaries (jed, jmux and jed-gui, one cargo build) and copy them into ~/.local/bin (or $1 / $PREFIX_BIN).
+# On Linux, installing jed-gui also installs its icon and desktop entry into $XDG_DATA_HOME (~/.local/share).
 # --no-gui leaves out jed-gui (the gpui frontend: slow cold build, needs the Wayland/X11 dev libraries on Linux).
 # Usage: scripts/install [--no-gui] [--only jed|jmux|jed-gui] [dest]
 set -eu
@@ -28,10 +29,22 @@ for b in $bins; do pkgs="$pkgs -p $b"; done
 # shellcheck disable=SC2086
 cargo build --release $pkgs
 mkdir -p "$dest"
+dest="$(cd "$dest" && pwd)"
 for b in $bins; do
   # Cargo's strip = true can fail with only a warning, so make sure (as the build workflow does).
   strip "target/release/$b"
   install -m 755 "target/release/$b" "$dest/$b"
   echo "installed $dest/$b"
 done
+# On Linux jed-gui also gets its icon (assets/jed.svg, drawn from the splash logo) and a desktop
+# entry whose StartupWMClass is the windows' app_id, so launchers and docks show the icon.
+case " $bins " in *" jed-gui "*)
+  if [ "$(uname -s)" = Linux ]; then
+    data="${XDG_DATA_HOME:-$HOME/.local/share}"
+    mkdir -p "$data/icons/hicolor/scalable/apps" "$data/applications"
+    install -m 644 assets/jed.svg "$data/icons/hicolor/scalable/apps/jed.svg"
+    sed "s|^Exec=jed-gui|Exec=$dest/jed-gui|" assets/jed.desktop > "$data/applications/jed.desktop"
+    echo "installed $data/applications/jed.desktop and its icon"
+  fi ;;
+esac
 case ":$PATH:" in *":$dest:"*) ;; *) echo "note: $dest is not on PATH" ;; esac

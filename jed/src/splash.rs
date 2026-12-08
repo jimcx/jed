@@ -85,3 +85,72 @@ pub fn items(width: u16, height: u16) -> Vec<Item> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app icon drawn from `LOGO`: each cell is two square pixels (its upper and lower
+    /// halves), in the splash logo's blue on the editor's background, in a rounded square.
+    fn icon_svg() -> String {
+        const SIZE: usize = 512;
+        const PX: usize = 14;
+        let width = LOGO.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+        let height = LOGO.len() * 2;
+        let left = (SIZE - width * PX) / 2;
+        let top = (SIZE - height * PX) / 2;
+        let mut rects = String::new();
+        for (row, line) in LOGO.iter().enumerate() {
+            for half in 0..2 {
+                let lit: Vec<bool> = line
+                    .chars()
+                    .map(|c| match c {
+                        '█' => true,
+                        '▀' => half == 0,
+                        '▄' => half == 1,
+                        _ => false,
+                    })
+                    .collect();
+                let mut col = 0;
+                while col < lit.len() {
+                    if !lit[col] {
+                        col += 1;
+                        continue;
+                    }
+                    let start = col;
+                    while col < lit.len() && lit[col] {
+                        col += 1;
+                    }
+                    rects.push_str(&format!(
+                        "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{PX}\"/>\n",
+                        left + start * PX,
+                        top + (row * 2 + half) * PX,
+                        (col - start) * PX,
+                    ));
+                }
+            }
+        }
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{SIZE}\" height=\"{SIZE}\" \
+             viewBox=\"0 0 {SIZE} {SIZE}\">\n  <!-- Generated from jed/src/splash.rs's LOGO by \
+             its icon_matches_logo test. -->\n  <rect width=\"{SIZE}\" height=\"{SIZE}\" \
+             rx=\"96\" fill=\"#1E1E1E\"/>\n  <g fill=\"#3B6EA5\" \
+             shape-rendering=\"crispEdges\">\n{rects}  </g>\n</svg>\n"
+        )
+    }
+
+    /// `assets/jed.svg` is the logo's pixels; `JED_WRITE_ICON=1` rewrites it after a logo change.
+    #[test]
+    fn icon_matches_logo() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/jed.svg");
+        let svg = icon_svg();
+        if std::env::var_os("JED_WRITE_ICON").is_some() {
+            std::fs::write(path, &svg).unwrap();
+        }
+        let on_disk = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            on_disk == svg,
+            "assets/jed.svg is out of date: run JED_WRITE_ICON=1 scripts/check test icon_matches_logo"
+        );
+    }
+}

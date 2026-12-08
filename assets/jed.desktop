@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Jed
+GenericName=Text Editor
+Comment=Jim's Editor
+Exec=jed-gui %F
+Icon=jed
+StartupWMClass=jed
+Terminal=false
+Categories=Development;TextEditor;
+MimeType=text/plain;
