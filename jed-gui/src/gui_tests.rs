@@ -533,6 +533,16 @@ fn workspace_cell(root: &Entity<Root>, cx: &VisualTestContext, x: u16, y: u16) -
     })
 }
 
+/// The middle of the first split divider's grab band, at workspace row `y`'s middle: the band is
+/// a few px of the 1 px line, so the middle of its cell column can miss it.
+fn split_grip_point(root: &Entity<Root>, cx: &VisualTestContext, y: u16) -> Point<Pixels> {
+    let row = workspace_cell(root, cx, 0, y).y;
+    root.read_with(cx, |r, _| {
+        let grip = r.frame.as_ref().expect("the workspace has painted").area.dividers[0].grip;
+        point(grip.origin.x + grip.size.width / 2., row)
+    })
+}
+
 /// A tab as the layout helper reports it, in window cells clipped from its pixels.
 #[derive(Clone, Copy)]
 struct TabCell {
@@ -735,8 +745,7 @@ fn gui_f_two_groups_are_drawn_and_the_divider_drags(cx: &mut TestAppContext) {
     let l = layout(&root, &cx);
     assert_eq!(l.groups.len(), 2);
     assert_eq!(l.dividers.len(), 1);
-    let d = l.dividers[0].rect;
-    let down = workspace_cell(&root, &cx, d.x, 5);
+    let down = split_grip_point(&root, &cx, 5);
     let to = workspace_cell(&root, &cx, 20, 5);
     pointer(&root, &mut cx, Pointer::Down, down);
     pointer(&root, &mut cx, Pointer::Drag, to);
@@ -4380,8 +4389,7 @@ fn gui_k3_each_area_gives_its_pointer_shape(cx: &mut TestAppContext) {
         "the editor's text"
     );
     run(&root, &mut cx, Command::SplitRight);
-    let d = layout(&root, &cx).dividers[0].rect;
-    let at = workspace_cell(&root, &cx, d.x, 5);
+    let at = split_grip_point(&root, &cx, 5);
     pointer(&root, &mut cx, Pointer::Moved, at);
     assert_eq!(
         root.read_with(&cx, |r, _| r.pointer),
