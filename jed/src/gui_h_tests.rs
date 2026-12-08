@@ -314,10 +314,12 @@ use crate::buffer::Buffer;
 use crate::mouse_target::{FindPart, PeekPart};
 use ratatui::layout::Rect;
 
-/// A one-file app over `text` in a temp dir (`a.txt`), started.
+/// A one-file app over `text` in a temp dir (`a.txt`), started. The file's path is under the
+/// normalized dir, as the app opens files: `test_app` normalizes the root, and macOS's temp dir
+/// (`/var/…`) is a link to `/private/var/…`.
 fn file_app(text: &str) -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.txt");
+    let path = crate::workspace::normalize(dir.path()).join("a.txt");
     std::fs::write(&path, text).unwrap();
     let mut app = crate::milestone_tests::test_app(dir.path(), Buffer::open(&path).unwrap());
     app.test_start();
