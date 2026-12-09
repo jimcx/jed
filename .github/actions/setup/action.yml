@@ -1,0 +1,58 @@
+name: Set up the build
+description: The pinned Rust toolchain, the cargo cache and jed-gui's system dependencies, for the check and dist jobs.
+
+runs:
+  using: composite
+  steps:
+    # Gitea job containers are thrown away after each run, so cache the pinned
+    # toolchain (the image's stable one is baked in, so leave it out). GitHub's
+    # downloads are fast enough not to spend cache space on it.
+    - name: Cache toolchain
+      if: ${{ env.GITEA_ACTIONS }}
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.rustup/toolchains/*
+          !~/.rustup/toolchains/stable-*
+          ~/.rustup/update-hashes
+        key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+
+    # rust-toolchain.toml pins the version and components; install it explicitly
+    # (rustup no longer installs a missing toolchain on first use everywhere).
+    # Runner images normally ship rustup, as GitHub's do; bootstrap it on one
+    # that doesn't.
+    - name: Install toolchain
+      shell: bash
+      run: |
+        if ! command -v rustup >/dev/null; then
+          [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --no-modify-path --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        rustup toolchain install
+
+    # On GitHub only main saves the cache (branches and tags restore main's): a
+    # target/ with gpui in it is most of GitHub's 10 GB per repository, so
+    # per-branch caches would evict main's. Gitea's cache server keeps saving.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.ref == 'refs/heads/main' || !!env.GITEA_ACTIONS }}
+
+    # jed-gui's gpui needs these to build (docs/dev/crates.md, "Building jed-gui").
+    - name: Install gpui build dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        # Gitea job containers run as root without sudo; GitHub's runners have sudo.
+        sudo=$(command -v sudo || true)
+        $sudo apt-get update
+        $sudo apt-get install -y --no-install-recommends clang cmake pkg-config libasound2-dev \
+          libfontconfig-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev \
+          libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+    # jed-gui's gpui compiles its Metal shaders with `xcrun -sdk macosx metal` / `metallib`.
+    - name: Install the Metal toolchain
+      if: runner.os == 'macOS'
+      shell: bash
+      run: xcrun -sdk macosx -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
