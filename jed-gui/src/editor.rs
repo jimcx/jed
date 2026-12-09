@@ -2126,6 +2126,37 @@ pub(crate) fn paint_cells_shifted(
 mod tests {
     use super::*;
 
+    /// Issue #125: the right edge `paint_drawn` rounds (`left + advance`) must land on the same
+    /// device pixel as the next cell's left edge (`text_x + advance * (col + 1)`), or adjacent
+    /// drawn cells leave a 1 px seam or overlap.
+    #[test]
+    fn drawn_cells_share_their_edges_with_the_next_cell() {
+        let mut bad = vec![];
+        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+            let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
+            for advance in (0..200).map(|i| 7.0 + i as f32 * 0.0137) {
+                for text_x in [0.0_f32, 41.3, 52.7] {
+                    for col in 0..300usize {
+                        let (advance, text_x) = (px(advance), px(text_x));
+                        // As `paint_drawn` computes them: this cell's x1 and the next cell's x0.
+                        let left = text_x + advance * col as f32;
+                        let x1 = device(left + advance);
+                        let next_x0 = device(text_x + advance * (col + 1) as f32);
+                        if x1 != next_x0 {
+                            bad.push((f32::from(advance), f32::from(text_x), col));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{} mismatched edges, e.g. {:?}",
+            bad.len(),
+            &bad[..bad.len().min(3)]
+        );
+    }
+
     #[test]
     fn a_partly_scrolled_view_paints_its_rows_up_by_the_fraction() {
         let area = Bounds::new(point(px(10.), px(100.)), size(px(300.), px(200.)));
