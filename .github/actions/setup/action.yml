@@ -4,11 +4,23 @@ description: The pinned Rust toolchain, the cargo cache and jed-gui's system dep
 runs:
   using: composite
   steps:
-    # Gitea job containers are thrown away after each run, so cache the pinned
-    # toolchain (the image's stable one is baked in, so leave it out). GitHub's
-    # downloads are fast enough not to spend cache space on it.
-    - name: Cache toolchain
+    # Gitea's runner image bakes in the pinned toolchain (rebuilt when
+    # rust-toolchain.toml changes); until it has, cache the toolchain, as job
+    # containers are thrown away after each run (the image's stable one is baked
+    # in, so leave it out). GitHub's downloads are fast enough not to spend cache
+    # space on it.
+    - name: Check for a baked-in toolchain
+      id: baked
       if: ${{ env.GITEA_ACTIONS }}
+      shell: bash
+      run: |
+        channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+        if command -v rustup >/dev/null && rustup toolchain list | grep -q "^$channel-"; then
+          echo "toolchain=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Cache toolchain
+      if: ${{ env.GITEA_ACTIONS && !steps.baked.outputs.toolchain }}
       uses: actions/cache@v4
       with:
         path: |
@@ -43,16 +55,21 @@ runs:
         cache-on-failure: true
 
     # jed-gui's gpui needs these to build (docs/dev/crates.md, "Building jed-gui").
+    # Gitea's runner image has them baked in: skip apt when they're all there.
     - name: Install gpui build dependencies
       if: runner.os == 'Linux'
       shell: bash
       run: |
+        pkgs="clang cmake pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libssl-dev
+          libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev"
+        if dpkg -s $pkgs >/dev/null 2>&1; then
+          echo "already installed"
+          exit 0
+        fi
         # Gitea job containers run as root without sudo; GitHub's runners have sudo.
         sudo=$(command -v sudo || true)
         $sudo apt-get update
-        $sudo apt-get install -y --no-install-recommends clang cmake pkg-config libasound2-dev \
-          libfontconfig-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev \
-          libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+        $sudo apt-get install -y --no-install-recommends $pkgs
 
     # jed-gui's gpui compiles its Metal shaders with `xcrun -sdk macosx metal` / `metallib`.
     - name: Install the Metal toolchain
