@@ -1368,20 +1368,10 @@ impl Shared {
                 if force {
                     self.force_killed.store(true, Ordering::Release);
                 }
-                if !force {
-                    let shared = self.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(KILL_GRACE);
-                        let state = lock(&shared.state);
-                        match (&state.status, state.pid, state.group) {
-                            (Status::Running, Some(pid), _) => signal_group(pid, true),
-                            // The leader died of the SIGHUP, but processes it started ignored it.
-                            (Status::Exited(_), _, Some(group)) if shared.has_leftovers(group) => {
-                                signal_group(group, true)
-                            }
-                            _ => {}
-                        }
-                    });
+                // Out of threads (a panic here would abort a drop during unwinding): no grace.
+                if !force && let Err(e) = escalate_later(self.clone()) {
+                    tracing::warn!(run = self.id.0, "task kill thread: {e}; killing now");
+                    signal_group(pid, true);
                 }
             }
             // Leftovers in its group.
@@ -1393,6 +1383,17 @@ impl Shared {
                 }
             }
             Status::Failed(_) => {}
+        }
+    }
+
+    /// `kill`'s escalation, `KILL_GRACE` after its SIGHUP: SIGKILL to the group if the leader is
+    /// still running, or if it died but processes it started ignored the SIGHUP.
+    fn escalate(&self) {
+        let state = lock(&self.state);
+        match (&state.status, state.pid, state.group) {
+            (Status::Running, Some(pid), _) => signal_group(pid, true),
+            (Status::Exited(_), _, Some(group)) if self.has_leftovers(group) => signal_group(group, true),
+            _ => {}
         }
     }
 
@@ -1565,6 +1566,57 @@ fn spawn(shared: Arc<Shared>, spec: Spec, sink: Sink, env: EnvNames) {
         // Can't wait for it: kill it rather than leave it unreaped and unkillable.
         tracing::error!("task waiter thread: {e}");
         signal_group(pid, true);
+    }
+}
+
+/// The queue of [`Shared::escalate`]s that `kill` schedules, served by one thread (`task-kill`)
+/// started on first use rather than one sleeping thread per kill: closing many shells at once
+/// would otherwise hold a thread each for `KILL_GRACE`, which can pass a container's task limit.
+static ESCALATIONS: Mutex<Option<std::sync::mpsc::Sender<Escalation>>> = Mutex::new(None);
+
+/// When to escalate, and the run.
+type Escalation = (Instant, Arc<Shared>);
+
+/// Schedules `shared.escalate()` for `KILL_GRACE` from now. Err when the thread can't be started.
+fn escalate_later(shared: Arc<Shared>) -> std::io::Result<()> {
+    let mut sender = lock(&ESCALATIONS);
+    if sender.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("task-kill".into())
+            .spawn(move || escalations(rx))?;
+        *sender = Some(tx);
+    }
+    let tx = sender.as_ref().expect("set above");
+    tx.send((Instant::now() + KILL_GRACE, shared)).map_err(|_| {
+        // The thread is gone (it never returns while the sender lives): start a new one next time.
+        *sender = None;
+        std::io::Error::other("task-kill thread ended")
+    })
+}
+
+/// The `task-kill` thread: every deadline is `KILL_GRACE` after its send, so the queue is in
+/// deadline order and a FIFO serves it.
+fn escalations(rx: std::sync::mpsc::Receiver<Escalation>) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut due: VecDeque<Escalation> = VecDeque::new();
+    loop {
+        let next = match due.front() {
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some((at, _)) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+        };
+        match next {
+            Ok(item) => due.push_back(item),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let now = Instant::now();
+        while let Some((at, _)) = due.front()
+            && *at <= now
+        {
+            let (_, shared) = due.pop_front().expect("front is some");
+            shared.escalate();
+        }
     }
 }
 
