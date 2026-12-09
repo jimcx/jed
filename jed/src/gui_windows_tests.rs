@@ -49,6 +49,23 @@ async fn gui_windows_two_roots_have_their_own_dirty_slots() {
     );
 }
 
+/// A closed window's App shuts down in the background; reopening the same folder meanwhile makes a
+/// new App on the same root, whose dirty slot the old shutdown must not clear.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_windows_old_shutdown_keeps_reopened_roots_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace::normalize(dir.path());
+    let mut old = dirty_app(&root);
+    // The window is reopened on the same folder before the old shutdown finishes.
+    let _new = dirty_app(&root);
+    old.shutdown().await;
+    assert_eq!(
+        crate::panic::back_up_root(&root).len(),
+        1,
+        "the new app's slot survives the old app's shutdown"
+    );
+}
+
 /// Apps in one process get different socket files; a dropped claim frees its file for the next.
 #[test]
 fn gui_windows_each_app_has_its_own_socket() {
