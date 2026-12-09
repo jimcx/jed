@@ -8,8 +8,8 @@
 //! `gui_k_the_tui_paints_the_models_row`'s cell-for-cell comparison, prove its paint unchanged.
 //!
 //! gui-k3's neutral half: `App::pointer_for` gives each surface's pointer shape (the I-beam over
-//! text, resize arrows over borders and dividers, a hand over clickable items), which the GUI
-//! maps to gpui's cursor (`editor::cursor_style_for`).
+//! text, resize arrows over borders and dividers, the normal arrow (no hand) over clickable
+//! items), which the GUI maps to gpui's cursor (`editor::cursor_style_for`).
 
 use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::Terminal;
@@ -588,7 +588,8 @@ async fn gui_k_a_short_window_clamps_like_the_tui() {
 }
 
 // gui-k3: the pointer's shape over each surface (`App::pointer_for`), the frontend-neutral form
-// the GUI maps to its cursor: text is the I-beam, borders resize, clickable items a hand.
+// the GUI maps to its cursor: text is the I-beam, borders resize, clickable items keep the
+// normal arrow (no hand).
 
 /// A text tab's cell under the pointer at line 0, byte 0, `in_text` (the gutter: false).
 fn text_point(in_text: bool) -> TextPoint {
