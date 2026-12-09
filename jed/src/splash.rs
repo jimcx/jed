@@ -164,11 +164,7 @@ mod tests {
     /// docs/dev/modules.md's `splash.rs` line says the icon is generated and how to regenerate it.
     #[test]
     fn modules_doc_explains_icon_generation() {
-        let doc = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../docs/dev/modules.md"
-        ))
-        .unwrap();
+        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/dev/modules.md")).unwrap();
         let line = doc
             .lines()
             .find(|l| l.starts_with("- `splash.rs`"))
