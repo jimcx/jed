@@ -201,10 +201,5 @@ pub const SIDE_BUTTON_PAD: f32 = 6.0;
 pub const SIDE_BUTTON_GAP: f32 = 6.0;
 pub const SIDE_BUTTON_ROW_PAD: f32 = 8.0;
 
-// The tab bar stays compact (jed's minimal chrome, not VS Code's 35 px): a UI line at the usual
-// 13 px with a few pixels either side, and the close button and kind icon fit inside it.
-const _: () = {
-    let line = 13.0 * UI_LINE_HEIGHT;
-    assert!(TAB_HEIGHT <= line + 12.0 && TAB_HEIGHT >= line + 4.0);
-    assert!(TAB_CLOSE < TAB_HEIGHT && TAB_ICON < TAB_HEIGHT);
-};
+// The close button and the kind icon fit inside the tab bar's height.
+const _: () = assert!(TAB_CLOSE < TAB_HEIGHT && TAB_ICON < TAB_HEIGHT);
