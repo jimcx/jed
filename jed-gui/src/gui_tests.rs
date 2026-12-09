@@ -7855,3 +7855,10 @@ fn gui_side_padding_a_rows_trailing_mark_reaches_under_the_scroll_bar(cx: &mut T
     assert!(letter.right() > right - track, "the letter ends under the bar's track");
     assert!(right - letter.right() < track);
 }
+
+/// The tab bar is as tall as an explorer row (`style::ROW_H`), by definition, not by a second
+/// literal that can drift.
+#[test]
+fn tab_height_is_the_explorer_row_height() {
+    assert_eq!(crate::style::TAB_HEIGHT, crate::style::ROW_H);
+}
