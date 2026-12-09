@@ -2,17 +2,17 @@
 //! dialogs, find widget and popups read, so the look is tuned in one place. Colours still come
 //! from the theme's keys.
 
-/// The tab bar's height.
-pub const TAB_HEIGHT: f32 = 35.0;
+/// The tab bar's height: compact, a UI text line and a little room (VS Code's is 35).
+pub const TAB_HEIGHT: f32 = 26.0;
 /// Padding left and right inside a tab.
-pub const TAB_PAD: f32 = 10.0;
+pub const TAB_PAD: f32 = 8.0;
 /// The kind icon's box and the gap after it.
-pub const TAB_ICON: f32 = 16.0;
-pub const TAB_GAP: f32 = 6.0;
+pub const TAB_ICON: f32 = 14.0;
+pub const TAB_GAP: f32 = 4.0;
 /// The close button's box.
-pub const TAB_CLOSE: f32 = 20.0;
+pub const TAB_CLOSE: f32 = 16.0;
 /// A tab's bounds before its label is clipped.
-pub const TAB_MIN_WIDTH: f32 = 60.0;
+pub const TAB_MIN_WIDTH: f32 = 48.0;
 pub const TAB_MAX_WIDTH: f32 = 240.0;
 /// The 1 px line between tabs.
 pub const TAB_SEPARATOR: f32 = 1.0;
@@ -200,3 +200,11 @@ pub const SIDE_BUTTON_TEXT: f32 = 12.0;
 pub const SIDE_BUTTON_PAD: f32 = 6.0;
 pub const SIDE_BUTTON_GAP: f32 = 6.0;
 pub const SIDE_BUTTON_ROW_PAD: f32 = 8.0;
+
+// The tab bar stays compact (jed's minimal chrome, not VS Code's 35 px): a UI line at the usual
+// 13 px with a few pixels either side, and the close button and kind icon fit inside it.
+const _: () = {
+    let line = 13.0 * UI_LINE_HEIGHT;
+    assert!(TAB_HEIGHT <= line + 12.0 && TAB_HEIGHT >= line + 4.0);
+    assert!(TAB_CLOSE < TAB_HEIGHT && TAB_ICON < TAB_HEIGHT);
+};
