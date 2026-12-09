@@ -1139,6 +1139,21 @@ struct LaidGroup {
     splash: Vec<(u16, u16, String, Style)>,
 }
 
+impl LaidGroup {
+    /// The background of the cells this group paints (`None` for the theme's editor colour):
+    /// it also fills the strip past the last whole cell, as a content area is rarely a whole
+    /// number of cells.
+    fn cells_bg(&self) -> Option<Rgb> {
+        match (&self.rows, &self.diff, &self.hex, &self.shell) {
+            (Some(rows), ..) => rows.base.bg,
+            (None, Some(diff), ..) => diff.base.bg,
+            (None, None, Some(hex), _) => hex.base.bg,
+            (None, None, None, Some(term)) => term.base.bg,
+            (None, None, None, None) => None,
+        }
+    }
+}
+
 /// A Markdown preview ready to paint.
 pub(crate) struct LaidMarkdown {
     pub(crate) layout: std::rc::Rc<crate::markdown::MdLayout>,
@@ -1511,6 +1526,12 @@ impl Element for EditorElement {
                 m,
                 CellRect::new(0, 0, geom.editor.width, geom.editor.height),
             );
+            // The rows fill whole cells only: the strip of the content area past the last one
+            // (the area is rarely a whole number of cells) takes the cells' background, not the
+            // window's black.
+            if g.md.is_none() {
+                window.paint_quad(fill(geom.rect, g.cells_bg().map_or(editor_bg, hsla)));
+            }
             match (&g.md, &g.rows, &g.diff, &g.hex, &g.shell) {
                 (Some(md), ..) => md
                     .layout
