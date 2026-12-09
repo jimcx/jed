@@ -4,8 +4,8 @@
 
 /// A tab title's text size (the kind glyph, close button and dirty dot too).
 pub const TAB_TEXT: f32 = 12.0;
-/// The tab bar's height: compact, an explorer row's (`ROW_H`) (VS Code's is 35).
-pub const TAB_HEIGHT: f32 = 22.0;
+/// The tab bar's height: an explorer row's height (`ROW_H`), compact (VS Code's is 35).
+pub const TAB_HEIGHT: f32 = ROW_H;
 /// Padding left and right inside a tab.
 pub const TAB_PAD: f32 = 8.0;
 /// The kind icon's box and the gap after it.
