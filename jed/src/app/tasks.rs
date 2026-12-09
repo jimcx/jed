@@ -404,7 +404,7 @@ impl App {
         self.flush_tool_logs().await;
         // After the session: a clean quit removes the backups, else they're brought up to date.
         self.finish_backups().await;
-        crate::panic::clear_dirty(&self.workspace.root);
+        crate::panic::clear_dirty(&self.workspace.root, self.panic_owner);
     }
 }
 

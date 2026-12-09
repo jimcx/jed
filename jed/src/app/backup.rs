@@ -543,7 +543,7 @@ impl App {
             root: root.clone(),
             buffers,
         });
-        crate::panic::set_dirty(dir, root, snapshots);
+        crate::panic::set_dirty(self.panic_owner, dir, root, snapshots);
     }
 }
 

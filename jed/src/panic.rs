@@ -11,27 +11,42 @@ use crate::{logging, terminal};
 /// Where the backups go and the dirty buffers' texts, refreshed by the app after each event
 /// loop turn (rope clones are cheap).
 struct Dirty {
+    owner: u64,
     state_dir: PathBuf,
     snapshots: Vec<Snapshot>,
 }
 
 /// Each `App`'s task socket while jed listens on it, by workspace root (jed-gui has one `App` per
 /// window); the hook removes every file.
-static IPC_SOCKET: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+static IPC_SOCKET: Mutex<BTreeMap<PathBuf, (u64, PathBuf)>> = Mutex::new(BTreeMap::new());
 
-/// Records (or with `None`, forgets) the socket file of the app on `root` to remove if jed panics.
-pub fn set_ipc_socket(root: PathBuf, path: Option<PathBuf>) {
+/// A fresh id for an `App` to name its slots by (a closed app's late shutdown must not clear a
+/// newer app's slots on the same root).
+pub fn next_owner() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Records (or with `None`, forgets, only if `owner` still holds it) the socket file of the app
+/// on `root` to remove if jed panics.
+pub fn set_ipc_socket(owner: u64, root: PathBuf, path: Option<PathBuf>) {
     if let Ok(mut sockets) = IPC_SOCKET.lock() {
         match path {
-            Some(path) => sockets.insert(root, path),
-            None => sockets.remove(&root),
-        };
+            Some(path) => {
+                sockets.insert(root, (owner, path));
+            }
+            None => {
+                if sockets.get(&root).is_some_and(|(o, _)| *o == owner) {
+                    sockets.remove(&root);
+                }
+            }
+        }
     }
 }
 
 fn remove_ipc_sockets() {
     if let Ok(sockets) = IPC_SOCKET.try_lock() {
-        for path in sockets.values() {
+        for (_, path) in sockets.values() {
             crate::ipc::remove_socket(path);
         }
     }
@@ -48,17 +63,27 @@ static DIRTY: Mutex<BTreeMap<PathBuf, Dirty>> = Mutex::new(BTreeMap::new());
 
 /// The dirty buffers to back up if jed panics, into `state_dir`'s backups of the workspace at
 /// `root` (the same files `backup` writes periodically). Replaces `root`'s previous slot only.
-pub fn set_dirty(state_dir: PathBuf, root: PathBuf, snapshots: Vec<Snapshot>) {
+pub fn set_dirty(owner: u64, state_dir: PathBuf, root: PathBuf, snapshots: Vec<Snapshot>) {
     #[cfg(test)]
     SET_DIRTY_CALLS.with(|c| c.set(c.get() + 1));
     if let Ok(mut d) = DIRTY.lock() {
-        d.insert(root, Dirty { state_dir, snapshots });
+        d.insert(
+            root,
+            Dirty {
+                owner,
+                state_dir,
+                snapshots,
+            },
+        );
     }
 }
 
-/// Forgets `root`'s slot: its app has shut down and dealt with its backups.
-pub fn clear_dirty(root: &std::path::Path) {
-    if let Ok(mut d) = DIRTY.lock() {
+/// Forgets `root`'s slot if `owner` still holds it: its app has shut down and dealt with its
+/// backups.
+pub fn clear_dirty(root: &std::path::Path, owner: u64) {
+    if let Ok(mut d) = DIRTY.lock()
+        && d.get(root).is_some_and(|slot| slot.owner == owner)
+    {
         d.remove(root);
     }
 }

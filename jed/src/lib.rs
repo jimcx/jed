@@ -1114,7 +1114,7 @@ pub mod gui {
 
     impl Drop for Instance {
         fn drop(&mut self) {
-            crate::panic::set_ipc_socket(self.server.path().to_path_buf(), None);
+            crate::panic::set_ipc_socket(0, self.server.path().to_path_buf(), None);
         }
     }
 
@@ -1133,7 +1133,7 @@ pub mod gui {
             Some(_) => responder.answer(Reply::error("a window request needs an absolute path")),
             None => responder.answer(Reply::error("jed-gui only takes window requests")),
         })?;
-        crate::panic::set_ipc_socket(socket.to_path_buf(), Some(socket.to_path_buf()));
+        crate::panic::set_ipc_socket(0, socket.to_path_buf(), Some(socket.to_path_buf()));
         Ok(Instance { server })
     }
 

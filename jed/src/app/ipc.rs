@@ -95,7 +95,11 @@ impl App {
         match result {
             Ok(server) => {
                 tracing::info!(path = %server.path().display(), "listening for task clients");
-                crate::panic::set_ipc_socket(self.workspace.root.clone(), Some(server.path().to_path_buf()));
+                crate::panic::set_ipc_socket(
+                    self.panic_owner,
+                    self.workspace.root.clone(),
+                    Some(server.path().to_path_buf()),
+                );
                 self.tasks.ipc = Some(server.path().to_path_buf());
                 self.ipc.server = Some(server);
             }
@@ -224,7 +228,7 @@ impl App {
         self.ipc.server = None;
         self.ipc.claim = None;
         self.tasks.ipc = None;
-        crate::panic::set_ipc_socket(self.workspace.root.clone(), None);
+        crate::panic::set_ipc_socket(self.panic_owner, self.workspace.root.clone(), None);
     }
 }
 

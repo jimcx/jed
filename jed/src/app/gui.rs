@@ -209,8 +209,8 @@ impl App {
     }
 
     /// Whether a close is under way: the save prompt is up, saves are pending, or the app is
-    /// quitting. False right after `close_window` when nothing needed asking, and once the user
-    /// cancels (the Quit walk's signal to stop).
+    /// quitting. False once the user cancels (or a save fails / Save As is abandoned): the Quit
+    /// walk's signal to stop.
     pub fn closing(&self) -> bool {
         self.should_quit
             || self.after_save == Some(super::AfterSave::Quit)

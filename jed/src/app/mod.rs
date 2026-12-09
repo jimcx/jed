@@ -377,6 +377,9 @@ pub struct App {
     /// Where the session file goes (`paths::state_dir()`); `None` turns sessions off (tests,
     /// unless set before `test_start`).
     pub state_dir: Option<PathBuf>,
+    /// Names this app's slots in `panic`, so a closed app's late shutdown leaves a newer app's on
+    /// the same root alone.
+    pub(crate) panic_owner: u64,
     /// The home and config home the shell integration's init files are under (`paths::home()`,
     /// `paths::config_home()`); tests point it at a temp dir.
     pub shell_home: (PathBuf, PathBuf),
@@ -697,6 +700,7 @@ impl App {
             logs: Default::default(),
             log_tabs: Default::default(),
             config_dir: crate::paths::config_dir(),
+            panic_owner: crate::panic::next_owner(),
             #[cfg(not(test))]
             state_dir: Some(crate::paths::state_dir()),
             #[cfg(test)]
