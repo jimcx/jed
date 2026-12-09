@@ -72,6 +72,11 @@ jobs:
       - name: Build
         run: cargo build --release -p jed -p jmux
 
+      # Build the tests in their own step so the time limit below covers only the run,
+      # as scripts/check does.
+      - name: Build tests
+        run: cargo test --workspace --no-run
+
       # Each multi-thread tokio test runtime starts a worker per CPU and a test runs per CPU:
       # CPUs² threads, past a Gitea container's process limit. scripts/check does the same.
       - name: Test
