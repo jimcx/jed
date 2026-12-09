@@ -160,4 +160,22 @@ mod tests {
             "assets/jed.svg is out of date: run JED_WRITE_ICON=1 scripts/check test icon_matches_logo"
         );
     }
+
+    /// docs/dev/modules.md's `splash.rs` line says the icon is generated and how to regenerate it.
+    #[test]
+    fn modules_doc_explains_icon_generation() {
+        let doc = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../docs/dev/modules.md"
+        ))
+        .unwrap();
+        let line = doc
+            .lines()
+            .find(|l| l.starts_with("- `splash.rs`"))
+            .expect("splash.rs line");
+        assert!(
+            line.contains("assets/jed.svg") && line.contains("JED_WRITE_ICON=1"),
+            "modules.md's splash.rs line must mention assets/jed.svg and JED_WRITE_ICON=1"
+        );
+    }
 }
