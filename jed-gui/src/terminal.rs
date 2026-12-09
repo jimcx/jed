@@ -184,11 +184,7 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) -> LaidTerminal {
         let system = window.text_system().clone();
-        let ui_style = window.text_style();
-        let tab_font = TabFont {
-            font: ui_style.font(),
-            size: ui_style.font_size.to_pixels(window.rem_size()),
-        };
+        let tab_font = TabFont::of(window);
         let (font, font_size) = self
             .root
             .update(cx, |root, _| (root.editor_font(&system), root.app.settings.font_size));

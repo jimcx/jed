@@ -2,15 +2,17 @@
 //! dialogs, find widget and popups read, so the look is tuned in one place. Colours still come
 //! from the theme's keys.
 
-/// The tab bar's height: compact, a UI text line and a little room (VS Code's is 35).
-pub const TAB_HEIGHT: f32 = 26.0;
+/// A tab title's text size (the kind glyph, close button and dirty dot too).
+pub const TAB_TEXT: f32 = 12.0;
+/// The tab bar's height: compact, an explorer row's (`ROW_H`) (VS Code's is 35).
+pub const TAB_HEIGHT: f32 = 22.0;
 /// Padding left and right inside a tab.
 pub const TAB_PAD: f32 = 8.0;
 /// The kind icon's box and the gap after it.
-pub const TAB_ICON: f32 = 14.0;
+pub const TAB_ICON: f32 = 12.0;
 pub const TAB_GAP: f32 = 4.0;
 /// The close button's box.
-pub const TAB_CLOSE: f32 = 16.0;
+pub const TAB_CLOSE: f32 = 14.0;
 /// A tab's bounds before its label is clipped.
 pub const TAB_MIN_WIDTH: f32 = 48.0;
 pub const TAB_MAX_WIDTH: f32 = 240.0;
