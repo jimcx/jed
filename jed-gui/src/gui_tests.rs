@@ -4049,7 +4049,8 @@ fn gui_k2_a_diff_tab_marks_its_hunks(cx: &mut TestAppContext) {
     let _entered = rt.enter();
     let (root, mut cx, _dir) = open_repo(cx);
     until(&root, &mut cx, |a| !a.git.running() && a.git.status.is_some());
-    let path = _dir.path().join("a.txt");
+    // Under the resolved dir, as the app's root is: macOS's temp dir (`/var/…`) is a link.
+    let path = std::fs::canonicalize(_dir.path()).unwrap().join("a.txt");
     root.update_in(&mut cx, |r, _, cx| {
         r.app.open_diff(path, jed::gui::Pair::UNSTAGED);
         r.turn(cx);

@@ -630,9 +630,11 @@ impl Loaded {
     /// Blocking: reads `file`.
     pub fn scratch(dir: &std::path::Path, file: Option<&std::path::Path>) -> Result<Loaded, String> {
         let workspace = Workspace::load(workspace::normalize(dir));
-        let initial = match file {
+        // The file under the normalized path too, as the app opens files: macOS's temp dir
+        // (`/var/…`) is a link to `/private/var/…`, and a file outside the root has no git state.
+        let initial = match file.map(workspace::normalize) {
             Some(path) => Some(app::InitialFile {
-                buffer: Buffer::open_with(path, workspace.settings().indentation())
+                buffer: Buffer::open_with(&path, workspace.settings().indentation())
                     .map_err(|e| format!("{}: {e}", path.display()))?,
                 goto: None,
             }),
