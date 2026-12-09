@@ -20,8 +20,11 @@ struct Dirty {
 /// window); the hook removes every file.
 static IPC_SOCKET: Mutex<BTreeMap<PathBuf, (u64, PathBuf)>> = Mutex::new(BTreeMap::new());
 
+/// The owner of a slot no `App` holds (jed-gui's own socket); `next_owner` never returns it.
+pub const NO_APP_OWNER: u64 = 0;
+
 /// A fresh id for an `App` to name its slots by (a closed app's late shutdown must not clear a
-/// newer app's slots on the same root).
+/// newer app's slots on the same root). Never `NO_APP_OWNER`.
 pub fn next_owner() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -80,7 +83,7 @@ pub fn set_dirty(owner: u64, state_dir: PathBuf, root: PathBuf, snapshots: Vec<S
 
 /// Forgets `root`'s slot if `owner` still holds it: its app has shut down and dealt with its
 /// backups.
-pub fn clear_dirty(root: &std::path::Path, owner: u64) {
+pub fn clear_dirty(owner: u64, root: &std::path::Path) {
     if let Ok(mut d) = DIRTY.lock()
         && d.get(root).is_some_and(|slot| slot.owner == owner)
     {
@@ -135,4 +138,26 @@ fn back_up(only: Option<&std::path::Path>) -> Vec<PathBuf> {
                 .filter_map(move |s| backup::write(&dirty.state_dir, root, s, time).ok())
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn socket_of(root: &std::path::Path) -> Option<PathBuf> {
+        IPC_SOCKET.lock().unwrap().get(root).map(|(_, path)| path.clone())
+    }
+
+    /// An older app forgetting its socket leaves a newer app's on the same root alone.
+    #[test]
+    fn ipc_socket_cleared_only_by_its_owner() {
+        let root = PathBuf::from("/panic-tests/ipc-socket-owner");
+        let (old, new) = (next_owner(), next_owner());
+        set_ipc_socket(old, root.clone(), Some(PathBuf::from("/run/old.sock")));
+        set_ipc_socket(new, root.clone(), Some(PathBuf::from("/run/new.sock")));
+        set_ipc_socket(old, root.clone(), None);
+        assert_eq!(socket_of(&root), Some(PathBuf::from("/run/new.sock")));
+        set_ipc_socket(new, root.clone(), None);
+        assert_eq!(socket_of(&root), None);
+    }
 }
