@@ -1793,7 +1793,7 @@ pub(crate) fn paint_text(
         }
         let drawn = drawn_char(piece);
         if let Some(c) = drawn {
-            paint_drawn(c, (text_x + m.advance * (col + cell) as f32, y), fg, m, window);
+            paint_drawn(c, (text_x, col + cell, y), fg, m, window);
             if underline.is_none() && strikethrough.is_none() {
                 continue;
             }
@@ -1828,15 +1828,27 @@ fn drawn_char(piece: &str) -> Option<char> {
         .filter(|&c| chars.next().is_none() && cell_glyphs::drawn(c))
 }
 
-/// Paints a `cell_glyphs::drawn` char in the cell at `left`, `top`: its rectangles snapped to
-/// device pixels, so a block or line meets the next cell's with no seam.
-fn paint_drawn(c: char, (left, top): (Pixels, Pixels), fg: Hsla, m: &Metrics, window: &mut Window) {
+/// The device-pixel left and right edges of text cell `index`; each is `text_x + advance * n`
+/// rounded, so a cell's right edge is exactly the next cell's left edge.
+fn drawn_x_edges(text_x: Pixels, advance: Pixels, index: usize, scale: f32) -> (i32, i32) {
+    let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
+    (
+        device(text_x + advance * index as f32),
+        device(text_x + advance * (index + 1) as f32),
+    )
+}
+
+/// Paints a `cell_glyphs::drawn` char in text cell `index` (`text_x` is cell 0's x) of the row at
+/// `top`: its rectangles snapped to device pixels, so a block or line meets the next cell's with
+/// no seam. Both x edges come from `text_x + advance * n`, the sum the neighbour rounds too.
+fn paint_drawn(c: char, (text_x, index, top): (Pixels, usize, Pixels), fg: Hsla, m: &Metrics, window: &mut Window) {
     let scale = window.scale_factor();
     let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
+    let (x0, x1) = drawn_x_edges(text_x, m.advance, index, scale);
     let cell = cell_glyphs::Cell {
-        x0: device(left),
+        x0,
         y0: device(top),
-        x1: device(left + m.advance),
+        x1,
         y1: device(top + m.line_height),
     };
     let logical = |v: i32| px(v as f32 / scale);
@@ -2133,15 +2145,13 @@ mod tests {
     fn drawn_cells_share_their_edges_with_the_next_cell() {
         let mut bad = vec![];
         for scale in [1.0_f32, 1.25, 1.5, 2.0] {
-            let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
             for advance in (0..200).map(|i| 7.0 + i as f32 * 0.0137) {
                 for text_x in [0.0_f32, 41.3, 52.7] {
                     for col in 0..300usize {
                         let (advance, text_x) = (px(advance), px(text_x));
                         // As `paint_drawn` computes them: this cell's x1 and the next cell's x0.
-                        let left = text_x + advance * col as f32;
-                        let x1 = device(left + advance);
-                        let next_x0 = device(text_x + advance * (col + 1) as f32);
+                        let x1 = drawn_x_edges(text_x, advance, col, scale).1;
+                        let next_x0 = drawn_x_edges(text_x, advance, col + 1, scale).0;
                         if x1 != next_x0 {
                             bad.push((f32::from(advance), f32::from(text_x), col));
                         }
