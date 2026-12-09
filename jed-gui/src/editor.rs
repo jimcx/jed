@@ -2138,9 +2138,9 @@ pub(crate) fn paint_cells_shifted(
 mod tests {
     use super::*;
 
-    /// Issue #125: the right edge `paint_drawn` rounds (`left + advance`) must land on the same
-    /// device pixel as the next cell's left edge (`text_x + advance * (col + 1)`), or adjacent
-    /// drawn cells leave a 1 px seam or overlap.
+    /// Issue #125: `drawn_x_edges` must give cell n's right edge on the same device pixel as
+    /// cell n+1's left edge (x1 was once rounded from `left + advance`), or adjacent drawn
+    /// cells leave a 1 px seam or overlap.
     #[test]
     fn drawn_cells_share_their_edges_with_the_next_cell() {
         let mut bad = vec![];
@@ -2149,7 +2149,7 @@ mod tests {
                 for text_x in [0.0_f32, 41.3, 52.7] {
                     for col in 0..300usize {
                         let (advance, text_x) = (px(advance), px(text_x));
-                        // As `paint_drawn` computes them: this cell's x1 and the next cell's x0.
+                        // This cell's x1 and the next cell's x0 must agree.
                         let x1 = drawn_x_edges(text_x, advance, col, scale).1;
                         let next_x0 = drawn_x_edges(text_x, advance, col + 1, scale).0;
                         if x1 != next_x0 {
