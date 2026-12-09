@@ -1562,7 +1562,6 @@ impl Element for EditorElement {
                 }
                 // No text: the splash for an empty group.
                 (None, None, None, None, None) => {
-                    window.paint_quad(fill(geom.rect, editor_bg));
                     for (x, y, text, style) in &g.splash {
                         let at = (geom.rect.origin.x, geom.rect.origin.y + m.line_height * f32::from(*y));
                         paint_text(text, usize::from(*x), style, &laid.editor, at, m, window, cx);
