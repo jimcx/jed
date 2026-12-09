@@ -35,9 +35,12 @@ runs:
     # On GitHub only main saves the cache (branches and tags restore main's): a
     # target/ with gpui in it is most of GitHub's 10 GB per repository, so
     # per-branch caches would evict main's. Gitea's cache server keeps saving.
+    # A failed run (a failing test, clippy) still saves: what it compiled makes
+    # the next run's build faster, whatever that run changes.
     - uses: Swatinem/rust-cache@v2
       with:
         save-if: ${{ github.ref == 'refs/heads/main' || !!env.GITEA_ACTIONS }}
+        cache-on-failure: true
 
     # jed-gui's gpui needs these to build (docs/dev/crates.md, "Building jed-gui").
     - name: Install gpui build dependencies
