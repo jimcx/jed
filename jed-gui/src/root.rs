@@ -1840,8 +1840,7 @@ impl Render for Root {
                 let bg = style.bg.map_or_else(Hsla::default, crate::editor::hsla);
                 let fg = style.fg.map_or_else(Hsla::default, crate::editor::hsla);
                 let dim = theme.neutral("tab.groupNumber").fg.map_or(fg, crate::editor::hsla);
-                let ui = window.text_style();
-                let (font, size) = (ui.font(), ui.font_size.to_pixels(window.rem_size()));
+                let crate::editor::TabFont { font, size } = crate::editor::TabFont::of(window);
                 let at = press.at - press.grab;
                 let mut copy = div()
                     .absolute()
