@@ -273,7 +273,6 @@ pub fn elements(
             if line.link {
                 let link = MouseTarget::Hover { link: true };
                 row = record(row, pieces, Piece::HoverLink)
-                    .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, press(root.clone(), link.clone()))
                     .on_mouse_move(moved(root.clone(), link));
             }
@@ -459,8 +458,7 @@ fn list(
             .px(px(style::ROW_PAD))
             .rounded(px(style::ROW_RADIUS))
             .whitespace_nowrap()
-            .overflow_hidden()
-            .cursor_pointer();
+            .overflow_hidden();
         if row.selected
             && let Some(sel_bg) = sel_bg
         {
@@ -529,7 +527,6 @@ fn peek_button(
         .flex_none()
         .px(px(style::BUTTON_PAD))
         .rounded(px(style::ROW_RADIUS))
-        .cursor_pointer()
         .child(label)
         .on_mouse_down(MouseButton::Left, press(root.clone(), MouseTarget::QuickDiff(part)))
         .on_mouse_move(moved(root.clone(), MouseTarget::QuickDiff(part)))
@@ -601,7 +598,6 @@ fn peek(
             .whitespace_nowrap()
             .overflow_hidden()
             .bg(bgc)
-            .cursor_pointer()
             .child(format!("{} {}", if row.added { '+' } else { '-' }, row.text))
             .on_mouse_down(
                 MouseButton::Left,

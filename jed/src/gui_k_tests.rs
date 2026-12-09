@@ -661,9 +661,10 @@ async fn gui_k3_borders_and_dividers_resize() {
     );
 }
 
-/// A scroll bar, a tab, a status item and a banner's button are clickable: a hand.
+/// A scroll bar, a tab, a status item, a banner's button and an Explorer row are clickable but
+/// keep the normal arrow: no hand anywhere.
 #[tokio::test(flavor = "multi_thread")]
-async fn gui_k3_clickable_items_give_a_hand() {
+async fn gui_k3_clickable_items_keep_the_arrow() {
     let (_d, app) = app_with("hello\n", "");
     let bar = MouseTarget::ScrollBar(BarPoint {
         target: ScrollTarget::Group(1),
@@ -671,13 +672,14 @@ async fn gui_k3_clickable_items_give_a_hand() {
         len: 10,
         thumb: Some(true),
     });
-    assert_eq!(app.pointer_for(&bar), Pointer::Named("pointer"));
-    assert_eq!(app.pointer_for(&MouseTarget::Tab(1, 0)), Pointer::Named("pointer"));
-    assert_eq!(app.pointer_for(&MouseTarget::StatusLanguage), Pointer::Named("pointer"));
+    assert_eq!(app.pointer_for(&bar), Pointer::Default);
+    assert_eq!(app.pointer_for(&MouseTarget::Tab(1, 0)), Pointer::Default);
+    assert_eq!(app.pointer_for(&MouseTarget::StatusLanguage), Pointer::Default);
+    assert_eq!(app.pointer_for(&MouseTarget::ExplorerRow(0)), Pointer::Default);
     assert_eq!(app.pointer_for(&MouseTarget::Status), Pointer::Default, "blank bar");
     assert_eq!(
         app.pointer_for(&MouseTarget::Banner(1, Some(BannerAction::Reload))),
-        Pointer::Named("pointer")
+        Pointer::Default
     );
     assert_eq!(app.pointer_for(&MouseTarget::Banner(1, None)), Pointer::Default);
     assert_eq!(

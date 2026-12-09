@@ -160,7 +160,6 @@ fn line_pieces(
             Some(key) => row.child(
                 record(el, painted_at, Piece::DialogButton(n, i))
                     .id(("dialog-button", i))
-                    .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |root, _ev: &gpui::MouseDownEvent, _w, cx| {

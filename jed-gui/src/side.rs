@@ -339,7 +339,7 @@ pub fn activity_bar(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     }),
                 )
                 .on_mouse_move(cx.listener(move |root, _ev: &gpui::MouseMoveEvent, _window, cx| {
-                    root.set_pointer_shape(jed::gui::Pointer::Named("pointer"), cx);
+                    root.set_pointer_shape(jed::gui::Pointer::Default, cx);
                 })),
         );
     }
@@ -525,7 +525,8 @@ pub fn side_panel(
         .bottom_0()
         .right_0()
         .w(px(SASH_W))
-        .cursor_col_resize()
+        // The rows under it aren't hovered: their move handlers would take the resize arrow away.
+        .block_mouse_except_scroll()
         .child(
             div()
                 .absolute()

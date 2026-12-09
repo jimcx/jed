@@ -148,8 +148,7 @@ pub fn find_widget(
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(style::ROW_RADIUS))
-                .cursor_pointer(),
+                .rounded(px(style::ROW_RADIUS)),
             style,
         )
         .child(t.label);

@@ -4382,8 +4382,37 @@ fn gui_k3_the_caret_blinks_and_input_shows_it(cx: &mut TestAppContext) {
     }
 }
 
+/// The shape follows real moves between surfaces: the editor's text is the I-beam, an Explorer
+/// row the normal arrow, the side panel's sash beside that row its resize arrow (the row under
+/// it is not hovered) and the panel's blank space, which sets no shape of its own, the arrow
+/// again (`Root::watch_pointer`).
+#[gpui::test]
+fn gui_k3_moving_onto_an_explorer_row_resets_the_pointer(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open(cx, "hello\n");
+    until(&root, &mut cx, |a| a.explorer.row_count() == 2);
+    let shape = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.pointer);
+    cx.simulate_mouse_move(workspace_cell(&root, &cx, 8, 2), None, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(shape(&root, &cx), jed::gui::Pointer::Text, "the editor's text");
+    let row = row_point(&root, &cx, 1);
+    cx.simulate_mouse_move(row, None, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(shape(&root, &cx), jed::gui::Pointer::Default, "an Explorer row");
+    let s = side_state(&root, &cx);
+    let sash = point(s.layout.left + s.layout.width - gpui::px(2.), row.y);
+    cx.simulate_mouse_move(sash, None, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(shape(&root, &cx), jed::gui::Pointer::ColResize, "the sash");
+    let blank = point(row.x, gpui::px(300.));
+    cx.simulate_mouse_move(blank, None, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(shape(&root, &cx), jed::gui::Pointer::Default, "the panel's blank space");
+}
+
 /// Moving over an editor's text gives the I-beam, over a split's divider the resize arrow, over
-/// a status item a hand and over the side panel's sash a column resize.
+/// a status item the normal arrow (no hand) and over the side panel's sash a column resize.
 #[gpui::test]
 fn gui_k3_each_area_gives_its_pointer_shape(cx: &mut TestAppContext) {
     let rt = runtime();
@@ -4420,8 +4449,8 @@ fn gui_k3_each_area_gives_its_pointer_shape(cx: &mut TestAppContext) {
     });
     assert_eq!(
         root.read_with(&cx, |r, _| r.pointer),
-        jed::gui::Pointer::Named("pointer"),
-        "a status item"
+        jed::gui::Pointer::Default,
+        "a status item: the normal arrow, no hand"
     );
     // The side panel's sash.
     let at = point(gpui::px(40.), gpui::px(40.));

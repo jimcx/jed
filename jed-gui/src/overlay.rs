@@ -420,7 +420,7 @@ pub fn palette(
         line = record(line, pieces, Piece::PaletteRow(row.index));
         if live {
             let index = row.index;
-            line = line.cursor_pointer().on_mouse_down(
+            line = line.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
                     root.overlay_press(
@@ -487,8 +487,7 @@ fn bar(
         .left(x)
         .top(top)
         .w(px(style::OVERLAY_BAR_W))
-        .h(len)
-        .cursor_pointer();
+        .h(len);
     if let Some(bar) = bar {
         el = el.child(thumb_element(theme, &bar));
     }
@@ -729,7 +728,7 @@ pub fn keys_view(
         line = record(line, pieces, Piece::KeysRow(row.index));
         if live {
             let index = row.index;
-            line = line.cursor_pointer().on_mouse_down(
+            line = line.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |root, ev: &gpui::MouseDownEvent, _w, cx| {
                     root.overlay_press(
@@ -805,7 +804,7 @@ impl Root {
         let pointer = if part == Part::Input {
             jed::gui::Pointer::Text
         } else {
-            jed::gui::Pointer::Named("pointer")
+            jed::gui::Pointer::Default
         };
         self.set_pointer_shape(pointer, cx);
         self.turn(cx);
@@ -829,7 +828,7 @@ impl Root {
                 jed::gui::SidePoint::default(),
                 action,
             );
-            self.set_pointer_shape(jed::gui::Pointer::Named("pointer"), cx);
+            self.set_pointer_shape(jed::gui::Pointer::Default, cx);
             self.turn(cx);
         }
     }
@@ -844,7 +843,7 @@ impl Root {
                 jed::gui::SidePoint::default(),
                 action,
             );
-            self.set_pointer_shape(jed::gui::Pointer::Named("pointer"), cx);
+            self.set_pointer_shape(jed::gui::Pointer::Default, cx);
             if self.app.redraw_pending() {
                 self.turn(cx);
             }

@@ -1091,6 +1091,14 @@ impl EditorElement {
                 });
             }
         });
+        // Every buttonless move, wherever it is: a surface that sets no shape of its own gets the
+        // normal arrow (`Root::watch_pointer`). A drag keeps the shape it set.
+        let root = self.root.clone();
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _window, cx| {
+            if phase == DispatchPhase::Capture && ev.pressed_button.is_none() {
+                root.update(cx, |r, cx| r.watch_pointer(cx));
+            }
+        });
         let root = self.root.clone();
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {

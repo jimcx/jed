@@ -146,6 +146,8 @@ pub struct Root {
     /// The mouse pointer's shape over the last surface the pointer moved on, applied to the
     /// window while painting.
     pub(crate) pointer: MousePointer,
+    /// Whether a handler set `pointer` during the mouse move being dispatched (`watch_pointer`).
+    pointer_set: bool,
     /// How many titles the frames have set and the last one (tests: a title change sets the
     /// window's once).
     #[cfg(test)]
@@ -209,6 +211,7 @@ impl Root {
             pending_title: None,
             blink: true,
             pointer: MousePointer::Default,
+            pointer_set: false,
             #[cfg(test)]
             titles_set: 0,
             #[cfg(test)]
@@ -451,10 +454,27 @@ impl Root {
     pub(crate) fn set_pointer_shape(&mut self, pointer: MousePointer, cx: &mut Context<Self>) {
         // Every pointer event is input: the caret shows again.
         self.blink = true;
+        self.pointer_set = true;
         if pointer != self.pointer {
             self.pointer = pointer;
             cx.notify();
         }
+    }
+
+    /// A mouse move with no button held is starting its dispatch (the editor element's capture
+    /// listener): once every handler has run, a move no surface claimed (an Explorer row, the
+    /// side panel's blank space, a gap between items) gets the normal arrow, so the I-beam or a
+    /// resize arrow never stays behind on a surface that sets no shape of its own.
+    pub(crate) fn watch_pointer(&mut self, cx: &mut Context<Self>) {
+        self.pointer_set = false;
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            _ = this.update(cx, |root, cx| {
+                if !root.pointer_set {
+                    root.set_pointer_shape(MousePointer::Default, cx);
+                }
+            });
+        });
     }
 
     /// `App::shutdown`, once, blocking: the program's end (`on_app_quit`), where nothing is left
@@ -752,13 +772,8 @@ impl Root {
     /// The pointer on the open context menu's item `item` (`None`: its padding): a press runs the
     /// item, a move selects it.
     pub fn menu_event(&mut self, kind: PointerKind, clicks: u8, item: Option<usize>, cx: &mut Context<Self>) {
-        // A menu item is clickable: a hand; its padding the default.
-        let pointer = if item.is_some() {
-            MousePointer::Named("pointer")
-        } else {
-            MousePointer::Default
-        };
-        self.set_pointer_shape(pointer, cx);
+        // A menu, its items too, has the normal arrow (no hand anywhere).
+        self.set_pointer_shape(MousePointer::Default, cx);
         let action = MouseAction::new(kind, clicks);
         self.app
             .side_mouse(MouseTarget::ContextMenu { item }, SidePoint::default(), action);
@@ -1113,7 +1128,7 @@ impl Root {
         );
         let pointer = match part {
             FindPart::Input(..) => MousePointer::Text,
-            _ => MousePointer::Named("pointer"),
+            _ => MousePointer::Default,
         };
         self.set_pointer_shape(pointer, cx);
         self.turn(cx);
