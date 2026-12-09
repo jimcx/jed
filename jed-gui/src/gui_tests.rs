@@ -1906,6 +1906,27 @@ fn gui_h_completion_list_is_placed_from_the_cursor_cell_and_a_click_accepts(cx: 
     assert!(text(&root, &cx).ends_with(&format!("\n{label}")), "{label} inserted");
 }
 
+/// A completion label split into runs by the filter's highlighted match is laid out as one line
+/// of text in its row, not a run per line stacked past the row's height.
+#[gpui::test]
+fn gui_h_a_completion_labels_runs_stay_on_one_line(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, cx, _dir) = completing(cx);
+    let v = layout(&root, &cx).popups.completion.clone().unwrap();
+    let row = &v.content.rows[0];
+    assert!(
+        row.runs.len() > 1,
+        "the typed `al` is highlighted apart from the rest: {row:?}"
+    );
+    let label = piece_bounds(&root, &cx, crate::overlay::Piece::CompletionLabel(v.content.top));
+    let line = piece_bounds(&root, &cx, crate::overlay::Piece::CompletionRow(v.content.top));
+    assert!(
+        label.size.height <= line.size.height,
+        "the label ({label:?}) fits its row ({line:?})"
+    );
+}
+
 #[gpui::test]
 fn gui_h_the_wheel_scrolls_the_completion_list_and_not_the_editor(cx: &mut TestAppContext) {
     let rt = runtime();

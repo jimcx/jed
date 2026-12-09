@@ -46,6 +46,17 @@ impl Ui {
         }
     }
 
+    /// The editor popups' text: this font at `style::POPUP_TEXT`, so a line fits a row (the
+    /// window's default size and line height are taller than `UI_ROW_H`).
+    pub fn popup(&self) -> Ui {
+        let size = px(style::POPUP_TEXT);
+        Ui {
+            font: self.font.clone(),
+            size,
+            line_height: size * style::UI_LINE_HEIGHT,
+        }
+    }
+
     /// A div in the UI font.
     fn text(&self, el: gpui::Div) -> gpui::Div {
         el.font(self.font.clone())
@@ -83,8 +94,11 @@ pub enum Piece {
     Completion,
     /// A completion row by its index in the list.
     CompletionRow(usize),
+    /// A completion row's label (its runs, without the mark and detail).
+    CompletionLabel(usize),
     CodeActions,
     CodeActionRow(usize),
+    CodeActionLabel(usize),
     Peek,
     PeekStage,
     PeekClose,

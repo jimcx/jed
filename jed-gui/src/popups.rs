@@ -1,6 +1,7 @@
 //! The editor's popups (hover, completion list, code actions, the quick diff peek and the tab
 //! tooltip) as native gpui elements: the app's content (`jed::gui::HoverContent`, `ListContent`,
-//! `PeekContent`) laid out in the UI font and sized/placed here from its model anchor (a
+//! `PeekContent`) laid out at the UI font's size (the hover and the completion list in the
+//! editor's monospace font, as in VS Code; the rest in the UI font) and sized/placed here from its model anchor (a
 //! `ByteIdx`'s cell in a group's editor area, a peek's line, a tab's pixel bounds), sizes from
 //! `style.rs`. Each element resolves its own presses to the `MouseTarget` the TUI's hit map
 //! gives (`Hover`, `Completion`, `CodeActions`, `QuickDiff`) and sends it through
@@ -41,17 +42,21 @@ pub fn hover_text_width(area_w: Pixels) -> Pixels {
     hover_width(area_w) - px(2. * (style::BOX_PAD + style::BOX_BORDER))
 }
 
-/// How many rows a hover line's `text` wraps into at `width` in the UI font (bold for a
-/// heading), as the hover's `StyledText` wraps it: what `App::fill_popups` scrolls the hover by.
-pub fn hover_rows(system: &gpui::WindowTextSystem, ui: &Ui, text: &str, heading: bool, width: Pixels) -> usize {
+/// How many rows a hover line's `text` wraps into at `width` in the monospace `mono` at the UI
+/// size (bold for a heading), as the hover's `StyledText` wraps it: what `App::fill_popups`
+/// scrolls the hover by.
+pub fn hover_rows(
+    system: &gpui::WindowTextSystem,
+    ui: &Ui,
+    mono: &gpui::Font,
+    text: &str,
+    heading: bool,
+    width: Pixels,
+) -> usize {
     if text.is_empty() {
         return 1;
     }
-    let font = if heading {
-        ui.font.clone().bold()
-    } else {
-        ui.font.clone()
-    };
+    let font = if heading { mono.clone().bold() } else { mono.clone() };
     let run = TextRun {
         len: text.len(),
         font,
@@ -188,11 +193,18 @@ fn placed(
     }
 }
 
-/// A popup box in the UI font: `width` wide, its fill, border and padding, a column of rows
+/// A popup box in `font` at the UI size: `width` wide, its fill, border and padding, a column of rows
 /// `gap` apart, opaque to the pointer. It does not clip (its rows clip themselves and it is as
 /// tall as they are): gpui hit-tests a clipping box inside its border, and a press on the border
 /// must be the popup's too.
-fn popup_box(ui: &Ui, colors: (Hsla, Option<Hsla>), border: Hsla, width: Pixels, gap: f32) -> gpui::Div {
+fn popup_box(
+    ui: &Ui,
+    font: &gpui::Font,
+    colors: (Hsla, Option<Hsla>),
+    border: Hsla,
+    width: Pixels,
+    gap: f32,
+) -> gpui::Div {
     opaque(painted(
         div()
             .w(width)
@@ -205,7 +217,7 @@ fn popup_box(ui: &Ui, colors: (Hsla, Option<Hsla>), border: Hsla, width: Pixels,
             .gap(px(gap)),
         colors,
     ))
-    .font(ui.font.clone())
+    .font(font.clone())
     .text_size(ui.size)
     .line_height(ui.line_height)
 }
@@ -216,7 +228,7 @@ fn ellipsis(row_h: Pixels, color: Hsla) -> gpui::Div {
 }
 
 /// The popup elements over the editor element whose top left is `origin` and whose bounds is
-/// `bounds`; `metrics` maps the anchor cells to pixels.
+/// `bounds`; `ui` is `Ui::popup`, `metrics` maps the anchor cells to pixels.
 #[allow(clippy::too_many_arguments)]
 pub fn elements(
     theme: &Theme,
@@ -256,7 +268,7 @@ pub fn elements(
         let height = box_height(content.rows + marks, 0.);
         let (top, above) = place_vertical(at.y, metrics.line_height, height, area);
         // Every wrapped row is a box row tall, so the rows scroll by whole rows.
-        let mut b = popup_box(ui, (fg, bg), border, width, 0.).line_height(row_h);
+        let mut b = popup_box(ui, &metrics.font, (fg, bg), border, width, 0.).line_height(row_h);
         b = record_box(b, pieces, Piece::Hover);
         let target = MouseTarget::Hover { link: false };
         b = b.on_mouse_down(MouseButton::Left, press(root.clone(), target.clone()));
@@ -269,7 +281,7 @@ pub fn elements(
         // The shown rows: the lines from the first one's `skip`th row, clipped to `rows`.
         let mut lines = div().relative().top(-(row_h * content.skip as f32)).flex().flex_col();
         for line in &content.lines {
-            let mut row = hover_line(theme, ui, content, line, fg, row_h);
+            let mut row = hover_line(theme, &metrics.font, content, line, fg, row_h);
             if line.link {
                 let link = MouseTarget::Hover { link: true };
                 row = record(row, pieces, Piece::HoverLink)
@@ -364,9 +376,16 @@ pub fn elements(
     out
 }
 
-/// One hover line: a 1 px rule centred in its row, or its runs shaped, wrapping to the box's
-/// width in `row_h` rows.
-fn hover_line(theme: &Theme, ui: &Ui, content: &HoverContent, line: &HoverLine, fg: Hsla, row_h: Pixels) -> gpui::Div {
+/// One hover line: a 1 px rule centred in its row, or its runs shaped in `mono`, wrapping to the
+/// box's width in `row_h` rows.
+fn hover_line(
+    theme: &Theme,
+    mono: &gpui::Font,
+    content: &HoverContent,
+    line: &HoverLine,
+    fg: Hsla,
+    row_h: Pixels,
+) -> gpui::Div {
     if line.rule {
         let (_, _, border) = box_colors(theme, &content.chrome);
         return div()
@@ -379,7 +398,7 @@ fn hover_line(theme: &Theme, ui: &Ui, content: &HoverContent, line: &HoverLine, 
     let mut runs = Vec::new();
     for run in &line.runs {
         let color = key_color(theme, &content.chrome, run.key, fg);
-        let mut font = ui.font.clone();
+        let mut font = mono.clone();
         if run.key == Some("editorHoverWidget.heading") {
             font = font.bold();
         }
@@ -424,7 +443,10 @@ fn list(
     } else {
         MouseTarget::CodeActions { row: None }
     };
-    let mut b = popup_box(ui, (fg, bg), border, width, style::LIST_ROW_GAP)
+    // The completion list in the editor's font (its labels are code), the code actions in the
+    // UI font.
+    let font = if completion { &metrics.font } else { &ui.font };
+    let mut b = popup_box(ui, font, (fg, bg), border, width, style::LIST_ROW_GAP)
         .on_mouse_down(MouseButton::Left, press(root.clone(), target.clone()))
         .on_mouse_up(MouseButton::Left, released(root.clone(), target.clone()))
         .on_mouse_move(moved(root.clone(), target.clone()))
@@ -467,15 +489,35 @@ fn list(
         if let Some(mark) = &row.mark {
             line = line.child(run_el(theme, &content.chrome, mark, fg));
         }
-        let mut label = div().flex_1().min_w_0().overflow_hidden();
+        // The label's runs (the filter's matches highlighted) shaped as one line of text.
+        let mut text = String::new();
+        let mut runs = Vec::new();
         for run in &row.runs {
-            label = label.child(run_el(theme, &content.chrome, run, fg));
+            text.push_str(&run.text);
+            runs.push(TextRun {
+                len: run.text.len(),
+                font: font.clone(),
+                color: key_color(theme, &content.chrome, run.key, fg),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
         }
-        line = line.child(label);
+        let index = content.top + r;
+        let label = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .child(StyledText::new(text).with_runs(runs));
+        let label_piece = if completion {
+            Piece::CompletionLabel(index)
+        } else {
+            Piece::CodeActionLabel(index)
+        };
+        line = line.child(record(label, pieces, label_piece));
         if let Some(detail) = &row.detail {
             line = line.child(run_el(theme, &content.chrome, detail, fg));
         }
-        let index = content.top + r;
         let (target, piece) = if completion {
             (
                 MouseTarget::Completion { row: Some(index) },
@@ -551,7 +593,7 @@ fn peek(
     let height = box_height(1 + content.rows.len() + usize::from(content.more), style::LIST_ROW_GAP);
     let (top, above) = place_vertical(at.y, metrics.line_height, height, area);
     let body = MouseTarget::QuickDiff(PeekPart::Body);
-    let mut b = popup_box(ui, (fg, bg), border, width, style::LIST_ROW_GAP)
+    let mut b = popup_box(ui, &ui.font, (fg, bg), border, width, style::LIST_ROW_GAP)
         .on_mouse_down(MouseButton::Left, press(root.clone(), body.clone()))
         .on_mouse_up(MouseButton::Left, released(root.clone(), body.clone()))
         .on_mouse_move(moved(root.clone(), body.clone()))

@@ -54,6 +54,9 @@ pub const SCROLL_ANIM_MS: u64 = 120;
 /// Scrolls of at most this many rows (typing, a cursor move) jump instead of animating.
 pub const SCROLL_ANIM_MIN_ROWS: f64 = 2.0;
 
+/// The editor popups' text size (hover, completion, code actions, peek, tab tooltip), its line
+/// `UI_LINE_HEIGHT` times it: well inside a `UI_ROW_H` row.
+pub const POPUP_TEXT: f32 = 13.0;
 /// An overlay or popup box's UI row, padding, border and corner.
 pub const UI_ROW_H: f32 = 22.0;
 pub const BOX_PAD: f32 = 8.0;

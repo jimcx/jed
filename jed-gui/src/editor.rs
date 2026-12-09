@@ -1244,6 +1244,7 @@ impl Element for EditorElement {
         let (window_cols, window_rows) = metrics.cells(bounds);
         let origin = bounds.origin;
         let ui = crate::overlay::Ui::of(window);
+        let popup_ui = ui.popup();
         let this = self.root.clone();
         let (now, reduce_motion) = (cx.background_executor().now(), cx.reduce_motion());
         let laid = self.root.update(cx, |root, _| {
@@ -1399,7 +1400,7 @@ impl Element for EditorElement {
                 });
             }
             root.forget_markdown(&markdown);
-            // The hover's lines wrap at its box's width in each group, in the UI font.
+            // The hover's lines wrap at its box's width in each group, in the editor's font.
             let popups = root
                 .app
                 .fill_popups(&popup_areas, &layouts, &mut |group, text, heading| {
@@ -1409,7 +1410,7 @@ impl Element for EditorElement {
                         .map_or(px(style::HOVER_MAX_W), |g| {
                             crate::popups::hover_text_width(g.rect.size.width)
                         });
-                    crate::popups::hover_rows(&system, &ui, text, heading, width)
+                    crate::popups::hover_rows(&system, &popup_ui, &metrics.font, text, heading, width)
                 });
 
             let (area, grid, cursor) = focused.unwrap_or((
@@ -1441,7 +1442,7 @@ impl Element for EditorElement {
                 &root.app.theme,
                 &popups,
                 &geoms_ref,
-                &ui,
+                &popup_ui,
                 &metrics,
                 this.clone(),
                 &root.pieces,
