@@ -15531,3 +15531,28 @@ mod replace_untouched_tab {
         assert_eq!(names(&app), ["a.txt", "b.txt"], "a stays");
     }
 }
+
+mod scratch_file_path {
+    //! `Loaded::scratch` opens its file under the normalized dir, as the workspace root is: given
+    //! a path through a link (macOS's temp dir `/var/…` is one to `/private/var/…`), the file
+    //! still sits under the root, so git state finds it.
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_file_path_opens_the_file_under_the_normalized_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("a.txt"), "x\n").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let loaded = crate::Loaded::scratch(&link, Some(&link.join("a.txt"))).unwrap();
+        let path = &loaded.initial.as_ref().expect("the file is open").buffer.path;
+        assert!(
+            path.starts_with(&loaded.workspace.root),
+            "{} under {}",
+            path.display(),
+            loaded.workspace.root.display()
+        );
+    }
+}
