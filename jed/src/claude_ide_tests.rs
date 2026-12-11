@@ -414,13 +414,22 @@ async fn claude_ide_terminals_commands_and_output() {
     assert!(replies[7].error.as_ref().unwrap().contains("no terminal 4242"));
 }
 
-/// A terminal's id is its tab's number ("fakesh (2)" is 2), not its run id, whatever program each
-/// shell runs; `self` still matches the caller's `JED_TERMINAL` (its run id).
+/// A terminal's id is its tab's number ("othersh (2)" is 2), not its run id, and shells of
+/// different programs never share one; `self` still matches the caller's `JED_TERMINAL` (its run id).
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_ide_terminal_ids_are_tab_numbers() {
-    let (_d, mut app, socket, _path) = with_file(SOURCE).await;
+    let (d, mut app, socket, _path) = with_file(SOURCE).await;
     app.new_shell_in_editor();
+    // A second program ("othersh", the fake shell under another name) still takes number 2:
+    // shells are numbered across programs, so no two terminals share an id.
+    let fakesh = app.tasks.shell.clone();
+    let other = d.path().join("othersh");
+    std::os::unix::fs::symlink(&fakesh, &other).unwrap();
+    app.tasks.shell = other;
     app.new_shell_in_editor();
+    let second = app.group().active_shell().unwrap();
+    assert_eq!((second.number, second.title.as_str()), (2, "othersh (2) ○"));
+    app.tasks.shell = fakesh;
     // Close the first ("fakesh"): the next shell takes its number 1 but has run id 3.
     app.group_mut().active = app
         .group()
