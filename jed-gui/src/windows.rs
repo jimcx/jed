@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Bounds, EntityId, Global, PathPromptOptions, Pixels, SharedString, TitlebarOptions,
+    App, AppContext as _, Bounds, EntityId, Global, PathPromptOptions, Pixels, SharedString, Task, TitlebarOptions,
     WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use jed::gui::{App as JedApp, EventSource, Loaded, WindowRoots};
@@ -263,8 +263,9 @@ fn new_bounds(cx: &mut App) -> Bounds<Pixels> {
 
 /// Opens a window on `app` (started: `App::begin`; `events` its detached results) and registers
 /// it. The window is titled from the app's identity; its `App` is shut down when the program
-/// quits.
-pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> gpui::Result<WindowHandle<Root>> {
+/// quits. gpui creates the window asynchronously: the task resolves once it exists and is
+/// registered.
+pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> Task<gpui::Result<WindowHandle<Root>>> {
     let bounds = new_bounds(cx);
     let title = first_title(&app);
     let root_path = app.workspace.root.clone();
@@ -273,7 +274,7 @@ pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> gp
     if let Some(windows) = cx.try_global::<Windows>() {
         app.set_window_roots(windows.shared.clone());
     }
-    let handle = cx.open_window(window_options(bounds, title), |window, cx| {
+    let created = cx.open_window(window_options(bounds, title), |window, cx| {
         let root = cx.new(|cx| {
             let mut root = Root::new(app, events, cx);
             root.system_mono = system_mono;
@@ -308,12 +309,19 @@ pub fn open_window(app: JedApp, events: Option<EventSource>, cx: &mut App) -> gp
         })
         .detach();
         root
-    })?;
-    if let Some(windows) = registry(cx) {
-        windows.entries.push((root_path, handle));
-        windows.share_roots();
-    }
-    Ok(handle)
+    });
+    cx.spawn(async move |cx| {
+        let handle = created.await?;
+        cx.update(|cx| {
+            // A window closed in the gap (`closed` ran before it was registered) isn't.
+            let open = cx.windows().contains(&handle.into());
+            if open && let Some(windows) = registry(cx) {
+                windows.entries.push((root_path, handle));
+                windows.share_roots();
+            }
+        });
+        Ok(handle)
+    })
 }
 
 /// A closed window's `App` shutdown, until it has finished.
@@ -450,53 +458,75 @@ pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
         let result = tokio::task::spawn_blocking(move || loader(load_path, load_file))
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
-        cx.update(|cx| {
-            let mut later = Vec::new();
-            if let Some(windows) = registry(cx)
-                && let Some(i) = windows.loading.iter().position(|(p, _)| p == &path)
-            {
-                later = windows.loading.remove(i).1;
-            }
-            match result {
-                Ok(loaded) => opened(loaded, file, later, cx),
-                Err(e) => tracing::warn!(
+        let waiting = cx.update(|cx| match result {
+            Ok(loaded) => opened(loaded, file, path.clone(), cx),
+            Err(e) => {
+                let later = finish_loading(&path, cx);
+                tracing::warn!(
                     path = %path.display(),
                     error = %e,
                     dropped_files = later.len(),
                     "can't open the workspace"
-                ),
+                );
+                None
             }
         });
+        // The folder stays in `loading` until its window exists, so a request meanwhile opens
+        // no second one.
+        if let Some(window) = waiting {
+            let handle = window.await;
+            cx.update(|cx| {
+                let later = finish_loading(&path, cx);
+                match handle {
+                    Ok(handle) => {
+                        for file in later {
+                            show(handle, Some(file), cx);
+                        }
+                        cx.activate(true);
+                    }
+                    Err(e) => tracing::error!(
+                        error = %e,
+                        dropped_files = later.len(),
+                        "can't open a window"
+                    ),
+                }
+            });
+        }
     })
     .detach();
 }
 
-/// A loaded workspace: its window, or if the folder turned out to have one already (the path was
-/// spelled differently), that window. `later` are the files asked for while it loaded.
-fn opened(loaded: Loaded, file: Option<FileArg>, later: Vec<FileArg>, cx: &mut App) {
+/// Takes `path` out of `loading`: the files later requests asked for meanwhile.
+fn finish_loading(path: &Path, cx: &mut App) -> Vec<FileArg> {
+    let Some(windows) = registry(cx) else { return Vec::new() };
+    match windows.loading.iter().position(|(p, _)| p == path) {
+        Some(i) => windows.loading.remove(i).1,
+        None => Vec::new(),
+    }
+}
+
+/// A loaded workspace: its window (the task resolves when it exists), or if the folder turned
+/// out to have one already (the path was spelled differently), that window and no task.
+fn opened(
+    loaded: Loaded,
+    file: Option<FileArg>,
+    path: PathBuf,
+    cx: &mut App,
+) -> Option<Task<gpui::Result<WindowHandle<Root>>>> {
     let mut app = loaded.into_app_gui();
     let existing = cx
         .try_global::<Windows>()
         .and_then(|w| w.window_for(&app.workspace.root, cx));
     if let Some(handle) = existing {
+        let later = finish_loading(&path, cx);
         for file in file.into_iter().chain(later) {
             show(handle, Some(file), cx);
         }
-        return;
+        return None;
     }
     app.begin();
     let events = (!cfg!(test)).then(|| app.detach_events());
-    let handle = match open_window(app, events, cx) {
-        Ok(handle) => handle,
-        Err(e) => {
-            tracing::error!(error = %e, "can't open a window");
-            return;
-        }
-    };
-    for file in later {
-        show(handle, Some(file), cx);
-    }
-    cx.activate(true);
+    Some(open_window(app, events, cx))
 }
 
 /// A hand-off from a second `jed-gui` (or any request for a folder or file): the window on a

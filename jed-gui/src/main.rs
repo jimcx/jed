@@ -177,12 +177,15 @@ fn main() -> ExitCode {
         let loader: windows::Loader = std::sync::Arc::new(move |path, file| Loaded::for_path(&process, path, file));
         windows::init(loader, system_mono, cx);
         register_menu_actions(cx);
-        if let Err(e) = windows::open_window(app, Some(events), cx) {
-            eprintln!("jed-gui: cannot open a window: {e:#}");
-            cx.quit();
-            return;
-        }
-        cx.activate(true);
+        let opening = windows::open_window(app, Some(events), cx);
+        cx.spawn(async move |cx| match opening.await {
+            Ok(_) => cx.update(|cx| cx.activate(true)),
+            Err(e) => {
+                eprintln!("jed-gui: cannot open a window: {e:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
     ExitCode::SUCCESS
 }

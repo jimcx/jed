@@ -50,15 +50,15 @@ fn open_dir_with(
         app.enable_file_watching();
     }
     app.begin();
-    let window = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         cx.open_window(Default::default(), |window, cx| {
             let root = cx.new(|cx| Root::new(app, None, cx));
             let focus = root.read(cx).focus.clone();
             window.focus(&focus, cx);
             root
         })
-        .unwrap()
     });
+    let window = cx.foreground_executor().block_test(opening).unwrap();
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     let root = window.root(&mut cx).unwrap();
     cx.run_until_parked();
@@ -299,10 +299,8 @@ fn gui_e_no_text_tab_takes_no_input_method_text(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
     app.begin();
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| cx.new(|cx| Root::new(app, None, cx)))
-            .unwrap()
-    });
+    let opening = cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|cx| Root::new(app, None, cx))));
+    let window = cx.foreground_executor().block_test(opening).unwrap();
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     let root = window.root(&mut cx).unwrap();
     cx.run_until_parked();
@@ -6931,17 +6929,27 @@ fn gui_smooth_scroll_d_problems_follow_pixel_deltas_and_clicks_hit_the_drawn_row
 
 /// A registry whose loader makes scratch starts, with a first window on `dir` (file `a.txt`).
 fn windows_open(cx: &mut TestAppContext, dir: &std::path::Path) -> gpui::WindowHandle<Root> {
-    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
     let loader: crate::windows::Loader =
         std::sync::Arc::new(|path, file| Loaded::scratch(&path, file.as_ref().map(|(f, _)| f.as_path())));
-    cx.update(|cx| {
+    windows_open_with(cx, dir, loader)
+}
+
+/// `windows_open` with the registry's `loader` given.
+fn windows_open_with(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+    loader: crate::windows::Loader,
+) -> gpui::WindowHandle<Root> {
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let opening = cx.update(|cx| {
         crate::windows::init(loader, None, cx);
         // As main's: forget the window, go on with a Quit walk.
         cx.on_window_closed(|cx, _| crate::windows::closed(cx)).detach();
         let mut app = Loaded::scratch(dir, None).unwrap().into_app_gui();
         app.begin();
-        crate::windows::open_window(app, None, cx).unwrap()
-    })
+        crate::windows::open_window(app, None, cx)
+    });
+    cx.foreground_executor().block_test(opening).unwrap()
 }
 
 fn windows_count(cx: &TestAppContext) -> usize {
@@ -7378,6 +7386,110 @@ fn gui_windows_c_a_file_for_a_loading_folder_waits_for_it(cx: &mut TestAppContex
     assert_eq!(windows_count(cx), 2, "one window for both requests");
 }
 
+// gpui_crates: gpui 0.3.0 opens windows asynchronously.
+
+/// A second request for a folder whose load has finished but whose window isn't there yet (gpui
+/// creates it on a later poll) opens no second window: the folder stays loading until the window
+/// exists, and both files are opened in it.
+#[gpui::test]
+fn gui_gpui_crates_a_request_in_the_window_gap_joins_the_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    windows_open(cx, one.path());
+    std::fs::write(two.path().join("first.txt"), "first\n").unwrap();
+    std::fs::write(two.path().join("later.txt"), "later\n").unwrap();
+    let folder = std::fs::canonicalize(two.path()).unwrap();
+    let first = (folder.join("first.txt"), None);
+    cx.update(|cx| crate::windows::open_workspace(folder.clone(), Some(first), cx));
+    // Step the executors until the load is over and the window is being made: it is not
+    // registered yet, so the folder still counts as loading.
+    let mut gap = false;
+    for _ in 0..100_000 {
+        cx.executor().tick();
+        let loading = cx.update(|cx| cx.global::<crate::windows::Windows>().is_loading(&folder));
+        let registered = cx.update(|cx| cx.global::<crate::windows::Windows>().window_for(&folder, cx).is_some());
+        if registered {
+            break;
+        }
+        if loading && windows_count(cx) == 2 {
+            gap = true;
+            break;
+        }
+    }
+    assert!(gap, "the window exists before it is registered");
+    let later = (folder.join("later.txt"), None);
+    cx.update(|cx| crate::windows::open_workspace(folder.clone(), Some(later), cx));
+    windows_settle(cx, 2);
+    let new = windows_on(cx, two.path());
+    windows_shows(cx, &new, "later.txt");
+    assert_eq!(windows_count(cx), 2, "one window for both requests");
+    let tabs = cx.update(|cx| new.read(cx).unwrap().app.groups.active_group().tabs.len());
+    assert_eq!(tabs, 2, "both files are open in it");
+}
+
+/// Runs the executors until `folder` is no longer loading (capped).
+fn windows_loaded(cx: &mut TestAppContext, folder: &std::path::Path) {
+    for _ in 0..100_000 {
+        cx.run_until_parked();
+        if !cx.update(|cx| cx.global::<crate::windows::Windows>().is_loading(folder)) {
+            return;
+        }
+    }
+    panic!("{} still loading", folder.display());
+}
+
+/// A load that fails leaves the folder not loading, so a later request for it loads again.
+#[gpui::test]
+fn gui_gpui_crates_a_failed_load_does_not_block_the_folder(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let failing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag = failing.clone();
+    let loader: crate::windows::Loader = std::sync::Arc::new(move |path, file| {
+        if flag.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("no such workspace".to_string());
+        }
+        Loaded::scratch(&path, file.as_ref().map(|(f, _)| f.as_path()))
+    });
+    windows_open_with(cx, one.path(), loader);
+    let folder = std::fs::canonicalize(two.path()).unwrap();
+    cx.update(|cx| crate::windows::open_workspace(folder.clone(), None, cx));
+    windows_loaded(cx, &folder);
+    assert_eq!(windows_count(cx), 1, "the failed load opened no window");
+    failing.store(false, std::sync::atomic::Ordering::SeqCst);
+    cx.update(|cx| crate::windows::open_workspace(folder.clone(), None, cx));
+    windows_settle(cx, 2);
+}
+
+/// A folder that already has a window, asked for under another spelling (`sub/..`), is found
+/// only once loaded; the file requested meanwhile is opened in that window too, and no second
+/// window opens.
+#[gpui::test]
+fn gui_gpui_crates_a_respelled_open_folder_gets_every_file_in_its_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let one = tempfile::tempdir().unwrap();
+    let existing = windows_open(cx, one.path());
+    std::fs::create_dir(one.path().join("sub")).unwrap();
+    std::fs::write(one.path().join("first.txt"), "first\n").unwrap();
+    std::fs::write(one.path().join("later.txt"), "later\n").unwrap();
+    let spelled = one.path().join("sub").join("..");
+    let tabs_before = cx.update(|cx| existing.read(cx).unwrap().app.groups.active_group().tabs.len());
+    let first = (spelled.join("first.txt"), None);
+    cx.update(|cx| crate::windows::open_workspace(spelled.clone(), Some(first), cx));
+    let spelled = std::path::absolute(&spelled).unwrap();
+    assert!(cx.update(|cx| cx.global::<crate::windows::Windows>().is_loading(&spelled)));
+    let later = (spelled.join("later.txt"), None);
+    cx.update(|cx| crate::windows::open_workspace(spelled.clone(), Some(later), cx));
+    windows_loaded(cx, &spelled);
+    windows_shows(cx, &existing, "later.txt");
+    assert_eq!(windows_count(cx), 1, "no second window");
+    let tabs = cx.update(|cx| existing.read(cx).unwrap().app.groups.active_group().tabs.len());
+    assert_eq!(tabs, tabs_before + 2, "both files are open in the existing window");
+}
+
 /// A Dock click does nothing while a window is open.
 #[test]
 fn gui_windows_c_reopen_only_without_windows() {
@@ -7405,7 +7517,8 @@ fn windows_open_with_recent(
     let mut app = Loaded::scratch(dir, None).unwrap().into_app_gui();
     app.state_dir = Some(state.to_path_buf());
     app.begin();
-    cx.update(|cx| crate::windows::open_window(app, None, cx).unwrap())
+    let opening = cx.update(|cx| crate::windows::open_window(app, None, cx));
+    cx.foreground_executor().block_test(opening).unwrap()
 }
 
 /// Ctrl+R in `root`, waits for the picker, and returns its entries as (path, has a window mark).

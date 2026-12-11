@@ -17,5 +17,5 @@ not distributed with jed.
 ## gpui
 
 `jed-gui` draws its window with gpui and `gpui_platform`, Zed's GPU UI framework from the
-[zed-industries/zed](https://github.com/zed-industries/zed) repository (Apache License 2.0), pinned
-to one commit (see `jed-gui/Cargo.toml`). Nothing is taken from Zed's GPL crates.
+[zed-industries/gpui](https://github.com/zed-industries/gpui) repository (Apache License 2.0),
+from crates.io (see `jed-gui/Cargo.toml`). Nothing is taken from Zed's GPL crates.

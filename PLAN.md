@@ -24,7 +24,7 @@ A terminal text editor with a VS Code-style layout and keybindings. Not modal, n
 | Concern | Choice | Notes |
 |---|---|---|
 | TUI rendering | `ratatui` | |
-| GUI rendering | `gpui` (git, pinned commit) | `jed-gui` only: Zed's GPU UI framework, Apache-2.0 (the [Native GUI](tasks/gui.md) task) |
+| GUI rendering | `gpui` (crates.io, 0.3.0) | `jed-gui` only: Zed's GPU UI framework, Apache-2.0 (the [Native GUI](tasks/gui.md) task) |
 | Terminal I/O and input | `crossterm` | mouse, key events, kitty keyboard protocol, bracketed paste |
 | Text buffer | `ropey` `=2.0.0-beta.1` | rope, byte-indexed; still beta: pin exact version, only `buffer` touches its API |
 | Graphemes | `unicode-segmentation` | cursor movement and deletion by grapheme cluster |
@@ -722,7 +722,6 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - **Feature-based end-to-end test files** (`feature_test_files`): reorganize milestone test files into per-feature files — [tasks/feature_test_files.md](tasks/feature_test_files.md)
 - **Finding merge requests** (`review_find_mr`): the Code Review panel finds a fork's merge request on the upstream repository, shows a branch's merged or closed merge request, and maps an SSH host alias to its forge — [tasks/review_find_mr.md](tasks/review_find_mr.md)
 - **Fresh diagnostics for Claude** (`claude_diagnostics`): `get_diagnostics` says whether the servers have caught up with each file, can wait until they have and can cover a file that isn't open; a PostToolUse hook tells Claude the new errors in a file it just edited — [tasks/claude_diagnostics.md](tasks/claude_diagnostics.md)
-- **gpui from crates.io** (`gpui_crates`): build jed-gui on the standalone gpui 0.3.0 release from crates.io instead of a pinned commit of the zed repository — [tasks/gpui_crates.md](tasks/gpui_crates.md)
 - **Keyboard resize of splits** (`keyboard_resize_splits`): resize the active group's split by keyboard — [tasks/keyboard_resize_splits.md](tasks/keyboard_resize_splits.md)
 - **Language features** (`lang`): go to symbol, signature help and breadcrumbs / sticky scroll — [tasks/lang.md](tasks/lang.md)
 - **Language server setup docs** (`language_server_docs`): docs for installing and configuring language servers — [tasks/language_server_docs.md](tasks/language_server_docs.md)
@@ -777,6 +776,7 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - ✅ **Git editor** (`git_editor`): jed as `core.editor` — commit messages coloured, a lean one-file editor mode, and `git commit` from a task terminal opening in the running jed — [tasks/git_editor.md](tasks/git_editor.md)
 - ✅ **Git history** (`git_history`): a file's commits in the Explorer view, each commit shown as `git show --stat` in its own tab, and a file's change in a commit as a diff — [tasks/git_history.md](tasks/git_history.md)
 - ✅ **Go** (`golang`): Go files get syntax colours, comment / pair / indent behaviour (tabs, as gofmt) and a language server (`gopls`); `go.mod` / `go.work` get colours too — [tasks/golang.md](tasks/golang.md)
+- ✅ **gpui from crates.io** (`gpui_crates`): jed-gui builds on the standalone gpui 0.3.0 from crates.io, with gpui's async window opening — [tasks/gpui_crates.md](tasks/gpui_crates.md)
 - ✅ **Hex view** (`hex`): binary files open read-only as a `hexdump -C`, rows a power of two bytes wide, with byte find in ASCII or hex — [tasks/hex.md](tasks/hex.md)
 - ✅ **Hex view: large files and a data inspector** (`hex_more`): hex tabs open files of any size by reading only the pages on screen; a data inspector shows the bytes at the cursor as char / short / int / long / float values in either byte order, with word grouping, follow pointer and copy as C / Rust / Python / base64 — [tasks/hex_more.md](tasks/hex_more.md)
 - ✅ **Horizontal scrolling and its scroll bar** (`hscroll`): the wheel scrolls text tabs sideways, and text and diff tabs get a horizontal scroll bar — [tasks/hscroll.md](tasks/hscroll.md)

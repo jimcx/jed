@@ -1,6 +1,6 @@
 # jed-gui
 
-The native window: the same `App`, keymap and neutral row models as the terminal UI, drawn with gpui. `docs/dev/gui.md` is the reference; this is its short form. `cargo run -p jed-gui [folder | file]`; the gpui pin, platform packages, the cold-build cost and `scripts/check --no-gui` are in `docs/dev/crates.md#building-jed-gui`.
+The native window: the same `App`, keymap and neutral row models as the terminal UI, drawn with gpui. `docs/dev/gui.md` is the reference; this is its short form. `cargo run -p jed-gui [folder | file]`; the gpui version, platform packages, the cold-build cost and `scripts/check --no-gui` are in `docs/dev/crates.md#building-jed-gui`.
 
 ## Files (`jed-gui/src/`)
 
@@ -28,4 +28,4 @@ The native window: the same `App`, keymap and neutral row models as the terminal
 - **The editor font is monospace and cell-measured** (`Metrics`); the UI font is for the chrome (tab bars, side panel, Markdown, overlays, dialog, find, popups — but the hover and completion list use the editor font at `style::POPUP_TEXT`).
 - **Tests**: `#[gpui::test]`s in `gui_tests.rs` over `Loaded::scratch` with `Root::new(app, None, cx)` and a tokio runtime entered, driving commands and real gpui events, settling with `until`; the model half goes in `jed/src/gui_*_tests.rs`. `scripts/check` runs them; `--no-gui` skips the crate. Test-only fixtures are behind jed's `testing` feature (this crate's dev-dependency turns it on).
 - **To see the real window** (Linux): `scripts/gui-vnc start`, then `shot` / `key` / `type` / `click` / `drag` / `scroll` over VNC (`docs/dev/testing.md#driving-the-real-window-over-vnc-jed-gui`).
-- **gpui is a git dependency pinned to one rev** in `jed-gui/Cargo.toml`; bump it as `docs/dev/crates.md` says.
+- **gpui comes from crates.io** at one version on every gpui line of `jed-gui/Cargo.toml`; bump it as `docs/dev/crates.md` says. Its `App::open_window` returns a `Task`: await it (the registry entry is made when the handle exists).

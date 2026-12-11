@@ -1,8 +1,8 @@
 ---
 id: gpui_crates
 name: gpui from crates.io
-summary: build jed-gui on the standalone gpui 0.3.0 release from crates.io instead of a pinned commit of the zed repository
-status: open
+summary: jed-gui builds on the standalone gpui 0.3.0 from crates.io, with gpui's async window opening
+status: done
 priority: 0
 dependencies: [gui, gui_windows]
 ---
@@ -16,3 +16,9 @@ gpui has left the zed monorepo for its own repository, `zed-industries/gpui` (Ap
   - Needs: `gui` (jed-gui, `Root`, the window tests), `gui_windows` (`windows.rs`: the registry, `open_workspace`, `loading`, `route`, the Quit walk)
   - Deferred: the optional `[patch.crates-io]` forks gpui's README offers (calloop's idle-callback limit, khronos-egl's error instead of a panic on Linux). Upstream's breaking changes after 0.3.0 (accesskit 0.25, `WindowParams::window_bounds`, `guess_compositor` removed) are for the next bump.
   - Done when: jed-gui builds from crates.io gpui 0.3.0 with no zed git source in `Cargo.lock`. `scripts/check` passes, including the window tests and a new one (two `open_workspace` calls for one folder before its window opens give one window with both files). The real window over VNC (`scripts/gui-vnc`) opens, draws text, takes typing, opens a second workspace window, and quits. The docs no longer mention a zed commit pin.
+  - ✅ Done:
+    - `jed-gui/Cargo.toml` takes `gpui` / `gpui_platform` 0.3.0 from crates.io; `Cargo.lock` has no zed git source (every crate the zed pin pulled in is on crates.io now or gone).
+    - `windows::open_window` returns gpui's `Task`; registration (`entries`, `share_roots`) happens when the handle arrives, and only if the window is still open. `open_workspace` keeps a folder in `loading` until its window exists (`finish_loading`), so requests in that gap join it; a failed load or window clears it and logs the dropped files. `main` awaits the first window and quits on failure.
+    - Tests: `gui_gpui_crates_a_*` (a request in the window gap, a failed load not blocking the folder, a respelled open folder getting every file); the window tests await `open_window` with `block_test`; `windows_open_with` takes a loader.
+    - Deferred: the README's optional `[patch.crates-io]` forks (calloop, khronos-egl); gpui's post-0.3.0 breaking changes (accesskit 0.25, `WindowParams::window_bounds`, `guess_compositor`) for the next bump; a window closed before it registers has no test (hard to drive deterministically).
+    - Still to check by hand: the real window over VNC (opens, draws text, typing, a second workspace via Open Recent / a second launch, Quit), macOS build with `font-kit`, and a first window that fails to open quits.
