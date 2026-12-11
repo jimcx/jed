@@ -15,6 +15,8 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `activity.rs` — the activity bar's icons (greyed, `activityBar.disabled`, when `Mode::allows_view` says no: single file mode)
 - `tabs.rs` — paints `tab_bar::tab_bar`'s ops (shared with jed-gui): tab bars: overflow scrolling with `‹` / `›`, revealing the active tab, title styles and a shell title's state glyph, a dragged tab's drop marker, the group's number with two or more groups; the bar's rows / padding come from `TabMetrics` (touch layout: 3 rows, `+`, 3-cell targets, `layout::bar_and_rest` is the one place that splits a group's area)
 - `editor.rs` — paints `crate::editor_rows::editor_rows`' neutral rows (takes an `Overlay { focused, find, whitespace, blame, wrapping }`) into ratatui: converts each run's style, rulers, the terminal cursor. The layered per-grapheme walk (one index per layer over sorted on-screen data: syntax spans, brackets, squiggles, whitespace, occurrences, find matches, selections, blame, gutter markers, merge conflicts; `wrapping` uses `wrap::Wrap`'s rows) is in `editor_rows.rs`, shared with jed-gui: change it there, with the rules below
+- `walk.rs` — `SortedWalk` / `PointWalk`: one forward index per overlay over sorted on-screen data (the editor's per-cell layers use them)
+- `semantic.rs` — `Styles`: the per-frame `(kind, mods)` → `semantic.*` style table for semantic tokens (`None` keeps the tree-sitter colour)
 - `find.rs` — paints `find_rows::find_view`'s content at the top right of the active editor (`find_rows::find_cells` is its cell placement); `draw_field` (re-exported from `jtui::field_draw`)
 - `side.rs` — the side panel: explorer rows with git colours, the Explorer's split with the "Git History" section (divider, header, commit rows)
 - `search.rs` — the Search view: inputs, toggles, details, results list
@@ -28,6 +30,7 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `popup.rs` — popups at a buffer position: `cell_of` / `place` live in `popup_place.rs` (`cell_of` re-exported), `frame`, `draw_runs`; hover, completion and code actions paint `popup_rows`' TUI views (the GUI uses the same modules' content)
 - `context_menu.rs` — the context menu: borderless popup, hints from the keymap, `hits.context_menu`
 - `hover.rs`, `completion.rs`, `code_action.rs` — the hover popup, the completion list, the code action list (the lightbulb is drawn in `mod.rs`)
+- `tab_tip.rs` — the tab tooltip (`app.tab_tip.shown`) at `popup_place::tip_rect`, in the hover popup's colours
 - `quick_diff.rs` — the gutter's peek (removed lines, Stage, `×` close), from `popup_rows::peek_view` (the TUI's placement; jed-gui uses `peek_content`)
 - `hex.rs` — a hex tab (paints `hex_rows::hex_rows`' rows, also jed-gui's): fitted (`HexTab::fit`), the visible rows as `hex::row` with the `hexEditor.*` keys, find matches, selection and cursor in both columns, placeholders for pages not loaded yet
 - `markdown.rs` — a Markdown preview tab: fitted to the width (laid out again), visible rows of the `markdown::Doc` styled by `Theme::markdown_style`, code rows on `markdown.codeblock`, selection and caret
@@ -36,6 +39,7 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `panel.rs` — the bottom panel, painted from `panel_rows`' neutral rows (the same model jed-gui draws): `render` asks `App::panel_view` for the rows (tab strip with badges, Problems / Locations lists, a task tab's frame) and hit data and puts them in the buffer; `borders` draws its border row
 - `task.rs` — a shell tab's screen in the editor area, painted from `term_rows::term_rows`' neutral rows (the same model jed-gui draws); `paint_term` (shared with `ui::panel` for a task tab's terminal) and `render_shell` (returns the program's cursor shape when it placed the terminal cursor); a task tab's frame is `panel_rows`'
 - `status.rs` — paints `status_rows::status_view`'s neutral row (the bar jed-gui also draws): Restricted badge, branch, file, merge conflict count, problem counts, progress, selection occurrences (find closed), position / language
+- `title.rs` — the title bar (`[window] title_bar`, off by default): `Identity::title_text` and the right-aligned `[[window.buttons]]` (`hits.title_buttons`)
 - `banner.rs` — the changed-on-disk banner and its buttons
 - `dialog.rs` — paints `dialog_rows::dialog_view`'s content (`dialog_cells` centres the box): the prompts
 - `splash.rs` — paints `crate::splash::items`: a group with no tabs

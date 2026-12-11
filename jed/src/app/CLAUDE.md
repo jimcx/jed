@@ -11,6 +11,7 @@ Summary only: [docs/dev/app.md](../../../docs/dev/app.md) has each submodule in 
 - `config.rs` — `ConfigEvent` (`AppEvent::Config`: the workspace config / settings / keymap re-reads and the `*Ready` files made for editing them) and `handle_config_event`.
 - `field.rs` — `field_key`: keys in a text field (find widget, Search view inputs, palette, prompts) — typed, else the editor context's moves / deletes / select all / copy / cut / paste run on the field (`has_field_meaning`)
 - `claude.rs` — answers to the Claude Code integration's IPC queries (`claude_answer`: context, editors, diagnostics, terminals, commands, output, screen, environment), capped, from loaded state only
+- `ipc.rs` — the task socket (`app.ipc`): `start_ipc`, `ipc_request` (queries to `claude_answer`, else open a file), a `wait` request answered when its file's last tab closes (`ipc_sweep`)
 - `files.rs` — opening (off-thread, `opening` map of `OpenRequest`s, `open_file(path, focus, goto)`, which records a successfully opened file in `mru`), saving, closing tabs, `add_buffer`
 - `prompt.rs` — `Prompt`, the modal dialogs (save before close / quit / stage, trust, input, confirm delete / replace / stage-a-conflicted-file, restore backups, the shell integration wizard)
 - `side.rs` — explorer commands, directory listings, file ops, fs-change batching (`flush_fs_changes`, which also reloads `.workspace`, `settings.toml` and `keybindings.toml`), the side panel
@@ -27,6 +28,7 @@ Summary only: [docs/dev/app.md](../../../docs/dev/app.md) has each submodule in 
 - `replace.rs` — the Search view's Replace (`app.replace`): a line / file / all, the confirm, open buffers edited, other files rewritten off-thread with history, the message and the search again
 - `syntax.rs` — buffers' language detection and `sync_syntax` (incremental / background parses)
 - `diagnostics_pull.rs` — pull diagnostics (`textDocument/diagnostic`, `app.pull`): per-buffer `Doc`s, the 300 ms rest timer, `resultId`s, refresh, related documents; answers go into `Manager::publish`'s store
+- `semantic.rs` — semantic tokens (`app.semantic`): `full` / `full/delta` requests per buffer, decoded off-thread into `buf.semantic`; clangd's inactive regions
 - `lsp.rs` — `sync_servers`, trust gating, `send_request` / `Pending` / `answer`, diagnostics into buffers, server notices
 - `indentation.rs` — the status bar's indentation item, Indent Using Spaces / Tabs, Change Tab Display Size (`Picker::IndentSize`), Detect Indentation from Content
 - `problems.rs` — the bottom panel and its Problems list (Cmd+J, F8 / Shift+F8)
@@ -40,6 +42,7 @@ Summary only: [docs/dev/app.md](../../../docs/dev/app.md) has each submodule in 
 - `format.rs` — format document
 - `git.rs` — the git status (`app.git`): `refresh_git` off-thread, one at a time, queued and merged; `refresh_git_head` (the cheap branch read at startup), `ensure_status_loaded` (the full walk on demand, or after `STATUS_DEBOUNCE` in the background); what follows a new status
 - `git_history.rs` — the Explorer's "Git History" section: following the active file, pages, keys, opening commits
+- `branch_history.rs` — the Source Control view's COMMITS pane (`app.branch_history`): the branch's commits through `start_history(HistoryList::Branch, …)`; mouse only
 - `disk.rs` — open files changed on disk (`app.disk`): checks, reloads, the banner's actions; hex tabs' re-reads
 - `quick_diff.rs` — gutter markers (`sync_quick_diff`), their peek, staging / unstaging from the gutter
 - `spell.rs` — the spell checker: dictionaries, background / incremental checks into `buf.spell.marks` (`ServerId::SPELL`), the half-typed rule
@@ -57,16 +60,20 @@ Summary only: [docs/dev/app.md](../../../docs/dev/app.md) has each submodule in 
 - `tasks.rs` — tasks (`app.tasks`): templates, running, task tabs, keys / paste to a task, events, the terminal mouse selection's copy (`terminal_copy`, Cmd+C when one is selected)
 - `shell.rs` — shell tabs (`Tab::Shell`) in the terminal area (`app.terminals`, `Focus::Terminal`): New Shell, titles, Install Shell Integration, `Context::Shell`'s scroll commands, keys / pastes and events of its run, `move_terminal`, `start_terminal`, `shutdown_shells`
 - `term_search.rs` — the search bar over a shell or task tab (`app.term_search`, `Context::TermSearch`): every edit / step searches the whole scrollback and reveals the match
+- `term_link.rs` — Cmd/Ctrl+click on a `path[:line[:col]]` or URL in a shell or task tab: stat off-thread, then open the file at the line or the URL
 - `session.rs` — sessions (`app.session`): restore at start, `save_session` on quit
 - `backup.rs` — crash backups (`app.backups`): `sync_backups`, `backup_tick`, the offer and restores, `update_crash_snapshot`
 - `claude_lsp.rs` — Claude's language server queries (`find_definition` / `find_references` / `get_hover` / `get_document_symbols` / `find_workspace_symbols`): `Query::Lsp` resolved to a place, `Request::Claude`, the waiting responders, timeout and retry
 - `claude_log.rs` — the MCP log (`Tool::Claude`): `→` / `←` / lifecycle lines from `jed claude mcp` log requests, the Tools row's sessions (`app.ipc.sessions`)
+- `claude_review.rs` — the Claude Code integration's code review queries (`get_review`, `get_review_threads`, `review_refresh`, `review_apply_suggestion`, `review_draft_reply`)
 - `tools.rs` — tool logs and log tabs (`app.logs`, `app.log_tabs`), the Tools view, trace / restart commands
 - `recent.rs` — recent workspaces (`app.recent`): record at start, Ctrl+R's picker
 - `review.rs` — the Code Review panel (`app.review`): lookups (`review_refresh`, at launch / HEAD moves / shown / every 60 s while shown), `AppEvent::Review`, the file list's keys and mouse, the viewed marks
 - `review_comment.rs` — review comments: the comment box under a review diff's selection (`app.composer`, `Context::Composer`), drafts saved in the state dir, the PENDING list's keys, drafts held back when their lines change
 - `review_forge.rs` — drafts in the forge's pending review (`review_drafts_on_forge`): the queue of add / edit / delete jobs (Claude's drafts too), reconcile of the forge's pending review into the drafts, Discard Review
 - `review_format.rs` — the comment box's formatting buttons (`Command::ReviewFormat`): `comment_format::apply` on the box's buffer, one undo step
+- `review_write.rs` — writing to the forge: Submit Review, Reply, Resolve / Unresolve, Edit and Delete of the user's own comments, Open on Forge / Copy Link
+- `review_suggest.rs` — suggestions in review comments: Apply Suggestion and Insert Suggestion
 - `scrollbar.rs` — scroll bars: `with_scrollable(target, f)`, clicks, drags, hover
 - `tab_drag.rs` — dragging a tab (`Drag::Tab`): reordering, moving between groups, edge drops that split, the shaded zone (`tab_drop_shade`), terminal-area groups and docking (`can_dock`)
 - `touch.rs` — the touch layout (`--touch` / `touch_layout`): `App::touch()` / `tab_metrics()` (every tab bar's rows and padding), a finger on a tab bar, a text / diff / hex / shell view or an Explorer row (`Drag::Press`: swipe scrolls, tap acts on release (a view's tap replays the click), hold lifts a tab into `Drag::Tab` or replays the press so a drag selects; released unmoved it opens the right-click menu, `TouchHold`), the `+` (`new_tab_in`); room for the editor: the floating side panel's dismissal and auto-hide (`side_opened`, `panel_opened`), `sync_touch_layout` (stacked / merged groups)

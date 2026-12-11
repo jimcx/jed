@@ -9,6 +9,7 @@ Language detection, parse trees and highlight spans. No drawing (the editor draw
 - `config.rs` — `LanguageConfig`: comments, brackets, auto-close and surround pairs, indent rules
 - `mod.rs` — `Syntax` (one per `Buffer`): states (`Off`, `TooLarge`, `Wanted`, `Parsing`, `Ready`), `update` (inline re-parse or a `ParseJob`), `scope_before`
 - `highlight.rs` — `KEYS`, capture → theme key mapping, `Highlights` (cached `Region`s), the settings and git commit passes
+- `config_pass.rs` — the settings pass over jed's own TOML config files: which bytes are unknown or wrong by `config::schema` (`highlight::compute` paints `invalid` over them)
 - `tokens.rs` — `Tokens`: a cursor walk over the tree's leaves for increasing positions
 - `tests.rs` — drives `Syntax` through a `Buffer` without the app
 
