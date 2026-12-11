@@ -276,7 +276,7 @@ impl App {
                 "name": m.name,
                 "path": m.path.as_ref().map(|p| p.display().to_string()),
             }),
-            Tab::Shell(s) => json!({"kind": "shell", "terminal": s.run.id.0, "name": s.run.name}),
+            Tab::Shell(s) => json!({"kind": "shell", "terminal": s.number, "name": s.run.name}),
         };
         v["active"] = json!(active);
         v
@@ -357,24 +357,32 @@ impl App {
         Reply::data(json!({"count": total, "diagnostics": items, "truncated": total > items.len()}))
     }
 
-    /// Every shell tab's run (editor groups, then the terminal area's), then every task run.
-    fn claude_runs(&self) -> Vec<(&Run, RunKind)> {
-        let shells = self
-            .groups
+    /// Every shell tab's run with its terminal id, the tab's number (the "2" of "zsh (2)"), in
+    /// that order; then every task run, numbered on after the highest shell. The caller's
+    /// `JED_TERMINAL` is the internal `RunId`, compared with `run.id`, never with this id.
+    fn claude_runs(&self) -> Vec<(&Run, RunKind, u64)> {
+        let mut runs: Vec<_> = self
             .shell_tabs()
-            .chain(self.terminals.shell_tabs())
-            .map(|t| (&t.run, RunKind::Shell));
-        let mut runs: Vec<_> = shells.collect();
-        runs.sort_by_key(|(r, _)| r.id);
-        runs.extend(self.tasks.runs().iter().map(|r| (r, RunKind::Task)));
+            .map(|t| (&t.run, RunKind::Shell, t.number as u64))
+            .collect();
+        runs.sort_by_key(|&(_, _, id)| id);
+        let next = runs.last().map_or(1, |&(_, _, id)| id + 1);
+        runs.extend(
+            self.tasks
+                .runs()
+                .iter()
+                .zip(next..)
+                .map(|(r, id)| (r, RunKind::Task, id)),
+        );
         runs
     }
 
+    /// The run terminal `id` names (`claude_runs`' ids).
     fn claude_run(&self, id: u64) -> Option<&Run> {
         self.claude_runs()
             .into_iter()
-            .map(|(r, _)| r)
-            .find(|r| r.id == RunId(id))
+            .find(|&(_, _, n)| n == id)
+            .map(|(r, _, _)| r)
     }
 
     fn claude_terminals(&self, caller: Option<u64>) -> Value {
@@ -388,12 +396,12 @@ impl App {
         let list: Vec<Value> = self
             .claude_runs()
             .into_iter()
-            .map(|(run, kind)| {
+            .map(|(run, kind, id)| {
                 let status = run.status();
                 let commands = run.commands();
                 let last = commands.iter().rev().find(|c| c.finished.is_some());
                 json!({
-                    "id": run.id.0,
+                    "id": id,
                     "kind": kind.name(),
                     "name": run.name,
                     "cwd": run.cwd.display().to_string(),
@@ -414,22 +422,22 @@ impl App {
 
     fn claude_commands(&self, terminal: Option<u64>, n: Option<usize>, caller: Option<u64>) -> Reply {
         let n = n.unwrap_or(10).clamp(1, MAX_COMMANDS);
-        let runs: Vec<&Run> = match terminal {
+        let runs: Vec<(&Run, u64)> = match terminal {
             Some(id) => match self.claude_run(id) {
-                Some(run) => vec![run],
+                Some(run) => vec![(run, id)],
                 None => return Reply::error(format!("no terminal {id}")),
             },
             None => self
                 .claude_runs()
                 .into_iter()
-                .filter(|(r, kind)| *kind == RunKind::Shell && caller != Some(r.id.0))
-                .map(|(r, _)| r)
+                .filter(|(r, kind, _)| *kind == RunKind::Shell && caller != Some(r.id.0))
+                .map(|(r, _, id)| (r, id))
                 .take(MAX_TERMINALS)
                 .collect(),
         };
         let list: Vec<Value> = runs
             .into_iter()
-            .map(|run| {
+            .map(|(run, id)| {
                 let commands: Vec<Value> = run
                     .commands()
                     .iter()
@@ -447,7 +455,7 @@ impl App {
                         })
                     })
                     .collect();
-                json!({"terminal": run.id.0, "name": run.name, "commands": commands})
+                json!({"terminal": id, "name": run.name, "commands": commands})
             })
             .collect();
         Reply::data(json!({"terminals": list}))
@@ -535,8 +543,8 @@ impl App {
         let shells: Vec<Value> = self
             .claude_runs()
             .into_iter()
-            .filter(|(_, kind)| *kind == RunKind::Shell)
-            .map(|(r, _)| json!({"id": r.id.0, "name": r.name, "cwd": r.cwd.display().to_string()}))
+            .filter(|(_, kind, _)| *kind == RunKind::Shell)
+            .map(|(r, _, id)| json!({"id": id, "name": r.name, "cwd": r.cwd.display().to_string()}))
             .collect();
         json!({
             "version": env!("CARGO_PKG_VERSION"),

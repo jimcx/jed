@@ -58,7 +58,7 @@ and not fed back to it):
 | `get_open_editors` | every open file |
 | `get_diagnostics` | errors and warnings, for one file or all |
 | `get_environment` | workspace, branch, servers, tasks, shells |
-| `list_terminals` | the shells: name, directory, running or idle, last exit code |
+| `list_terminals` | the shells: id (the tab's number, the 2 of "zsh (2)"), name, directory, running or idle, last exit code |
 | `get_recent_commands` | a shell's last commands with exit codes |
 | `get_command_output` | the output of one command |
 | `get_terminal_screen` | what a shell shows now (a TUI, a half-typed prompt) |

@@ -20,8 +20,9 @@ pub struct ShellTab {
     pub title: String,
     /// The shell's file name ("zsh", "sh"), for "zsh (2)" and the idle title.
     pub base: String,
-    /// This tab's number among the shells of `base`: 1 for "zsh", 2 for "zsh (2)". Stable while
-    /// the title changes.
+    /// This tab's number, picked by the app (jed: among all its shells, so it also names the
+    /// terminal to Claude Code; jmux: among the shells of `base`): 1 for "zsh", 2 for "zsh (2)".
+    /// Stable while the title changes.
     pub number: usize,
     /// The shell waits at its prompt (between the last command's `133;D` and the next `133;B`):
     /// the idle glyph, else the running one.

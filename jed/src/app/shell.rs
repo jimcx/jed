@@ -149,12 +149,10 @@ impl App {
         #[cfg(not(test))]
         let spec = shell::spec(&program, &root, ipc.as_deref());
         let base = spec.name.clone();
-        // The smallest number no open shell of `base` has: closing "zsh (2)" gives that name to
-        // the next shell instead of repeating "zsh (3)". A shell's number stays put while its
-        // title changes.
-        let number = (1..)
-            .find(|&n| !self.shell_tabs().any(|s| s.base == base && s.number == n))
-            .unwrap_or(1);
+        // The smallest number no open shell has, whatever its program: closing "zsh (2)" gives
+        // that number to the next shell instead of repeating "zsh (3)". A shell's number stays
+        // put while its title changes, and it is the terminal's id to Claude Code (`app/claude`).
+        let number = (1..).find(|&n| !self.shell_tabs().any(|s| s.number == n)).unwrap_or(1);
         let id = self.tasks.new_run_id();
         let tx = self.tx.clone();
         let sink: Sink = Arc::new(move |ev| {

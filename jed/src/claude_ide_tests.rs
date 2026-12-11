@@ -414,6 +414,64 @@ async fn claude_ide_terminals_commands_and_output() {
     assert!(replies[7].error.as_ref().unwrap().contains("no terminal 4242"));
 }
 
+/// A terminal's id is its tab's number ("fakesh (2)" is 2), not its run id, whatever program each
+/// shell runs; `self` still matches the caller's `JED_TERMINAL` (its run id).
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_ide_terminal_ids_are_tab_numbers() {
+    let (_d, mut app, socket, _path) = with_file(SOURCE).await;
+    app.new_shell_in_editor();
+    app.new_shell_in_editor();
+    // Close the first ("fakesh"): the next shell takes its number 1 but has run id 3.
+    app.group_mut().active = app
+        .group()
+        .tabs
+        .iter()
+        .position(|t| matches!(t, Tab::Shell(s) if s.number == 1))
+        .unwrap();
+    app.test_execute(Command::CloseTab);
+    app.new_shell_in_editor();
+    let newest = app.group().active_shell().unwrap();
+    let (run, number) = (newest.run.id.0, newest.number);
+    assert_eq!(newest.title, "fakesh ○");
+    assert_ne!(run, number as u64, "the test needs run ids and numbers apart");
+
+    let replies = ask(
+        &mut app,
+        &socket,
+        vec![
+            Request::query(Query::Terminals, Some(run)),
+            Request::query(Query::Screen { terminal: 1 }, None),
+            Request::query(Query::Screen { terminal: 3 }, None),
+            Request::query(Query::Editors, None),
+            Request::query(Query::Environment, None),
+        ],
+    )
+    .await;
+    let list = data(&replies[0])["terminals"].as_array().unwrap().clone();
+    let ids: Vec<u64> = list.iter().map(|t| t["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, [1, 2]);
+    assert_eq!(list[0]["self"], true, "the newest shell is the caller");
+    assert_eq!(list[1]["self"], false);
+    assert_eq!(data(&replies[1])["terminal"], 1);
+    assert!(replies[2].error.as_ref().unwrap().contains("no terminal 3"));
+    let shells: Vec<u64> = data(&replies[3])["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["tabs"].as_array().unwrap().iter())
+        .filter_map(|t| t["terminal"].as_u64())
+        .collect();
+    assert_eq!(shells.iter().copied().max(), Some(2));
+    assert!(shells.contains(&1) && shells.contains(&2), "{shells:?}");
+    let env: Vec<u64> = data(&replies[4])["shells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(env, [1, 2]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_ide_screen_shows_a_terminals_text() {
     let (_d, mut app, socket, _path) = with_file(SOURCE).await;
