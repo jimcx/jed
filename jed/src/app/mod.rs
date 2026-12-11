@@ -438,6 +438,10 @@ pub struct App {
     listing: HashSet<PathBuf>,
     /// Files being opened, and where their selection goes once loaded.
     opening: HashMap<PathBuf, files::OpenRequest>,
+    /// The number of the newest open request (`OpenRequest::seq`), and of the newest one shown:
+    /// a read finishing after a later request's file was shown doesn't take the tab from it.
+    open_seq: u64,
+    open_shown: u64,
     clicks: ClickTracker,
     drag: Option<mouse::Drag>,
     /// Whether the terminal window has the focus (`Event::FocusGained` / `FocusLost`; true until the
@@ -733,6 +737,8 @@ impl App {
             fs_deadline: None,
             listing: HashSet::new(),
             opening: HashMap::new(),
+            open_seq: 0,
+            open_shown: 0,
             clicks: ClickTracker::default(),
             drag: None,
             window_focused: true,
@@ -2433,6 +2439,33 @@ impl App {
                 _ = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
         }
+        true
+    }
+
+    /// Handles the reads of `order`'s files in that order (a file's read is held back until
+    /// those before it are handled; other events as they come). False after 5 s.
+    pub async fn test_opened_in_order(&mut self, order: &[PathBuf]) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut held: Vec<AppEvent> = Vec::new();
+        let mut next = 0;
+        while next < order.len() {
+            if let Some(i) = held.iter().position(
+                |m| matches!(m, AppEvent::Files(files::FileEvent::Opened { path, .. }) if *path == order[next]),
+            ) {
+                self.handle_app_event(held.remove(i));
+                next += 1;
+                continue;
+            }
+            let msg = tokio::select! {
+                Some(msg) = self.rx.recv() => msg,
+                _ = tokio::time::sleep_until(deadline) => return false,
+            };
+            match &msg {
+                AppEvent::Files(files::FileEvent::Opened { path, .. }) if order.contains(path) => held.push(msg),
+                _ => self.handle_app_event(msg),
+            }
+        }
+        self.pump();
         true
     }
 

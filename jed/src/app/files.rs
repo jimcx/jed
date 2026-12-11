@@ -105,6 +105,9 @@ pub(super) struct OpenRequest {
     /// "View: Reopen as Hex / Text": the tab arriving replaces the active group's other tab of
     /// the file (`App::add_hex_tab`, `App::replace_hex_with_text`).
     pub reopen: bool,
+    /// The newest request's number (`App::open_seq`, set by `start_open` and by a later request
+    /// for the file): reads finish in any order, but the file asked for last stays active.
+    pub seq: u64,
 }
 
 impl App {
@@ -147,11 +150,13 @@ impl App {
         if ((hex_here && !text_here) || open.is_none()) && self.show_hex(&path, focus) {
             // A hex tab already shown is a successful open.
             self.record_open(&path);
+            self.open_shown = self.next_open_seq();
             return;
         }
         if let Some(id) = self.buffers.find_path(&path) {
             // Already open: shown at once, so it's recently used now (its load already succeeded).
             self.record_open(&path);
+            self.open_shown = self.next_open_seq();
             match self.group().find(id) {
                 Some(i) => self.activate_tab(i),
                 None => {
@@ -173,9 +178,11 @@ impl App {
             }
             return;
         }
+        let seq = self.next_open_seq();
         if let Some(pending) = self.opening.get_mut(&path) {
             pending.focus |= focus;
             pending.background = false;
+            pending.seq = seq;
             if goto.is_some() {
                 pending.goto = goto;
             }
@@ -189,6 +196,12 @@ impl App {
                 ..Default::default()
             },
         );
+    }
+
+    /// The next open request's number (`OpenRequest::seq`).
+    pub(super) fn next_open_seq(&mut self) -> u64 {
+        self.open_seq += 1;
+        self.open_seq
     }
 
     pub(super) fn opened(&mut self, path: PathBuf, result: Result<Loaded, LoadError>) {
@@ -214,7 +227,13 @@ impl App {
             mut backup,
             raw: _,
             reopen,
+            seq,
         } = self.opening.remove(&path).unwrap_or_default();
+        // A later request's file was shown while this one read: its tab stays active.
+        let superseded = seq < self.open_shown;
+        if !background && !superseded && result.is_ok() {
+            self.open_shown = seq;
+        }
         // Only a plain open replaces an untouched tab: one that brings edits or a restore would
         // close another such open's buffer before its own edit lands.
         let plain = edits.is_empty() && restore.is_none() && restore_lines.is_none() && backup.is_none();
@@ -248,10 +267,12 @@ impl App {
                 {
                     self.notify(Level::Warning, format!("{}: read-only, {reason}", buffer.name()));
                 }
-                if self.buffers.find_path(&path).is_some() {
+                if let Some(id) = self.buffers.find_path(&path) {
                     // Loaded meanwhile (a session's restore): shown from that buffer, not a
                     // second one.
-                    if !background {
+                    if superseded && !background && self.group().find(id).is_none() {
+                        self.group_mut().open_background(id, View::new());
+                    } else if !background && !superseded {
                         self.open_file(path.clone(), focus, goto);
                     }
                 } else if background {
@@ -263,6 +284,9 @@ impl App {
                     if focus {
                         self.ui.focus = Focus::Editor;
                     }
+                } else if superseded {
+                    let (id, view) = self.register_buffer(*buffer, goto);
+                    self.group_mut().open_background(id, view);
                 } else {
                     let untouched = self.untouched_active_tab().filter(|_| plain);
                     self.add_buffer(*buffer, goto, focus);

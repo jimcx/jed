@@ -155,6 +155,7 @@
 //!   `selection_highlight` setting.
 //! - `keyboard_protocol`: the start-up kitty-protocol warning shows in a terminal without the
 //!   protocol and no terminal (jed-gui) shows none; typing reaches the buffer in both.
+//! - `open_order`: the file asked for last stays active when reads finish out of order.
 
 mod render_whitespace {
     use std::fs;
@@ -15554,5 +15555,77 @@ mod scratch_file_path {
             path.display(),
             loaded.workspace.root.display()
         );
+    }
+}
+
+mod open_order {
+    //! Opens finishing out of order: the file asked for last ends up active, whatever order the
+    //! reads finish in; an earlier request's file still gets its tab, beside the active one.
+    use std::fs;
+    use std::path::Path;
+
+    use crate::app::App;
+    use crate::workspace::trust::TrustStore;
+    use crate::workspace::{self, Workspace};
+
+    fn names(app: &App) -> Vec<String> {
+        let name = |id| Some(app.buffers.get(id)?.name());
+        app.group().tabs.iter().filter_map(|t| name(t.buffer()?)).collect()
+    }
+
+    fn active(app: &App) -> Option<String> {
+        app.active_buffer().map(|b| b.name())
+    }
+
+    fn app_on(root: &Path, state: &Path, files: &[&str]) -> App {
+        fs::create_dir_all(root).unwrap();
+        fs::create_dir_all(state).unwrap();
+        for f in files {
+            fs::write(root.join(f), format!("{f}\n")).unwrap();
+        }
+        let trust = TrustStore::load(state.join("trust.toml"));
+        let mut app = App::new(Workspace::load(root.to_path_buf()), trust, None, true);
+        app.test_start();
+        app
+    }
+
+    /// first.txt then later.txt asked for, later.txt's read finishing first: later.txt stays
+    /// active and first.txt opens beside it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_order_the_last_requested_file_stays_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = workspace::normalize(dir.path());
+        let (root, state) = (base.join("proj"), base.join("state"));
+        let mut app = app_on(&root, &state, &["first.txt", "later.txt"]);
+        let (first, later) = (root.join("first.txt"), root.join("later.txt"));
+        app.test_open_file(first.clone());
+        app.test_open_file(later.clone());
+        assert!(app.test_opened_in_order(&[later, first]).await, "both reads arrived");
+        assert_eq!(active(&app).as_deref(), Some("later.txt"));
+        assert_eq!(names(&app), ["later.txt", "first.txt"]);
+    }
+
+    /// An open file shown at once (no read) while another file's read is in flight: the read
+    /// finishing later doesn't take the tab from it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_order_a_file_shown_at_once_beats_an_earlier_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = workspace::normalize(dir.path());
+        let (root, state) = (base.join("proj"), base.join("state"));
+        let mut app = app_on(&root, &state, &["a.txt", "b.txt", "c.txt"]);
+        let (a, b, c) = (root.join("a.txt"), root.join("b.txt"), root.join("c.txt"));
+        app.test_open_file(a.clone());
+        app.test_open_file(b.clone());
+        assert!(
+            app.test_opened_in_order(&[a.clone(), b]).await,
+            "a's and b's reads arrived"
+        );
+        assert_eq!(names(&app), ["a.txt", "b.txt"]);
+        app.test_open_file(c.clone());
+        app.test_open_file(a);
+        assert_eq!(active(&app).as_deref(), Some("a.txt"));
+        assert!(app.test_opened_in_order(&[c]).await, "c's read arrived");
+        assert_eq!(active(&app).as_deref(), Some("a.txt"));
+        assert_eq!(names(&app), ["a.txt", "c.txt", "b.txt"]);
     }
 }

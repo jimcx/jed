@@ -138,7 +138,8 @@ impl App {
 
     /// Reads `path` off the UI thread for `request` (`raw`: its bytes for a hex tab, whatever
     /// they are) → `FileEvent::Opened` → `opened`.
-    pub(super) fn start_open(&mut self, path: PathBuf, request: OpenRequest) {
+    pub(super) fn start_open(&mut self, path: PathBuf, mut request: OpenRequest) {
+        request.seq = self.next_open_seq();
         let raw = request.raw;
         self.opening.insert(path.clone(), request);
         let tx = self.tx.clone();
