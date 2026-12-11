@@ -359,7 +359,7 @@ async fn gui_windows_gui_start_hands_off_before_logging() {
         async move {
             tokio::task::spawn_blocking(move || {
                 let args = crate::parse_args_from([arg]).unwrap();
-                crate::gui_hand_off(&args, &dir)
+                crate::gui_hand_off(&args, &dir, None)
             })
             .await
             .unwrap()

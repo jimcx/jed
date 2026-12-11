@@ -150,6 +150,7 @@ mod layout;
 mod lines;
 mod locations;
 mod logging;
+mod login_env;
 mod logs;
 mod lsp;
 #[cfg(test)]
@@ -509,6 +510,14 @@ struct Start {
 ///
 /// Blocking (`git2`): call before the runtime and raw mode.
 fn start_of(args: &Args) -> Result<Start, String> {
+    start_of_in(args, None)
+}
+
+/// `start_of`, with `default_dir` as the workspace when `args` give no target (jed-gui's Finder
+/// launch, `finder_launch_dir`) instead of the current directory.
+///
+/// Blocking (`git2`): call before the runtime and raw mode.
+fn start_of_in(args: &Args, default_dir: Option<&Path>) -> Result<Start, String> {
     let message = args
         .target
         .as_deref()
@@ -524,6 +533,10 @@ fn start_of(args: &Args) -> Result<Start, String> {
             let (root, file) = resolve_single(target)?;
             (git_editor::root(&file.0).unwrap_or(root), Some(file))
         }
+        None => match default_dir {
+            Some(dir) => (workspace::normalize(dir), None),
+            None => resolve_target(None)?,
+        },
         target => resolve_target(target)?,
     };
     Ok(Start {
@@ -723,8 +736,8 @@ fn hand_off(socket: &Path, start: &Start) -> Option<u8> {
 /// the first instance, with the target `start_of` made (so it isn't computed twice).
 ///
 /// Blocking: call before the runtime.
-fn gui_hand_off(args: &Args, dir: &Path) -> Result<Result<Start, String>, u8> {
-    let target = start_of(args);
+fn gui_hand_off(args: &Args, dir: &Path, default_dir: Option<&Path>) -> Result<Result<Start, String>, u8> {
+    let target = start_of_in(args, default_dir);
     if let Ok(start) = &target
         && ipc::prepare_dir(dir).is_ok()
         && let Some(code) = hand_off(&ipc::gui_socket_path(dir), start)
@@ -732,6 +745,28 @@ fn gui_hand_off(args: &Args, dir: &Path) -> Result<Result<Start, String>, u8> {
         return Err(code);
     }
     Ok(target)
+}
+
+/// Whether jed-gui was started by LaunchServices (Finder, the Dock, `open`) rather than from a shell:
+/// no target, no terminal on stdin or stderr, not the detached copy of a terminal launch
+/// (`foreground`: it has no terminal either), and the working directory is `/` or the executable is
+/// inside an app bundle. A terminal launch in `/` has a tty and still opens `/`.
+fn launched_by_launch_services(
+    gui: bool,
+    target: Option<&str>,
+    cwd: &Path,
+    exe: &Path,
+    tty: bool,
+    foreground: bool,
+) -> bool {
+    let in_bundle = exe.to_string_lossy().contains(".app/Contents/MacOS/");
+    gui && target.is_none() && !tty && !foreground && (cwd == Path::new("/") || in_bundle)
+}
+
+/// The workspace of a Finder launch: the most recent of `recent` (most recent first), else `home`
+/// (never `/`).
+fn finder_launch_dir(recent: Vec<PathBuf>, home: PathBuf) -> PathBuf {
+    recent.into_iter().next().unwrap_or(home)
 }
 
 /// Set (to anything) to keep jed-gui in the foreground of the terminal it was started from; the
@@ -820,8 +855,31 @@ impl Process {
             None => None,
         };
         let mut early = None;
+        let mut env_warning = None;
+        let mut finder_dir = None;
         if gui {
-            match gui_hand_off(&args, &ipc::default_socket_dir()) {
+            use std::io::IsTerminal;
+            let (stdin_tty, stderr_tty) = (std::io::stdin().is_terminal(), std::io::stderr().is_terminal());
+            let foreground = std::env::var_os(GUI_FOREGROUND).is_some();
+            // Before anything reads the environment (git, servers, tasks): see `login_env`.
+            // launchd's bare environment is a macOS matter; elsewhere a GUI launch has the session's.
+            if cfg!(target_os = "macos") && login_env::should_import(gui, stdin_tty, stderr_tty, foreground) {
+                env_warning = login_env::import().err();
+            }
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let exe = std::env::current_exe().unwrap_or_default();
+            if launched_by_launch_services(
+                gui,
+                args.target.as_deref(),
+                &cwd,
+                &exe,
+                stdin_tty || stderr_tty,
+                foreground,
+            ) {
+                // Blocking, fine: before the runtime and any window.
+                finder_dir = Some(finder_launch_dir(gui::recent_workspaces(), paths::home()));
+            }
+            match gui_hand_off(&args, &ipc::default_socket_dir(), finder_dir.as_deref()) {
                 Ok(target) => {
                     if gui_detaches(
                         &target,
@@ -846,6 +904,12 @@ impl Process {
                 None
             }
         };
+        if let Some(warning) = env_warning {
+            tracing::warn!(%warning, "login shell environment not imported");
+        }
+        if let Some(dir) = &finder_dir {
+            tracing::info!(dir = %dir.display(), "launched by LaunchServices: opening the recent workspace or home");
+        }
         let start = match early.unwrap_or_else(|| start_of(&args)) {
             Ok(start) => start,
             Err(e) => {
@@ -1222,6 +1286,62 @@ mod tests {
             assert!(err.contains("unknown option"), "{err}");
         }
         assert_eq!(parse(&["a.rs:3"]).unwrap().target.as_deref(), Some("a.rs:3"));
+    }
+
+    #[test]
+    fn launch_services_launch_is_no_target_no_tty_and_root_cwd_or_bundle() {
+        let root = Path::new("/");
+        let plain = Path::new("/usr/local/bin/jed-gui");
+        let bundle = Path::new("/Users/alice/Applications/Jed.app/Contents/MacOS/jed-gui");
+        let f = launched_by_launch_services;
+        assert!(f(true, None, root, plain, false, false), "cwd / and no tty");
+        assert!(
+            !f(true, None, root, plain, true, false),
+            "a terminal in / still opens /"
+        );
+        assert!(!f(true, Some("x"), root, plain, false, false), "a target was given");
+        assert!(
+            !f(true, None, root, plain, false, true),
+            "detached copy of a terminal launch"
+        );
+        assert!(
+            f(true, None, Path::new("/Users/alice/x"), bundle, false, false),
+            "bundle exe"
+        );
+        assert!(
+            !f(true, None, Path::new("/Users/alice/x"), plain, false, false),
+            "plain exe elsewhere"
+        );
+        assert!(!f(false, None, root, plain, false, false), "the terminal UI");
+    }
+
+    #[test]
+    fn finder_launch_opens_the_recent_workspace_else_home() {
+        let home = PathBuf::from("/Users/alice");
+        let recent = vec![PathBuf::from("/Users/alice/a"), PathBuf::from("/Users/alice/b")];
+        assert_eq!(finder_launch_dir(recent, home.clone()), PathBuf::from("/Users/alice/a"));
+        assert_eq!(finder_launch_dir(vec![], home.clone()), home);
+    }
+
+    #[test]
+    fn a_default_dir_is_the_workspace_only_without_a_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = |target: Option<&str>| Args {
+            target: target.map(String::from),
+            log_level: None,
+            single: false,
+            wait: false,
+            authoring: None,
+            perf: false,
+            touch: false,
+            claude: None,
+        };
+        let start = start_of_in(&args(None), Some(tmp.path())).unwrap();
+        assert_eq!(start.root, workspace::normalize(tmp.path()));
+        assert!(start.file.is_none());
+        let other = tempfile::tempdir().unwrap();
+        let start = start_of_in(&args(other.path().to_str()), Some(tmp.path())).unwrap();
+        assert_eq!(start.root, workspace::normalize(other.path()));
     }
 
     #[test]
