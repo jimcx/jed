@@ -8,7 +8,8 @@
 //! path and [`Pair`], commit tabs by id, hex tabs by path with the cursor's offset and column and
 //! the top row's offset (task tabs live in the panel, never here) — the active tab
 //! and group, and the side and bottom panels' layout (the Explorer's Git History section's
-//! collapse and height too). A text tab's scroll is the top line and, while lines wrap, the
+//! collapse and height too) and the Search view's query history (`search_history`, newest first;
+//! absent in older files). A text tab's scroll is the top line and, while lines wrap, the
 //! sub-row of it shown first. Paths inside the root are stored relative to it.
 //!
 //! [`save`] writes atomically (temp file, fsync, rename); [`read`] loads the file, every text
@@ -56,6 +57,9 @@ pub struct Session {
     /// The hex data inspector's toggles (older sessions: shown, the setting's byte order).
     #[serde(default)]
     pub hex: HexState,
+    /// The Search view's committed queries, newest first (older sessions: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search_history: Vec<String>,
 }
 
 /// The hex data inspector's session state (`App::hex_inspector`, `App::hex_byte_order`).
@@ -648,6 +652,7 @@ mod tests {
             active_group: 3,
             environment: None,
             hex: HexState::default(),
+            search_history: Vec::new(),
         }
     }
 
@@ -678,6 +683,22 @@ mod tests {
         s3.groups.truncate(1);
         assert!(save(&state, &s3).is_err());
         assert_eq!(load(&state, &root), Ok(Some(s2)), "the old session kept");
+    }
+
+    #[test]
+    fn search_history_round_trips_and_older_sessions_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, root) = (dir.path().join("state"), dir.path().join("proj"));
+        let mut s = session(&root);
+        s.search_history = vec!["new".into(), "old".into()];
+        save(&state, &s).unwrap();
+        assert_eq!(load(&state, &root), Ok(Some(s.clone())));
+        // An older file has no such key (an empty history isn't written either).
+        s.search_history.clear();
+        let json = serde_json::to_value(&s).unwrap();
+        assert!(json.get("search_history").is_none());
+        std::fs::write(file(&state, &root), json.to_string()).unwrap();
+        assert_eq!(load(&state, &root), Ok(Some(s)));
     }
 
     #[test]

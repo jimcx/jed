@@ -702,6 +702,8 @@ fn defaults(platform: Platform) -> Vec<Binding> {
         (KeyCode::Esc, none, Command::Find(F::Close)),
         (KeyCode::Tab, none, Command::Find(F::SwitchField)),
         (KeyCode::Tab, shift, Command::Find(F::SwitchField)),
+        (KeyCode::Up, none, Command::Find(F::HistoryOlder)),
+        (KeyCode::Down, none, Command::Find(F::HistoryNewer)),
     ];
     find.extend(find_keys);
     let replace = [(KeyCode::Enter, none, Command::Find(F::ReplaceOne))];
@@ -713,7 +715,8 @@ fn defaults(platform: Platform) -> Vec<Binding> {
         (KeyCode::Char('r'), toggle, S::ToggleRegex),
         (KeyCode::Enter, none, S::Refresh),
         (KeyCode::Esc, none, S::FocusEditor),
-        (KeyCode::Down, none, S::FocusResults),
+        (KeyCode::Up, none, S::HistoryOlder),
+        (KeyCode::Down, none, S::HistoryNewer),
         (KeyCode::Char('j'), cmd | shift, S::ToggleDetails),
         (KeyCode::Tab, none, S::NextInput),
         (KeyCode::Tab, shift, S::PreviousInput),
@@ -1404,10 +1407,13 @@ mod tests {
             let l = Context::SearchResults;
             let none = KeyModifiers::NONE;
             let down = key(KeyCode::Down, none);
-            assert_eq!(km.lookup(&down, s), Some(Command::Search(S::FocusResults)));
+            assert_eq!(km.lookup(&down, s), Some(Command::Search(S::HistoryNewer)));
             assert_eq!(km.lookup(&down, l), Some(Command::Search(S::Down)));
             assert_eq!(km.lookup(&key(KeyCode::Up, none), l), Some(Command::Search(S::Up)));
-            assert_eq!(km.lookup(&key(KeyCode::Up, none), s), None);
+            assert_eq!(
+                km.lookup(&key(KeyCode::Up, none), s),
+                Some(Command::Search(S::HistoryOlder))
+            );
             let enter = key(KeyCode::Enter, none);
             assert_eq!(km.lookup(&enter, l), Some(Command::Search(S::Open)));
             assert_eq!(km.lookup(&enter, s), Some(Command::Search(S::Refresh)));

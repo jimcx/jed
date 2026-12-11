@@ -97,6 +97,7 @@ impl App {
         });
         if let Some(text) = seed {
             self.search_view.query = TextField::new(if regex { regex::escape(&text) } else { text });
+            self.search_view.history.reset();
         }
         self.focus_side(SidePanel::Search);
         self.search_view.input = Input::Query;
@@ -118,8 +119,13 @@ impl App {
                 self.search_view.include_ignored = !self.search_view.include_ignored;
                 self.run_search();
             }
-            S::Refresh => self.run_search(),
+            S::Refresh => {
+                self.run_search();
+                self.commit_search_query();
+            }
+            S::HistoryOlder | S::HistoryNewer => self.search_history_step(cmd == S::HistoryOlder),
             S::FocusEditor => {
+                self.commit_search_query();
                 if !self.group().tabs.is_empty() {
                     self.ui.focus = Focus::Editor;
                 }
@@ -155,6 +161,7 @@ impl App {
             }
             S::Open => {
                 let target = self.search.as_mut().and_then(|r| self.search_view.target(r));
+                self.commit_search_query();
                 if let Some(t) = target {
                     self.open_search_target(t, true);
                 }
@@ -162,6 +169,7 @@ impl App {
             S::NextResult | S::PreviousResult => {
                 let forward = cmd == S::NextResult;
                 let target = self.search.as_mut().and_then(|r| self.search_view.step(r, forward));
+                self.commit_search_query();
                 if let Some(t) = target {
                     self.open_search_target(t, false);
                 }
@@ -350,6 +358,49 @@ impl App {
         }
     }
 
+    /// Commits the query to the history (VS Code records on commit, not per debounced
+    /// keystroke): only when a search ran for exactly this text. Called on Enter, opening a
+    /// result, Esc and, through `handle_event`'s check, focus leaving the view.
+    pub(super) fn commit_search_query(&mut self) {
+        let view = &mut self.search_view;
+        if view.last_searched.as_deref() == Some(view.query.text.as_str()) {
+            view.history.record(&view.query.text);
+        }
+    }
+
+    /// Up / Down in the query input: shows the older / newer history entry and searches for it
+    /// through the debounce. Down with nothing newer (not browsing) is the results list's.
+    fn search_history_step(&mut self, older: bool) {
+        let view = &mut self.search_view;
+        if view.list_focused {
+            return;
+        }
+        // The other inputs have no history: Down is still today's (the results list).
+        if view.input != Input::Query {
+            if !older {
+                self.search_command(S::FocusResults);
+            }
+            return;
+        }
+        let text = if older {
+            view.history.older(&view.query.text).map(str::to_string)
+        } else {
+            view.history.newer().map(str::to_string)
+        };
+        match text {
+            Some(text) => {
+                view.query = TextField::new(text);
+                if view.query.text.is_empty() {
+                    self.run_search();
+                } else {
+                    view.edited(Instant::now());
+                }
+            }
+            None if !older => self.search_command(S::FocusResults),
+            None => {}
+        }
+    }
+
     /// Whether the replace input has the keys (its edits re-search nothing).
     fn replace_focused(&self) -> bool {
         !self.search_view.list_focused && self.search_view.input == Input::Replace
@@ -365,6 +416,7 @@ impl App {
     /// An input was edited: the replace text redraws the previews (and open replace previews
     /// follow); the others re-search after the debounce (an emptied query at once).
     fn search_edited(&mut self) {
+        self.search_view.history.reset();
         if self.replace_focused() {
             self.refresh_replace_previews();
             return;
@@ -389,6 +441,11 @@ impl App {
     fn run_search(&mut self) {
         self.search_view.started();
         self.search_view.error = self.start_search(self.search_view.query()).err();
+        self.search_view.last_searched = self
+            .search_view
+            .error
+            .is_none()
+            .then(|| self.search_view.query.text.clone());
         self.refresh_replace_previews();
     }
 

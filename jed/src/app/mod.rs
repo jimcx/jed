@@ -1321,7 +1321,13 @@ impl App {
             Event::Key(_) | Event::Mouse(_) | Event::Paste(_) | Event::FocusGained => self.note_input(),
             _ => {}
         }
+        // Focus leaving the Search view (a click elsewhere, a key) commits its query to the
+        // history: one O(1) comparison per event instead of a hook in every click site.
+        let in_search = self.search_focused();
         self.input_turn(|app| app.handle_event_body(ev));
+        if in_search && !self.search_focused() {
+            self.commit_search_query();
+        }
     }
 
     /// One input as the app takes it in, the steps around `f` (the input's own handling): note

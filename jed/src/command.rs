@@ -747,10 +747,13 @@ pub enum FindCommand {
     SwitchField,
     /// Esc: close the widget, back to the editor.
     Close,
+    /// Up / Down in the find input: step through the earlier queries (not in the replace input).
+    HistoryOlder,
+    HistoryNewer,
 }
 
 impl FindCommand {
-    pub const ALL: [FindCommand; 11] = [
+    pub const ALL: [FindCommand; 13] = [
         FindCommand::Next,
         FindCommand::Previous,
         FindCommand::ToggleCase,
@@ -762,6 +765,8 @@ impl FindCommand {
         FindCommand::ReplaceAll,
         FindCommand::SwitchField,
         FindCommand::Close,
+        FindCommand::HistoryOlder,
+        FindCommand::HistoryNewer,
     ];
 }
 
@@ -817,10 +822,14 @@ pub enum SearchCommand {
     /// Cmd+Alt+Enter (or the button beside the replace input): replace every result not
     /// dismissed, asking first when it touches more than one file.
     ReplaceAll,
+    /// Up / Down in the query input: step through the earlier searches (Down past the newest
+    /// goes back to the draft, then to the results list).
+    HistoryOlder,
+    HistoryNewer,
 }
 
 impl SearchCommand {
-    pub const ALL: [SearchCommand; 28] = [
+    pub const ALL: [SearchCommand; 30] = [
         SearchCommand::ToggleCase,
         SearchCommand::ToggleRegex,
         SearchCommand::Refresh,
@@ -849,6 +858,8 @@ impl SearchCommand {
         SearchCommand::ReplaceInFiles,
         SearchCommand::ReplaceOne,
         SearchCommand::ReplaceAll,
+        SearchCommand::HistoryOlder,
+        SearchCommand::HistoryNewer,
     ];
 }
 
@@ -1558,6 +1569,8 @@ impl Command {
                     FindCommand::ReplaceAll => "replaceAll",
                     FindCommand::SwitchField => "switchField",
                     FindCommand::Close => "close",
+                    FindCommand::HistoryOlder => "historyOlder",
+                    FindCommand::HistoryNewer => "historyNewer",
                 }
             ),
             Command::FindInFiles => "search.findInFiles".into(),
@@ -1592,6 +1605,8 @@ impl Command {
                     SearchCommand::ReplaceInFiles => "replaceInFiles",
                     SearchCommand::ReplaceOne => "replace",
                     SearchCommand::ReplaceAll => "replaceAll",
+                    SearchCommand::HistoryOlder => "historyOlder",
+                    SearchCommand::HistoryNewer => "historyNewer",
                 }
             ),
             Command::TogglePanel => "view.togglePanel".into(),
@@ -2054,6 +2069,8 @@ impl Command {
                 FindCommand::ReplaceAll => "Find: Replace All",
                 FindCommand::SwitchField => "Find: Switch Between Find and Replace",
                 FindCommand::Close => "Find: Close",
+                FindCommand::HistoryOlder => "Find: Previous Search Term",
+                FindCommand::HistoryNewer => "Find: Next Search Term",
             },
             Command::FindInFiles => "Search: Find in Files",
             Command::Search(c) => match c {
@@ -2085,6 +2102,8 @@ impl Command {
                 SearchCommand::ReplaceInFiles => "Search: Replace in Files",
                 SearchCommand::ReplaceOne => "Search: Replace Selected Result",
                 SearchCommand::ReplaceAll => "Search: Replace All",
+                SearchCommand::HistoryOlder => "Search: Previous Search Term",
+                SearchCommand::HistoryNewer => "Search: Next Search Term",
             },
             Command::TogglePanel => "View: Toggle Panel Visibility",
             Command::ToggleProblems => "View: Toggle Problems",

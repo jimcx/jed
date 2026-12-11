@@ -56,6 +56,7 @@ impl App {
         f.replace_visible = replace;
         if let Some((_, text)) = &seed {
             f.query = TextField::new(text.clone());
+            f.history.reset();
         }
         f.query.select_all();
         f.field = if replace && !f.query.text.is_empty() {
@@ -88,6 +89,13 @@ impl App {
             )
         {
             return;
+        }
+        // Committing the query (Enter, select all, replace, closing) records it in the history.
+        if matches!(
+            cmd,
+            F::Next | F::Previous | F::SelectAllMatches | F::ReplaceOne | F::ReplaceAll | F::Close
+        ) {
+            self.find.history.record(&self.find.query.text);
         }
         match cmd {
             F::Next | F::Previous => {
@@ -122,6 +130,7 @@ impl App {
                 }
             }
             F::Close => self.close_find(),
+            F::HistoryOlder | F::HistoryNewer => self.find_history_step(cmd == F::HistoryOlder),
         }
     }
 
@@ -140,8 +149,26 @@ impl App {
         self.find_edited();
     }
 
+    /// Up / Down in the find input: shows the older / newer history entry and searches for it.
+    fn find_history_step(&mut self, older: bool) {
+        let f = &mut self.find;
+        if !f.visible || f.field != Field::Find {
+            return;
+        }
+        let text = if older {
+            f.history.older(&f.query.text)
+        } else {
+            f.history.newer()
+        };
+        if let Some(text) = text.map(str::to_string) {
+            f.query = TextField::new(text);
+            self.research();
+        }
+    }
+
     fn find_edited(&mut self) {
         if self.find.field == Field::Find {
+            self.find.history.reset();
             self.research();
         }
     }
@@ -425,6 +452,7 @@ impl App {
             if let Some((s, e, word)) = seed {
                 let word = if regex { regex::escape(&word) } else { word };
                 self.find.query = TextField::new(word);
+                self.find.history.reset();
                 // From the seed's start, so the incremental search selects it.
                 d.place_caret(crate::diff_caret::Caret {
                     right: c.right,
@@ -509,6 +537,7 @@ impl App {
         f.visible = true;
         if let Some(text) = seed {
             f.query = TextField::new(text);
+            f.history.reset();
         }
         f.query.select_all();
         f.field = Field::Find;

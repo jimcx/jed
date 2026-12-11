@@ -2,6 +2,8 @@
 //! and the matches of the query in the active buffer, cached per (buffer, revision, query,
 //! options) so the count and the highlights cost one `find_all` per change, not per frame.
 //! The options themselves live on the app (`App::find_options`), which Cmd+D borrows.
+//! `history` holds the find input's committed queries (Enter, select all, replace, closing) for
+//! Up / Down, shared by text, diff and hex find; it lives for the process only.
 //!
 //! On a hex tab the same inputs search bytes instead (`HexFind`): the query read as a
 //! `hex::Query` (ASCII text or hex pairs, by `Options::hex`), and the whole file's count, which
@@ -24,6 +26,7 @@ use crate::buffer::BufferId;
 use crate::buffer::pos::ByteIdx;
 use crate::field::TextField;
 use crate::hex::{self, HexError, Mode};
+use crate::query_history::QueryHistory;
 use crate::search::{Match, Matcher, Options, Replacement, SearchError};
 
 /// Which input has the cursor.
@@ -43,6 +46,8 @@ pub struct FindWidget {
     /// The replace row is shown (Cmd+Alt+F).
     pub replace_visible: bool,
     pub field: Field,
+    /// The committed find queries for Up / Down (memory only: never serialized).
+    pub history: QueryHistory,
     cache: Option<Cache>,
     /// The byte search's state while the active tab is a hex view.
     pub hex: HexFind,

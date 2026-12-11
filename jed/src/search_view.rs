@@ -26,6 +26,10 @@
 //!   Shift+F4 step into a collapsed file and expand it (VS Code's `selectNextMatch`).
 //!   `dismiss` takes a line or a file out of the results (`Results::dismiss_line` /
 //!   `dismiss_file`); a selection on it moves to the row that takes its place.
+//! - `history` is the committed queries (`QueryHistory`, kept in the session): Up / Down in the
+//!   query input step through them. A query is recorded on Enter, opening a result, Esc and
+//!   focus leaving the view, when a search ran for exactly that text (`last_searched`), never
+//!   per debounced keystroke; any edit ends the browsing.
 //! - `hover` is the results row under the pointer (its `×` dismiss button is drawn).
 //! - Replace (VS Code's `>` toggle left of the query, Cmd+Shift+H): a second input under the
 //!   query, shown while `replacing` (`toggle_replace`), between the query and the include input
@@ -45,6 +49,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::buffer::pos::{self, DisplayCol};
 use crate::field::TextField;
 use crate::grouped::{self, Group, ListState};
+use crate::query_history::QueryHistory;
 use crate::search::{Matcher, Options, Replacement, SearchError};
 use crate::workspace_search::{FileMatches, LineMatch, Query, Results};
 
@@ -95,6 +100,11 @@ pub struct SearchView {
     pub list_focused: bool,
     /// The results row under the pointer (its dismiss button shows).
     pub hover: Option<RowKey>,
+    /// The committed queries, for Up / Down in the query input (kept in the session).
+    pub history: QueryHistory,
+    /// The query the last search that ran was for (`None` after an invalid one): only such a
+    /// query is committed to `history`.
+    pub last_searched: Option<String>,
 }
 
 impl Group for FileMatches {

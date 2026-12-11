@@ -15666,3 +15666,346 @@ mod open_order {
         assert_eq!(names(&app), ["a.txt", "c.txt", "b.txt"]);
     }
 }
+
+/// search_history: Up / Down in the Search view's query (its last 50 committed searches, kept in
+/// the session) and in the find widget (in memory only), on a text tab and a hex tab.
+mod search_history {
+    use std::fs;
+    use std::path::Path;
+    use std::time::Instant;
+
+    use crossterm::event::{MouseButton, MouseEventKind as Mouse};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use crate::app::{App, Focus};
+    use crate::buffer::Buffer;
+    use crate::command::{Command, FindCommand as F, SearchCommand as S};
+    use crate::field::TextField;
+    use crate::query_history::MAX;
+    use crate::search_view::{DEBOUNCE, Input};
+    use crate::workspace::trust::TrustStore;
+    use crate::workspace::{self, Workspace};
+
+    fn project() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = workspace::normalize(dir.path());
+        let (root, state) = (base.join("proj"), base.join("state"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(root.join("a.txt"), "alpha beta gamma\nalpha\n").unwrap();
+        fs::write(root.join("bin.dat"), b"alpha\0beta\0alpha").unwrap();
+        (dir, root, state)
+    }
+
+    fn open_app(root: &Path, state: &Path, sessions: bool) -> App {
+        let ws = Workspace::load(root.to_path_buf());
+        let trust = TrustStore::load(state.join("trust.toml"));
+        let initial = crate::app::InitialFile {
+            buffer: Buffer::open(&root.join("a.txt")).unwrap(),
+            goto: None,
+        };
+        let mut app = App::new(ws, trust, Some(initial), true);
+        if sessions {
+            app.state_dir = Some(state.to_path_buf());
+        }
+        app.test_start();
+        app.test_plain_whitespace();
+        app
+    }
+
+    fn draw(app: &mut App) {
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| crate::ui::render(f, app)).unwrap();
+    }
+
+    /// Fires the debounce and waits for the search of the query to finish.
+    async fn finish(app: &mut App) {
+        app.search_tick(Instant::now() + DEBOUNCE);
+        let want = app.search_view.query();
+        assert!(
+            app.settle(|a| a.search.as_ref().is_some_and(|r| r.done && r.query == want))
+                .await,
+            "the search of {want:?}"
+        );
+    }
+
+    /// Types `q` into the Search view's query (replacing it) and lets the debounced search run.
+    async fn typed(app: &mut App, q: &str) {
+        app.test_execute(Command::FindInFiles);
+        app.search_view.query = TextField::new(String::new());
+        app.type_text(q);
+        finish(app).await;
+    }
+
+    /// `typed`, then Enter.
+    async fn committed(app: &mut App, q: &str) {
+        typed(app, q).await;
+        app.test_execute(Command::Search(S::Refresh));
+    }
+
+    fn entries(app: &App) -> Vec<String> {
+        app.search_view.history.entries().to_vec()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn up_and_down_step_through_searches_then_the_draft_then_the_results() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, false);
+        committed(&mut app, "alpha").await;
+        committed(&mut app, "beta").await;
+        typed(&mut app, "gam").await;
+        // Up / Down are routed from the keys once.
+        app.press_bound(Command::Search(S::HistoryOlder));
+        assert_eq!(app.search_view.query.text, "beta");
+        assert_eq!(app.search_view.query.cursor, 4, "the caret at the end");
+        finish(&mut app).await;
+        app.test_execute(Command::Search(S::HistoryOlder));
+        assert_eq!(app.search_view.query.text, "alpha");
+        app.test_execute(Command::Search(S::HistoryOlder));
+        assert_eq!(app.search_view.query.text, "alpha", "nothing older");
+        app.test_execute(Command::Search(S::HistoryNewer));
+        assert_eq!(app.search_view.query.text, "beta");
+        app.test_execute(Command::Search(S::HistoryNewer));
+        assert_eq!(app.search_view.query.text, "gam", "back to the draft");
+        finish(&mut app).await;
+        assert!(!app.search_view.list_focused);
+        app.press_bound(Command::Search(S::HistoryNewer));
+        assert!(app.search_view.list_focused, "Down again focuses the results");
+        assert_eq!(app.search_view.query.text, "gam");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_query_only_debounced_is_not_recorded() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, false);
+        typed(&mut app, "al").await;
+        app.type_text("pha");
+        finish(&mut app).await;
+        assert!(entries(&app).is_empty(), "debounced searches aren't commits");
+        app.test_execute(Command::Search(S::Refresh));
+        assert_eq!(entries(&app), ["alpha"]);
+        // Edited after the search ran: Esc doesn't commit text no search ran for.
+        app.type_text("x");
+        app.test_execute(Command::Search(S::FocusEditor));
+        assert_eq!(entries(&app), ["alpha"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn focus_leaving_the_view_and_opening_a_result_record() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, false);
+        typed(&mut app, "beta").await;
+        draw(&mut app);
+        // A click in the editor (the side panel is to the left).
+        app.mouse(Mouse::Down(MouseButton::Left), 80, 5);
+        app.mouse(Mouse::Up(MouseButton::Left), 80, 5);
+        assert_eq!(app.ui.focus, Focus::Editor);
+        assert_eq!(entries(&app), ["beta"]);
+        typed(&mut app, "gamma").await;
+        app.test_execute(Command::Search(S::FocusEditor));
+        assert_eq!(entries(&app), ["gamma", "beta"]);
+        typed(&mut app, "alpha").await;
+        app.test_execute(Command::Search(S::NextResult));
+        assert_eq!(entries(&app), ["alpha", "gamma", "beta"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_repeated_query_moves_to_the_front() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, false);
+        for q in ["alpha", "beta", "alpha"] {
+            committed(&mut app, q).await;
+        }
+        assert_eq!(entries(&app), ["alpha", "beta"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_history_holds_at_most_fifty() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, false);
+        for i in 0..MAX + 5 {
+            committed(&mut app, &format!("q{i}")).await;
+        }
+        let e = entries(&app);
+        assert_eq!(e.len(), MAX);
+        assert_eq!(e[0], format!("q{}", MAX + 4));
+        assert_eq!(e[MAX - 1], "q5", "the oldest five dropped");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn typing_ends_browsing() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, false);
+        committed(&mut app, "alpha").await;
+        committed(&mut app, "beta").await;
+        app.test_execute(Command::Search(S::HistoryOlder));
+        app.test_execute(Command::Search(S::HistoryOlder));
+        assert_eq!(app.search_view.query.text, "alpha");
+        app.type_text("x");
+        assert!(!app.search_view.history.browsing());
+        app.test_execute(Command::Search(S::HistoryOlder));
+        assert_eq!(
+            app.search_view.query.text, "beta",
+            "browsing starts over from the newest"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn seeding_the_query_ends_browsing_and_other_inputs_have_no_history() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, false);
+        committed(&mut app, "alpha").await;
+        committed(&mut app, "beta").await;
+        app.test_execute(Command::Search(S::HistoryOlder));
+        assert!(app.search_view.history.browsing());
+        // Cmd+Shift+F with a selection replaces the query: browsing starts over.
+        // (Focus is set directly: leaving through a command would commit, which ends browsing.)
+        app.ui.focus = Focus::Editor;
+        app.test_execute(Command::OpenFind);
+        app.find.query = TextField::new("gamma".into());
+        app.test_execute(Command::Find(F::Next));
+        app.test_execute(Command::Find(F::Close));
+        app.test_execute(Command::FindInFiles);
+        assert_eq!(app.search_view.query.text, "gamma");
+        assert!(!app.search_view.history.browsing(), "seeding ends browsing");
+        app.test_execute(Command::Search(S::HistoryOlder));
+        assert_eq!(
+            app.search_view.query.text, "beta",
+            "history is browsed again from the newest"
+        );
+        // The include input has no history: Up does nothing, Down goes to the results.
+        finish(&mut app).await;
+        app.search_view.details = true;
+        app.search_view.input = Input::Include;
+        app.test_execute(Command::Search(S::HistoryOlder));
+        assert_eq!(app.search_view.include.text, "");
+        assert!(!app.search_view.list_focused);
+        app.test_execute(Command::Search(S::HistoryNewer));
+        assert!(app.search_view.list_focused);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_history_works_on_a_diff_tab() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, false);
+        // An unsaved change, compared with the file on disk.
+        app.type_text("x");
+        let path = app.active_buffer().unwrap().path.clone();
+        app.open_diff(path, crate::diff_view::Pair::SAVED);
+        assert!(
+            app.settle(|a| a.group().active_diff().is_some_and(|d| d.doc.is_some()))
+                .await
+        );
+        app.test_execute(Command::OpenFind);
+        app.find.query.select_all();
+        app.type_text("beta");
+        app.test_execute(Command::Find(F::Next));
+        app.find.query.select_all();
+        app.type_text("gam");
+        app.test_execute(Command::Find(F::HistoryOlder));
+        assert_eq!(app.find.query.text, "beta");
+        app.test_execute(Command::Find(F::HistoryNewer));
+        assert_eq!(app.find.query.text, "gam", "the draft");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_replace_field_has_no_history() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, false);
+        app.test_execute(Command::OpenReplace);
+        app.find.query.select_all();
+        app.type_text("alpha");
+        app.test_execute(Command::Find(F::Next));
+        app.find.field = crate::find::Field::Find;
+        app.find.query.select_all();
+        app.type_text("beta");
+        app.test_execute(Command::Find(F::Next));
+        // A draft that matches no entry, so a step in Replace would visibly rewrite the query.
+        app.find.field = crate::find::Field::Find;
+        app.find.query.select_all();
+        app.type_text("gam");
+        app.find.field = crate::find::Field::Replace;
+        app.type_text("zzz");
+        let replace = app.find.replace.text.clone();
+        assert!(replace.ends_with("zzz"));
+        app.test_execute(Command::Find(F::HistoryOlder));
+        assert_eq!(app.find.query.text, "gam", "Up does nothing in Replace");
+        app.test_execute(Command::Find(F::HistoryNewer));
+        assert_eq!(app.find.query.text, "gam", "Down does nothing either");
+        assert_eq!(app.find.query.text, "gam");
+        assert_eq!(app.find.replace.text, replace);
+        assert!(!app.find.history.browsing());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_search_history_is_kept_in_the_session() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, true);
+        committed(&mut app, "alpha").await;
+        committed(&mut app, "beta").await;
+        app.test_execute(Command::Quit);
+        assert!(app.quitting());
+        app.shutdown().await;
+        let saved = crate::session::load(&state, &root).unwrap().unwrap();
+        assert_eq!(saved.search_history, ["beta", "alpha"]);
+
+        let mut app = open_app(&root, &state, true);
+        assert!(app.settle(|a| entries(a) == ["beta", "alpha"]).await, "restored");
+        app.test_execute(Command::FindInFiles);
+        app.search_view.query = TextField::new(String::new());
+        app.test_execute(Command::Search(S::HistoryOlder));
+        assert_eq!(app.search_view.query.text, "beta");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_history_works_on_a_text_tab_and_a_hex_tab_and_is_not_saved() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, true);
+        // Text tab: Enter and Shift+Enter commit; Down with nothing newer does nothing.
+        app.test_execute(Command::OpenFind);
+        app.type_text("alpha");
+        app.test_execute(Command::Find(F::Next));
+        app.find.query.select_all();
+        app.type_text("beta");
+        app.test_execute(Command::Find(F::Previous));
+        app.find.query.select_all();
+        app.type_text("gam");
+        app.test_execute(Command::Find(F::HistoryNewer));
+        assert_eq!(app.find.query.text, "gam");
+        app.press_bound(Command::Find(F::HistoryOlder));
+        assert_eq!(app.find.query.text, "beta");
+        assert_eq!(app.find.matches().len(), 1, "searched through the usual path");
+        app.test_execute(Command::Find(F::HistoryOlder));
+        assert_eq!(app.find.query.text, "alpha");
+        app.test_execute(Command::Find(F::HistoryNewer));
+        app.test_execute(Command::Find(F::HistoryNewer));
+        assert_eq!(app.find.query.text, "gam", "the draft");
+        // Typing ends browsing; select all, replace and closing commit.
+        app.test_execute(Command::Find(F::HistoryOlder));
+        app.type_text("!");
+        assert!(!app.find.history.browsing());
+        app.test_execute(Command::Find(F::Close));
+        assert_eq!(app.find.history.entries()[0], "beta!");
+
+        // Hex tab: the same widget, the same history.
+        app.test_open_file(root.join("bin.dat"));
+        assert!(app.settle(|a| a.active_hex().is_some()).await);
+        app.test_execute(Command::OpenFind);
+        app.find.query.select_all();
+        app.type_text("beta");
+        app.test_execute(Command::Find(F::Next));
+        app.find.query.select_all();
+        app.test_execute(Command::Find(F::HistoryOlder));
+        assert_eq!(app.find.query.text, "beta");
+        app.test_execute(Command::Find(F::HistoryOlder));
+        assert_eq!(app.find.query.text, "beta!");
+
+        // Not in the session.
+        app.test_execute(Command::Quit);
+        assert!(app.quitting());
+        app.shutdown().await;
+        let saved = std::fs::read_to_string(crate::session::file(&state, &root)).unwrap();
+        assert!(!saved.contains("beta!"), "the find history isn't saved");
+    }
+}

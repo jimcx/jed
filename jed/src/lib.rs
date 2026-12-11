@@ -203,6 +203,7 @@ mod perf;
 mod popup_place;
 mod popup_rows;
 mod problems;
+mod query_history;
 mod quick_diff;
 mod recent;
 mod rename;

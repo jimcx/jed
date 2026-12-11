@@ -117,9 +117,11 @@ impl App {
             mut active_group,
             environment,
             hex: hex_state,
+            search_history,
             ..
         } = session;
         self.environment = environment;
+        self.search_view.history = crate::query_history::QueryHistory::from_entries(search_history);
         self.hex_inspector = hex_state.inspector;
         self.hex_byte_order = hex_state.byte_order;
         self.hex_group = hex_state.group.filter(|n| matches!(n, 1 | 2 | 4 | 8));
@@ -522,6 +524,7 @@ impl App {
                 byte_order: self.hex_byte_order,
                 group: self.hex_group,
             },
+            search_history: self.search_view.history.entries().to_vec(),
         }
     }
 
@@ -654,6 +657,7 @@ mod tests {
             active_group: 0,
             environment: None,
             hex: Default::default(),
+            search_history: Vec::new(),
         };
         session::save(&state, &s).unwrap();
 
