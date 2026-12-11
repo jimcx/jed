@@ -15808,6 +15808,13 @@ mod search_history {
         typed(&mut app, "alpha").await;
         app.test_execute(Command::Search(S::NextResult));
         assert_eq!(entries(&app), ["alpha", "gamma", "beta"]);
+        // A command run by a frontend (jed-gui's menus and pointer go through `input_turn`, not
+        // `handle_event`) that moves the focus away commits too.
+        typed(&mut app, "delta").await;
+        assert_eq!(app.ui.focus, Focus::SidePanel, "the Search view has the keys");
+        app.run_command(Command::FocusGroup(1));
+        assert_eq!(app.ui.focus, Focus::Editor);
+        assert_eq!(entries(&app), ["delta", "alpha", "gamma", "beta"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

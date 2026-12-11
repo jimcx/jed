@@ -1321,24 +1321,24 @@ impl App {
             Event::Key(_) | Event::Mouse(_) | Event::Paste(_) | Event::FocusGained => self.note_input(),
             _ => {}
         }
-        // Focus leaving the Search view (a click elsewhere, a key) commits its query to the
-        // history: one O(1) comparison per event instead of a hook in every click site.
-        let in_search = self.search_focused();
         self.input_turn(|app| app.handle_event_body(ev));
-        if in_search && !self.search_focused() {
-            self.commit_search_query();
-        }
     }
 
     /// One input as the app takes it in, the steps around `f` (the input's own handling): note
     /// the view's state before it, record a jump for back / forward, and afterwards let the other
     /// views follow its edits (`sync_views`, which also feeds Cmd+U / ends a Cmd+D session), then
     /// the find results and every request / popup check. Every input path (`handle_event`, the
-    /// GUI's pointer and input method, `run_command`) goes through here.
+    /// GUI's pointer and input method, `run_command`) goes through here. Focus leaving the
+    /// Search view (a click elsewhere, a key) commits its query to the history: one O(1)
+    /// comparison per input instead of a hook in every click site.
     pub(super) fn input_turn(&mut self, f: impl FnOnce(&mut Self)) {
         self.note_pre_event();
         let here = self.nav_begin();
+        let in_search = self.search_focused();
         f(self);
+        if in_search && !self.search_focused() {
+            self.commit_search_query();
+        }
         self.nav_end(here, true);
         self.sync_views();
         self.refresh_find();
