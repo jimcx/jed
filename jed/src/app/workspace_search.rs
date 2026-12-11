@@ -360,7 +360,8 @@ impl App {
 
     /// Commits the query to the history (VS Code records on commit, not per debounced
     /// keystroke): only when a search ran for exactly this text. Called on Enter, opening a
-    /// result, Esc and, through `handle_event`'s check, focus leaving the view.
+    /// result, Esc and, through `input_turn`'s check (every input path, jed-gui's included),
+    /// focus leaving the view.
     pub(super) fn commit_search_query(&mut self) {
         let view = &mut self.search_view;
         if view.last_searched.as_deref() == Some(view.query.text.as_str()) {
