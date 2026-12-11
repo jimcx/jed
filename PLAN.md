@@ -725,6 +725,7 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - **Keyboard resize of splits** (`keyboard_resize_splits`): resize the active group's split by keyboard — [tasks/keyboard_resize_splits.md](tasks/keyboard_resize_splits.md)
 - **Language features** (`lang`): go to symbol, signature help and breadcrumbs / sticky scroll — [tasks/lang.md](tasks/lang.md)
 - **Language server setup docs** (`language_server_docs`): docs for installing and configuring language servers — [tasks/language_server_docs.md](tasks/language_server_docs.md)
+- **macOS app bundle** (`macos_app`): build jed-gui into a Jed.app with the jed icon, installed by scripts/install and attached to releases, that opens files from Finder and the Dock — [tasks/macos_app.md](tasks/macos_app.md)
 - **Minimap** (`minimap`): a syntax-coloured, git-aware overview of the file beside the editor, in the TUI and the GUI — [tasks/minimap.md](tasks/minimap.md)
 - **Nested languages (injections)** (`injections`): a language's highlighter can run another language's over part of its text (cpp in Markdown fences), for built-in and plugin languages alike — [tasks/injections.md](tasks/injections.md)
 - **Open File by path** (`open_file_path`): open a file by typing a path with completion — [tasks/open_file_path.md](tasks/open_file_path.md)
