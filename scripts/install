@@ -1,5 +1,7 @@
 #!/bin/sh
 # Build the release binaries (jed, jmux and jed-gui, one cargo build) and copy them into ~/.local/bin (or $1 / $PREFIX_BIN).
+# On macOS, installing jed-gui bundles it into ~/Applications/Jed.app (or $JED_APP_DIR) with scripts/bundle-macos,
+# and the jed-gui in the bin folder is a symlink into the bundle, so a terminal launch runs as the app.
 # On Linux, installing jed-gui also installs its icon and desktop entry into $XDG_DATA_HOME (~/.local/share).
 # --no-gui leaves out jed-gui (the gpui frontend: slow cold build, needs the Wayland/X11 dev libraries on Linux).
 # Usage: scripts/install [--no-gui] [--only jed|jmux|jed-gui] [dest]
@@ -33,9 +35,21 @@ dest="$(cd "$dest" && pwd)"
 for b in $bins; do
   # Cargo's strip = true can fail with only a warning, so make sure (as the build workflow does).
   strip "target/release/$b"
+  if [ "$b" = jed-gui ] && [ "$(uname -s)" = Darwin ]; then continue; fi
   install -m 755 "target/release/$b" "$dest/$b"
   echo "installed $dest/$b"
 done
+# macOS: bundle jed-gui and link to it (the bundle replaces an older one), so launching it from a terminal
+# runs as Jed.app: the Dock shows the icon and it shares the single instance.
+case " $bins " in *" jed-gui "*)
+  if [ "$(uname -s)" = Darwin ]; then
+    apps="${JED_APP_DIR:-$HOME/Applications}"
+    scripts/bundle-macos "$apps"
+    apps="$(cd "$apps" && pwd)"
+    ln -sf "$apps/Jed.app/Contents/MacOS/jed-gui" "$dest/jed-gui"
+    echo "linked $dest/jed-gui -> $apps/Jed.app"
+  fi ;;
+esac
 # On Linux jed-gui also gets its icon (assets/jed.svg, drawn from the splash logo) and a desktop
 # entry whose StartupWMClass is the windows' app_id, so launchers and docks show the icon.
 case " $bins " in *" jed-gui "*)

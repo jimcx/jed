@@ -65,7 +65,12 @@ jobs:
       - uses: ./.github/actions/setup
 
       - name: Build
-        run: cargo build --release -p jed -p jmux
+        shell: bash
+        # macOS also builds jed-gui, for Jed.app (Linux ships no GUI binary).
+        run: |
+          pkgs="-p jed -p jmux"
+          [ "$RUNNER_OS" = macOS ] && pkgs="$pkgs -p jed-gui"
+          cargo build --release $pkgs
 
       - name: Package
         shell: bash
@@ -79,13 +84,19 @@ jobs:
           for bin in jed jmux; do
             tar -czf "dist/$bin-$os-$(uname -m).tar.gz" -C target/release "$bin"
           done
+          if [ "$os" = macos ]; then
+            # Jed.app: ad-hoc signed by the script; ditto -c -k --keepParent keeps the bundle intact, signature included.
+            strip target/release/jed-gui
+            scripts/bundle-macos dist-app
+            ditto -c -k --keepParent dist-app/Jed.app "dist/Jed-macos-$(uname -m).zip"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ARTIFACT }}
-          path: dist/*.tar.gz
+          path: dist/*
 
-  # Publishes the release with both platforms' tarballs (jed and jmux). The
+  # Publishes the release with both platforms' tarballs (jed and jmux) and macOS's Jed.app zip. The
   # notes are a changelog of the commits and tasks completed since the previous
   # release (scripts/changelog, shared with the release command).
   release:

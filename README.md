@@ -47,10 +47,16 @@ Platforms: macOS first, Linux too. Windows is not supported.
 ```sh
 cargo build --release -p jed -p jmux    # target/release/jed and target/release/jmux, one build
 ./target/release/jed [--touch] [<folder> | <file>[:line[:col]]]
-scripts/install                         # build, strip and copy jed, jmux and jed-gui into ~/.local/bin (or $1 / $PREFIX_BIN); --no-gui, --only jed|jmux|jed-gui; on Linux also the GUI's icon (assets/jed.svg) and desktop entry
+scripts/install                         # build, strip and copy jed, jmux and jed-gui into ~/.local/bin (or $1 / $PREFIX_BIN); --no-gui, --only jed|jmux|jed-gui; on Linux also the GUI's icon (assets/jed.svg) and desktop entry; on macOS jed-gui becomes Jed.app
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`; rustup picks it up.
+
+On macOS `scripts/install` bundles the GUI as `~/Applications/Jed.app` (or `$JED_APP_DIR`, replacing an older one;
+ad-hoc signed) and makes `~/.local/bin/jed-gui` a symlink into it, so launching `jed-gui` from a terminal runs as the
+app: the Dock shows the icon and it shares the single instance. A release's `Jed-macos-<arch>.zip` holds the same
+`Jed.app`: unzip it, move it to Applications, and clear the quarantine flag, since it isn't notarized:
+`xattr -dr com.apple.quarantine Jed.app`.
 
 - `jed <folder>` opens the folder as the workspace
 - `jed <file>` walks up to the nearest `.workspace` file, else uses the file's folder

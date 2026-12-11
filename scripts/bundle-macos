@@ -1,0 +1,52 @@
+#!/bin/sh
+# Assemble Jed.app from an already built, stripped jed-gui: OUT_DIR/Jed.app/Contents/{Info.plist,
+# MacOS/jed-gui, Resources/jed.icns}, then sign it ad hoc (Apple Silicon refuses unsigned code, and the
+# seal must cover the plist and icon, so it is signed last). macOS only. Doesn't build anything.
+# Usage: scripts/bundle-macos [--release-dir DIR] OUT_DIR
+set -eu
+caller="$(pwd)"
+cd "$(dirname "$0")/.."
+usage() { echo "usage: scripts/bundle-macos [--release-dir DIR] OUT_DIR" >&2; exit 2; }
+if [ "$(uname -s)" != Darwin ]; then echo "bundle-macos: macOS only" >&2; exit 1; fi
+rel="$(pwd)/target/release"
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --release-dir) [ $# -ge 2 ] || usage; rel="$2"; shift 2 ;;
+    --release-dir=*) rel="${1#--release-dir=}"; shift ;;
+    -*) usage ;;
+    *) [ -z "$out" ] || usage; out="$1"; shift ;;
+  esac
+done
+[ -n "$out" ] || usage
+case "$rel" in /*) ;; *) rel="$caller/$rel" ;; esac
+bin="$rel/jed-gui"
+[ -x "$bin" ] || { echo "bundle-macos: $bin not found (build and strip jed-gui first)" >&2; exit 1; }
+case "$out" in /*) ;; *) out="$caller/$out" ;; esac
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+# The version is whatever --version prints (build.rs: the tag, or branch (sha)). A vN tag gives N, which
+# is what the bundle keys want; anything else is kept as is, XML-escaped.
+# (--version goes to stderr.)
+ver="$("$bin" --version 2>&1 | head -n 1 | sed 's/^[^ ]* //')"
+case "$ver" in v[0-9]*[!0-9]*|v) ;; v[0-9]*) ver="${ver#v}" ;; esac
+# CFBundleVersion must be period-separated integers: the tag's number, else 0 (a branch build).
+case "$ver" in ""|*[!0-9.]*) build=0 ;; *) build="$ver" ;; esac
+ver="$(printf '%s' "$ver" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
+# Build beside the destination, then move it into place, so a failure leaves no half-made app.
+stage="$out/.bundle-macos.$$"
+trap 'rm -rf "$stage"' EXIT
+tmp="$stage/Jed.app"
+mkdir -p "$tmp/Contents/MacOS" "$tmp/Contents/Resources"
+# The version goes into a sed replacement delimited by `|`: escape `\`, `&` and `|`.
+sedver="$(printf '%s' "$ver" | sed -e 's/[\\|&]/\\&/g')"
+sed -e "s|@VERSION@|$sedver|g" -e "s|@BUILD@|$build|g" assets/macos/Info.plist > "$tmp/Contents/Info.plist"
+cp "$bin" "$tmp/Contents/MacOS/jed-gui"
+chmod 755 "$tmp/Contents/MacOS/jed-gui"
+cp assets/jed.icns "$tmp/Contents/Resources/jed.icns"
+plutil -lint "$tmp/Contents/Info.plist" >/dev/null
+codesign --force --sign - "$tmp"
+codesign --verify --strict "$tmp"
+rm -rf "$out/Jed.app"
+mv "$tmp" "$out/Jed.app"
+echo "bundled $out/Jed.app"

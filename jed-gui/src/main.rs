@@ -193,6 +193,44 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The macOS bundle's `Info.plist` template names this binary and the icon, never claims a
+    /// default handler, and has the version placeholder `scripts/bundle-macos` fills.
+    #[test]
+    fn the_macos_info_plist_template_matches_the_binary_and_icon() {
+        let plist = include_str!("../../assets/macos/Info.plist");
+        let value = |key: &str| {
+            let rest = plist
+                .split(&format!("<key>{key}</key>"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{key}"));
+            let rest = rest
+                .trim_start()
+                .strip_prefix("<string>")
+                .unwrap_or_else(|| panic!("{key} string"));
+            rest.split("</string>").next().unwrap().to_string()
+        };
+        let manifest = include_str!("../Cargo.toml");
+        assert!(manifest.contains("name = \"jed-gui\""));
+        assert_eq!(value("CFBundleExecutable"), "jed-gui");
+        assert_eq!(value("CFBundleIconFile"), "jed");
+        assert!(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/jed.icns")).exists());
+        assert_eq!(value("CFBundleIdentifier"), "io.github.jimcx.jed");
+        assert_eq!(value("CFBundlePackageType"), "APPL");
+        assert_eq!(value("CFBundleShortVersionString"), "@VERSION@");
+        assert_eq!(value("CFBundleVersion"), "@BUILD@");
+        let types = plist.matches("<key>LSItemContentTypes</key>").count();
+        assert_eq!(types, 2);
+        assert_eq!(plist.matches("<string>Alternate</string>").count(), types);
+        for t in [
+            "public.plain-text",
+            "public.source-code",
+            "public.script",
+            "public.data",
+            "public.folder",
+        ] {
+            assert!(plist.contains(&format!("<string>{t}</string>")), "{t}");
+        }
+    }
     /// The app menu has Quit; the Edit menu has Undo / Redo, a separator and the clipboard items,
     /// each with its `OsAction` where macOS knows one.
     #[test]
