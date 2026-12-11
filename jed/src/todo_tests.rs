@@ -16008,4 +16008,42 @@ mod search_history {
         let saved = std::fs::read_to_string(crate::session::file(&state, &root)).unwrap();
         assert!(!saved.contains("beta!"), "the find history isn't saved");
     }
+
+    /// Select all matches, replace one, replace all and Esc in the editor (which closes the
+    /// widget without a find command) each put the query at the front of the find history.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn select_all_replace_and_esc_in_the_editor_record_the_find_query() {
+        let (_dir, root, state) = project();
+        let mut app = open_app(&root, &state, true);
+        let front = |app: &App| app.find.history.entries().first().cloned();
+        let query = |app: &mut App, text: &str| {
+            app.find.query = TextField::new(text.to_string());
+            app.find.field = crate::find::Field::Find;
+            app.ui.focus = Focus::Find;
+        };
+
+        app.test_execute(Command::OpenReplace);
+        query(&mut app, "gamma");
+        app.test_execute(Command::Find(F::SelectAllMatches));
+        assert_eq!(front(&app).as_deref(), Some("gamma"), "select all matches");
+
+        app.test_execute(Command::OpenReplace);
+        query(&mut app, "beta");
+        app.find.replace = TextField::new("B".into());
+        app.test_execute(Command::Find(F::ReplaceOne));
+        assert_eq!(front(&app).as_deref(), Some("beta"), "replace one");
+
+        query(&mut app, "alpha");
+        app.test_execute(Command::Find(F::ReplaceAll));
+        assert_eq!(front(&app).as_deref(), Some("alpha"), "replace all");
+
+        // Esc from the editor with the widget shown: `CancelSelection` closes it.
+        query(&mut app, "delta");
+        app.ui.focus = Focus::Editor;
+        assert!(app.find.visible);
+        app.test_execute(Command::CancelSelection);
+        assert!(!app.find.visible, "Esc in the editor closed the widget");
+        assert_eq!(front(&app).as_deref(), Some("delta"), "closing from the editor");
+        assert_eq!(app.find.history.entries(), ["delta", "alpha", "beta", "gamma"]);
+    }
 }

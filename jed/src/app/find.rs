@@ -72,7 +72,10 @@ impl App {
         }
     }
 
+    /// Closes the widget (Esc in it, Esc in the editor, no tab left), committing its query to
+    /// the history.
     pub(super) fn close_find(&mut self) {
+        self.find.history.record(&self.find.query.text);
         self.find.visible = false;
         self.find.hex.cancel();
         if self.ui.focus == Focus::Find {
@@ -90,10 +93,11 @@ impl App {
         {
             return;
         }
-        // Committing the query (Enter, select all, replace, closing) records it in the history.
+        // Committing the query (Enter, select all, replace) records it in the history; closing
+        // records in `close_find`, which Esc in the editor reaches without a find command.
         if matches!(
             cmd,
-            F::Next | F::Previous | F::SelectAllMatches | F::ReplaceOne | F::ReplaceAll | F::Close
+            F::Next | F::Previous | F::SelectAllMatches | F::ReplaceOne | F::ReplaceAll
         ) {
             self.find.history.record(&self.find.query.text);
         }
