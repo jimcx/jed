@@ -733,6 +733,7 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - **Proportional fonts in the GUI editor** (`gui_proportional_fonts`): jed-gui's editor laid out and hit-tested by shaped glyph widths, so any font works — [tasks/gui_proportional_fonts.md](tasks/gui_proportional_fonts.md)
 - **PTY smoke tests** (`pty`): end-to-end tests running the real binary in a pseudo-terminal — [tasks/pty.md](tasks/pty.md)
 - **SCons: a real SCons for `site_scons` in the docs** (`scons_docs`): document a real SCons install for ty's `site_scons` helpers — [tasks/scons_docs.md](tasks/scons_docs.md)
+- **Search history** (`search_history`): Up / Down in the Search view's query step through its last 50 searches (kept in the session); the find widget gets the same, in memory only — [tasks/search_history.md](tasks/search_history.md)
 - **Self-update from GitHub releases** (`update`): check for and install a newer release from GitHub — [tasks/update.md](tasks/update.md)
 - **Separate untracked files in Source Control** (`scm_untracked_section`): a `[settings] untracked_changes` option splitting the Source Control view's Changes into tracked changes and an Untracked section — [tasks/scm_untracked_section.md](tasks/scm_untracked_section.md)
 - **Side panel resizing, finished** (`side_panel_resize`): make the side panel's resize sash discoverable and smooth — [tasks/side_panel_resize.md](tasks/side_panel_resize.md)
