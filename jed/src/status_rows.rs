@@ -52,6 +52,12 @@ pub fn status_base(app: &App) -> Style {
     app.theme.status_bar_auto_neutral(auto_slot(app))
 }
 
+/// The activity bar's active-item marker (the stripe beside the shown view's icon): the status
+/// bar's background (`status_base`), so the two bars match; `None` when the bar has none.
+pub fn activity_marker(app: &App) -> Option<jtui::style::Rgb> {
+    status_base(app).bg
+}
+
 /// The `auto` colour's slot: a stable hash (FNV-1a) of the workspace root relative to `$HOME`
 /// (the absolute path outside it).
 pub fn auto_slot(app: &App) -> u64 {

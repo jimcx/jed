@@ -158,6 +158,8 @@ async fn gui_k_auto_colour_matches_the_tui() {
         .fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     let view = app.status_view(80);
     assert_eq!(view.base, app.theme.status_bar_auto_neutral(slot));
+    // The activity bar's marker (jed-gui's, as the TUI's) takes the same colour.
+    assert_eq!(app.activity_marker(), view.base.bg, "the activity marker matches");
     let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
     term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
     let buf = term.backend().buffer();

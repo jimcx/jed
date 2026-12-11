@@ -777,6 +777,12 @@ impl App {
         status_rows::status_view(self, Rect::new(0, 0, cols, 1))
     }
 
+    /// The activity bar's active-item marker colour: the status bar's background
+    /// (`status_rows::activity_marker`, the TUI's too).
+    pub fn activity_marker(&self) -> Option<jtui::style::Rgb> {
+        status_rows::activity_marker(self)
+    }
+
     /// What the pointer at bar-local cell (`x`, `y`) of `view` is over: the problem counts, the
     /// indentation item, the language, the environment, else the bar itself, else nothing. Like
     /// the TUI's `handle_mouse`, a prompt swallows the mouse.

@@ -7403,6 +7403,27 @@ mod window_identity {
         );
     }
 
+    /// The activity bar's marker beside the shown view's icon takes the status bar's background.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_activity_marker_matches_the_status_bar() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _root) = open_app(&dir, "[window]\nstatus_bar = \"red\"\n");
+        app.test_execute(crate::command::Command::FocusExplorer);
+        assert!(app.ui.side_visible);
+        let term = draw(&mut app);
+        let red = app.theme.get("statusBar.red").bg.unwrap();
+        assert_eq!(status_bg(&term), red);
+        let &(y, _) = app.hits.icons.first().unwrap();
+        let marker = &term.backend().buffer()[(0, y)];
+        assert_eq!(marker.symbol(), "▎");
+        assert_eq!(marker.fg, red, "the marker is the status bar's colour");
+        assert_eq!(
+            term.backend().buffer()[(1, y)].fg,
+            app.theme.get("activityBar.active").fg.unwrap(),
+            "the icon stays the active colour"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_bad_colour_is_reported_and_keeps_the_last_good() {
         let dir = tempfile::tempdir().unwrap();
