@@ -61,6 +61,9 @@ pub struct Windows {
     /// Folders whose window is loading, with the files later requests asked for meanwhile (opened
     /// once the window is there), so a second request for one doesn't open two.
     loading: Vec<(PathBuf, Vec<FileArg>)>,
+    /// `route`s whose target is still being resolved off-thread: they may yet open a window, so
+    /// `quit_if_windowless` waits for them.
+    resolving: usize,
     /// `entries`' roots, shared with every `App` (Open Recent's marks).
     shared: WindowRoots,
     /// New Window's folder picker.
@@ -73,9 +76,16 @@ pub struct Windows {
     /// Tests: how often `quit_if_windowless` quit.
     #[cfg(test)]
     quits: usize,
+    /// Tests: `route` resolves this target only once the gate is released.
+    #[cfg(test)]
+    resolve_gate: Option<(PathBuf, Gate)>,
     /// The Quit walk, while one runs.
     walk: Option<Walk>,
 }
+
+/// Tests: a one-shot latch `route` waits on.
+#[cfg(test)]
+type Gate = Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>;
 
 impl Global for Windows {}
 
@@ -86,6 +96,7 @@ pub fn init(loader: Loader, system_mono: Option<String>, cx: &mut App) {
         system_mono,
         entries: Vec::new(),
         loading: Vec::new(),
+        resolving: 0,
         shared: WindowRoots::default(),
         picker: system_picker(),
         shutdowns: Vec::new(),
@@ -93,6 +104,8 @@ pub fn init(loader: Loader, system_mono: Option<String>, cx: &mut App) {
         hold: None,
         #[cfg(test)]
         quits: 0,
+        #[cfg(test)]
+        resolve_gate: None,
         walk: None,
     });
 }
@@ -510,8 +523,8 @@ pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
 /// can't open) would leave the program running with none, and `on_window_closed` never fires:
 /// quit, as closing the last window does.
 fn quit_if_windowless(cx: &mut App) {
-    let loading = registry(cx).is_some_and(|w| !w.loading.is_empty());
-    if loading || !cx.windows().is_empty() {
+    let busy = registry(cx).is_some_and(|w| !w.loading.is_empty() || w.resolving > 0);
+    if busy || !cx.windows().is_empty() {
         return;
     }
     #[cfg(test)]
@@ -559,16 +572,38 @@ fn opened(
 /// window on the folder `jed-gui <file>` would pick (`jed::gui::route_target`).
 pub fn route(target: PathBuf, at: Option<(usize, usize)>, cx: &mut App) {
     let roots = cx.try_global::<Windows>().map(|w| w.roots(cx)).unwrap_or_default();
+    #[cfg(test)]
+    let gate = cx
+        .try_global::<Windows>()
+        .and_then(|w| w.resolve_gate.clone())
+        .filter(|(path, _)| path == &target)
+        .map(|(_, gate)| gate);
+    if let Some(windows) = registry(cx) {
+        windows.resolving += 1;
+    }
     cx.spawn(async move |cx| {
+        #[cfg(test)]
+        if let Some(gate) = gate {
+            let waiting = gate.lock().unwrap().take();
+            if let Some(waiting) = waiting {
+                let _ = waiting.await;
+            }
+        }
         let resolve = move || jed::gui::route_target(&target, &roots);
         // Tests resolve on gpui's own executor (a tokio wake fails its scheduler).
         #[cfg(test)]
-        let (root, file) = cx.background_executor().spawn(async move { resolve() }).await;
+        let resolved = Some(cx.background_executor().spawn(async move { resolve() }).await);
         #[cfg(not(test))]
-        let Ok((root, file)) = tokio::task::spawn_blocking(resolve).await else {
-            return;
-        };
-        cx.update(|cx| open_workspace(root, file.map(|f| (f, at)), cx));
+        let resolved = tokio::task::spawn_blocking(resolve).await.ok();
+        cx.update(|cx| {
+            if let Some((root, file)) = resolved {
+                open_workspace(root, file.map(|f| (f, at)), cx);
+            }
+            if let Some(windows) = registry(cx) {
+                windows.resolving = windows.resolving.saturating_sub(1);
+            }
+            quit_if_windowless(cx);
+        });
     })
     .detach();
 }
@@ -690,6 +725,16 @@ fn show(handle: WindowHandle<Root>, file: Option<FileArg>, cx: &mut App) {
 /// The registry, if `init` has run.
 fn registry(cx: &mut App) -> Option<&mut Windows> {
     cx.has_global::<Windows>().then(|| cx.global_mut::<Windows>())
+}
+
+/// Tests: `route` resolves `target` only after one `()` is sent on the returned sender.
+#[cfg(test)]
+pub(crate) fn gate_resolve(target: PathBuf, cx: &mut App) -> tokio::sync::oneshot::Sender<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if let Some(w) = registry(cx) {
+        w.resolve_gate = Some((target, Arc::new(std::sync::Mutex::new(Some(rx)))));
+    }
+    tx
 }
 
 #[cfg(test)]

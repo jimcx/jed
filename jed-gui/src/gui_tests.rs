@@ -7985,7 +7985,7 @@ fn file_url(path: &std::path::Path) -> String {
 /// A file URL opens in the window of the workspace holding it (no new window); a folder URL
 /// raises its window; a non-file URL does nothing.
 #[gpui::test]
-fn gui_macos_app_a_file_url_opens_in_its_workspaces_window(cx: &mut TestAppContext) {
+fn gui_macos_app_d_file_url_opens_in_its_workspaces_window(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -8020,7 +8020,7 @@ fn gui_macos_app_a_file_url_opens_in_its_workspaces_window(cx: &mut TestAppConte
 
 /// Only non-file URLs: nothing opens and nothing panics.
 #[gpui::test]
-fn gui_macos_app_b_a_non_file_url_is_ignored(cx: &mut TestAppContext) {
+fn gui_macos_app_d_non_file_url_is_ignored(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let one = tempfile::tempdir().unwrap();
@@ -8037,7 +8037,7 @@ fn gui_macos_app_b_a_non_file_url_is_ignored(cx: &mut TestAppContext) {
 
 /// Two files of one folder with no window give one new window, showing both.
 #[gpui::test]
-fn gui_macos_app_c_two_files_of_one_folder_give_one_window(cx: &mut TestAppContext) {
+fn gui_macos_app_d_two_files_of_one_folder_give_one_window(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -8050,6 +8050,29 @@ fn gui_macos_app_c_two_files_of_one_folder_give_one_window(cx: &mut TestAppConte
     windows_settle(cx, 2);
     let new = windows_on(cx, two.path());
     windows_shows(cx, &new, "y.txt");
+    let titles = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            new.update(cx, |root, _, _| {
+                root.app.pump_app_events();
+                let group = root.app.groups.active;
+                root.app
+                    .tab_bar_model(group)
+                    .map(|m| m.tabs.into_iter().map(|t| t.title).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            })
+            .unwrap()
+        })
+    };
+    for _ in 0..1000 {
+        if titles(cx).iter().any(|t| t.contains("x.txt")) {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let titles = titles(cx);
+    assert!(titles.iter().any(|t| t.contains("x.txt")), "x.txt is a tab: {titles:?}");
+    assert!(titles.iter().any(|t| t.contains("y.txt")), "y.txt is a tab: {titles:?}");
     // Let any further route finish: still two windows.
     for _ in 0..20 {
         cx.run_until_parked();
@@ -8061,7 +8084,7 @@ fn gui_macos_app_c_two_files_of_one_folder_give_one_window(cx: &mut TestAppConte
 /// A cold launch with a file URL: one window, the file's workspace; the loaded workspace's
 /// `App` is never made. With only non-file URLs the loaded workspace's window opens.
 #[gpui::test]
-fn gui_macos_app_d_a_cold_launch_with_urls_gives_one_window(cx: &mut TestAppContext) {
+fn gui_macos_app_d_cold_launch_with_urls_gives_one_window(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let (loaded, target) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -8094,7 +8117,7 @@ fn gui_macos_app_d_a_cold_launch_with_urls_gives_one_window(cx: &mut TestAppCont
 
 /// A cold launch whose only URLs are not files opens the loaded workspace's window.
 #[gpui::test]
-fn gui_macos_app_e_a_cold_launch_with_other_urls_opens_the_loaded_window(cx: &mut TestAppContext) {
+fn gui_macos_app_d_cold_launch_with_other_urls_opens_the_loaded_window(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let loaded = tempfile::tempdir().unwrap();
@@ -8120,7 +8143,7 @@ fn gui_macos_app_e_a_cold_launch_with_other_urls_opens_the_loaded_window(cx: &mu
 /// A cold launch whose file URL's workspace can't load must not leave the program running with
 /// no window: it quits (nothing else is loading and no window is open).
 #[gpui::test]
-fn gui_macos_app_f_a_failed_url_launch_quits(cx: &mut TestAppContext) {
+fn gui_macos_app_d_failed_url_launch_quits(cx: &mut TestAppContext) {
     let rt = runtime();
     let _entered = rt.enter();
     let loader: crate::windows::Loader = std::sync::Arc::new(|_, _| Err("no".to_string()));
@@ -8142,4 +8165,52 @@ fn gui_macos_app_f_a_failed_url_launch_quits(cx: &mut TestAppContext) {
     }
     assert_eq!(cx.update(crate::windows::quits), 1);
     assert_eq!(windows_count(cx), 0);
+}
+
+/// A cold launch with two URLs: the first workspace fails to load before the second URL has
+/// resolved. The program must not quit meanwhile, and the second file's window opens.
+#[gpui::test]
+fn gui_macos_app_d_failed_first_url_does_not_quit_before_the_second_resolves(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (bad, good) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(bad.path().join("a.txt"), "a\n").unwrap();
+    std::fs::write(good.path().join("b.txt"), "b\n").unwrap();
+    let bad_dir = std::fs::canonicalize(bad.path()).unwrap();
+    let good_file = std::fs::canonicalize(good.path()).unwrap().join("b.txt");
+    let (failed_tx, failed_rx) = std::sync::mpsc::channel();
+    let failing = bad_dir.clone();
+    let loader: crate::windows::Loader = std::sync::Arc::new(move |path, file| {
+        if path == failing {
+            let _ = failed_tx.send(());
+            return Err("no".to_string());
+        }
+        Loaded::scratch(&path, file.as_ref().map(|(f, _)| f.as_path()))
+    });
+    let gate = cx.update(|cx| {
+        crate::windows::init(loader, None, cx);
+        let gate = crate::windows::gate_resolve(good_file.clone(), cx);
+        let urls = vec![file_url(&bad_dir.join("a.txt")), file_url(&good_file)];
+        let task = crate::windows::launch(urls, || unreachable!("the URLs are the first window"), cx);
+        assert!(task.is_none());
+        gate
+    });
+    // The failure has been handled once the loader ran and the executor went idle.
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if failed_rx.try_recv().is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(cx.update(crate::windows::quits), 0, "the second URL is still resolving");
+    gate.send(()).unwrap();
+    windows_settle(cx, 1);
+    let only = windows_on(cx, good.path());
+    windows_shows(cx, &only, "b.txt");
+    assert_eq!(cx.update(crate::windows::quits), 0);
 }
