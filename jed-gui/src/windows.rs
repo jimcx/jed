@@ -70,6 +70,9 @@ pub struct Windows {
     /// Tests: while set, a closing window's shutdown waits (it proves the close doesn't).
     #[cfg(test)]
     hold: Option<Hold>,
+    /// Tests: how often `quit_if_windowless` quit.
+    #[cfg(test)]
+    quits: usize,
     /// The Quit walk, while one runs.
     walk: Option<Walk>,
 }
@@ -88,6 +91,8 @@ pub fn init(loader: Loader, system_mono: Option<String>, cx: &mut App) {
         shutdowns: Vec::new(),
         #[cfg(test)]
         hold: None,
+        #[cfg(test)]
+        quits: 0,
         walk: None,
     });
 }
@@ -468,6 +473,7 @@ pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
                     dropped_files = later.len(),
                     "can't open the workspace"
                 );
+                quit_if_windowless(cx);
                 None
             }
         });
@@ -475,6 +481,7 @@ pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
         // no second one.
         if let Some(window) = waiting {
             let handle = window.await;
+            let handle_failed = handle.is_err();
             cx.update(|cx| {
                 let later = finish_loading(&path, cx);
                 match handle {
@@ -490,10 +497,28 @@ pub fn open_workspace(path: PathBuf, file: Option<FileArg>, cx: &mut App) {
                         "can't open a window"
                     ),
                 }
+                if handle_failed {
+                    quit_if_windowless(cx);
+                }
             });
         }
     })
     .detach();
+}
+
+/// A launch whose only window never came (a Finder URL whose workspace can't load, or whose window
+/// can't open) would leave the program running with none, and `on_window_closed` never fires:
+/// quit, as closing the last window does.
+fn quit_if_windowless(cx: &mut App) {
+    let loading = registry(cx).is_some_and(|w| !w.loading.is_empty());
+    if loading || !cx.windows().is_empty() {
+        return;
+    }
+    #[cfg(test)]
+    if let Some(w) = registry(cx) {
+        w.quits += 1;
+    }
+    cx.quit();
 }
 
 /// Takes `path` out of `loading`: the files later requests asked for meanwhile.
@@ -570,6 +595,82 @@ pub fn reopen(cx: &mut App) {
     .detach();
 }
 
+/// The paths of the `file://` URLs among `urls` (Finder's Open With, a Dock drop, `open -a`),
+/// percent-decoded; any other URL is logged (scheme only) and dropped.
+pub(crate) fn file_paths(urls: &[String]) -> Vec<PathBuf> {
+    urls.iter()
+        .filter_map(|url| {
+            let Some(rest) = url.strip_prefix("file://") else {
+                let scheme = url.split(':').next().unwrap_or("").chars().take(16).collect::<String>();
+                tracing::info!(scheme, "ignoring a URL that is not file://");
+                return None;
+            };
+            // `file:///p` and `file://localhost/p`; a host that is not this machine isn't a path.
+            let path = rest.strip_prefix("localhost").unwrap_or(rest);
+            if !path.starts_with('/') {
+                tracing::info!("ignoring a file:// URL with a remote host");
+                return None;
+            }
+            let path = path.split(['?', '#']).next().unwrap_or(path);
+            Some(PathBuf::from(percent_decode(path)))
+        })
+        .collect()
+}
+
+/// `%XX` escapes decoded as UTF-8 bytes (a malformed escape stays as it is).
+fn percent_decode(text: &str) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = text.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).and_then(|&b| hex(b)),
+                bytes.get(i + 2).and_then(|&b| hex(b)),
+            )
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    std::ffi::OsString::from_vec(out)
+}
+
+/// Files and folders handed over by the system (gpui's `on_open_urls`): each `file://` URL is
+/// routed like a second launch's target. Several in one folder share one window (`loading`).
+pub fn open_urls(urls: Vec<String>, cx: &mut App) {
+    for path in file_paths(&urls) {
+        route(path, None, cx);
+    }
+}
+
+/// The first window. With `file://` URLs among `pending` (the launch's open-URLs event: a cold
+/// launch by Open With or `open -a Jed file`) the window is the files' workspace and `first` is
+/// never called, so the recent workspace doesn't open too; otherwise `first` makes the `App` and
+/// its events and its window opens. `None` when the URLs are routed instead.
+pub fn launch(
+    pending: Vec<String>,
+    first: impl FnOnce() -> (JedApp, Option<EventSource>),
+    cx: &mut App,
+) -> Option<Task<gpui::Result<WindowHandle<Root>>>> {
+    if file_paths(&pending).is_empty() {
+        let (app, events) = first();
+        return Some(open_window(app, events, cx));
+    }
+    open_urls(pending, cx);
+    None
+}
+
+/// Tests: how many times `quit_if_windowless` quit.
+#[cfg(test)]
+pub(crate) fn quits(cx: &mut App) -> usize {
+    registry(cx).map_or(0, |w| w.quits)
+}
+
 /// Whether a Dock click does anything: only with no window open.
 pub(crate) fn reopen_wanted(windows_open: bool) -> bool {
     !windows_open
@@ -589,4 +690,62 @@ fn show(handle: WindowHandle<Root>, file: Option<FileArg>, cx: &mut App) {
 /// The registry, if `init` has run.
 fn registry(cx: &mut App) -> Option<&mut Windows> {
     cx.has_global::<Windows>().then(|| cx.global_mut::<Windows>())
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    /// `%2F`, `%3F` and `%23` stay in the name (decoded after `?` / `#` are cut), `+` is a plus,
+    /// non-UTF-8 bytes survive, and a query or fragment is cut.
+    #[test]
+    fn escapes_decode_to_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(
+            paths(&["file:///a+b/c%3Fd%23e.txt?x=1#f"]),
+            [PathBuf::from("/a+b/c?d#e.txt")]
+        );
+        assert_eq!(paths(&["file:///a%FFb"])[0].as_os_str().as_bytes(), b"/a\xFFb");
+        assert_eq!(paths(&["file:///tmp/a.txt#x"]), [PathBuf::from("/tmp/a.txt")]);
+        assert_eq!(
+            paths(&["http:///etc/x", "jed:///tmp/a", "xfile:///tmp/a"]),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(paths(&["file://localhost"]), Vec::<PathBuf>::new());
+        assert_eq!(paths(&["file://localhostx/a"]), Vec::<PathBuf>::new());
+    }
+
+    fn paths(urls: &[&str]) -> Vec<PathBuf> {
+        file_paths(&urls.iter().map(|u| u.to_string()).collect::<Vec<_>>())
+    }
+
+    /// `file://` URLs become paths (an empty or `localhost` host, escapes decoded, a folder's
+    /// trailing slash kept); anything else is dropped.
+    #[test]
+    fn file_urls_become_paths_and_others_are_dropped() {
+        assert_eq!(
+            paths(&[
+                "file:///Users/alice/a.txt",
+                "file://localhost/Users/alice/b.txt",
+                "file:///Users/alice/My%20Docs/caf%C3%A9.rs",
+                "file:///Users/alice/proj/",
+                "http://example.com/a.txt",
+                "jed:open",
+                "file://other-host/a.txt",
+                "not a url",
+            ]),
+            [
+                "/Users/alice/a.txt",
+                "/Users/alice/b.txt",
+                "/Users/alice/My Docs/café.rs",
+                "/Users/alice/proj/",
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            paths(&["file:///a%zz%4"]),
+            [PathBuf::from("/a%zz%4")],
+            "malformed escapes stay"
+        );
+    }
 }

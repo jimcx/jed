@@ -141,9 +141,6 @@ fn main() -> ExitCode {
     // Entered while gpui runs: the app's background work and timers need it.
     let _entered = runtime.enter();
     // No keyboard protocol to ask for: gpui reports every key.
-    let mut app = loaded.into_app_gui();
-    app.begin();
-    let events = app.detach_events();
     let system_mono = font::system_monospace();
     // Single instance: a second `jed-gui` hands its folder or file to this one over `gui.sock`.
     // Without the socket (it can't be made) this is just the one process.
@@ -158,6 +155,12 @@ fn main() -> ExitCode {
     }
     let application = gpui_platform::application();
     application.on_reopen(windows::reopen);
+    // Files from Finder (Open With, a Dock drop, `open -a`): on a cold launch AppKit delivers
+    // them before the run callback, so the first window waits for them (as Zed's does).
+    let (url_tx, mut url_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
+    application.on_open_urls(move |urls| {
+        let _ = url_tx.send(urls);
+    });
     application.run(move |cx: &mut App| {
         cx.spawn(async move |cx| {
             while let Some((request, responder)) = requests.recv().await {
@@ -177,7 +180,28 @@ fn main() -> ExitCode {
         let loader: windows::Loader = std::sync::Arc::new(move |path, file| Loaded::for_path(&process, path, file));
         windows::init(loader, system_mono, cx);
         register_menu_actions(cx);
-        let opening = windows::open_window(app, Some(events), cx);
+        let mut pending = Vec::new();
+        while let Ok(urls) = url_rx.try_recv() {
+            pending.extend(urls);
+        }
+        // The loaded workspace is only started when it is the first window.
+        let first = move || {
+            let mut app = loaded.into_app_gui();
+            app.begin();
+            let events = app.detach_events();
+            (app, Some(events))
+        };
+        let opening = windows::launch(pending, first, cx);
+        cx.spawn(async move |cx| {
+            while let Some(urls) = url_rx.recv().await {
+                cx.update(|cx| windows::open_urls(urls, cx));
+            }
+        })
+        .detach();
+        let Some(opening) = opening else {
+            cx.activate(true);
+            return;
+        };
         cx.spawn(async move |cx| match opening.await {
             Ok(_) => cx.update(|cx| cx.activate(true)),
             Err(e) => {

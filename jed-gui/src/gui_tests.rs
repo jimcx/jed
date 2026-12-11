@@ -7975,3 +7975,171 @@ fn gui_side_padding_a_rows_trailing_mark_reaches_under_the_scroll_bar(cx: &mut T
 fn tab_height_is_the_explorer_row_height() {
     assert_eq!(crate::style::TAB_HEIGHT, crate::style::ROW_H);
 }
+
+// macos_app-d: files and folders from Finder (`on_open_urls`).
+
+fn file_url(path: &std::path::Path) -> String {
+    format!("file://{}", path.display())
+}
+
+/// A file URL opens in the window of the workspace holding it (no new window); a folder URL
+/// raises its window; a non-file URL does nothing.
+#[gpui::test]
+fn gui_macos_app_a_file_url_opens_in_its_workspaces_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = windows_open(cx, one.path());
+    cx.update(|cx| crate::windows::open_workspace(two.path().to_path_buf(), None, cx));
+    windows_settle(cx, 2);
+    std::fs::write(one.path().join("from_finder.txt"), "hi\n").unwrap();
+    let file = std::fs::canonicalize(one.path().join("from_finder.txt")).unwrap();
+    let urls = vec![
+        "https://example.com/x".to_string(),
+        "jed:something".to_string(),
+        file_url(&file),
+    ];
+    cx.update(|cx| crate::windows::open_urls(urls, cx));
+    windows_shows(cx, &first, "from_finder.txt");
+    assert_eq!(windows_count(cx), 2, "no new window");
+    // A folder URL focuses its window.
+    let second = windows_on(cx, two.path());
+    cx.update(|cx| second.update(cx, |_, window, _| window.activate_window()).unwrap());
+    let dir = std::fs::canonicalize(one.path()).unwrap();
+    cx.update(|cx| crate::windows::open_urls(vec![file_url(&dir)], cx));
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if cx.update(|cx| crate::windows::active_root(cx)) == Some(first) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(cx.update(|cx| crate::windows::active_root(cx)), Some(first));
+    assert_eq!(windows_count(cx), 2);
+}
+
+/// Only non-file URLs: nothing opens and nothing panics.
+#[gpui::test]
+fn gui_macos_app_b_a_non_file_url_is_ignored(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let one = tempfile::tempdir().unwrap();
+    windows_open(cx, one.path());
+    let urls = vec![
+        "https://example.com/a.txt".to_string(),
+        "jed://x".to_string(),
+        "x".to_string(),
+    ];
+    cx.update(|cx| crate::windows::open_urls(urls, cx));
+    cx.run_until_parked();
+    assert_eq!(windows_count(cx), 1);
+}
+
+/// Two files of one folder with no window give one new window, showing both.
+#[gpui::test]
+fn gui_macos_app_c_two_files_of_one_folder_give_one_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    windows_open(cx, one.path());
+    std::fs::write(two.path().join("x.txt"), "x\n").unwrap();
+    std::fs::write(two.path().join("y.txt"), "y\n").unwrap();
+    let dir = std::fs::canonicalize(two.path()).unwrap();
+    let urls = vec![file_url(&dir.join("x.txt")), file_url(&dir.join("y.txt"))];
+    cx.update(|cx| crate::windows::open_urls(urls, cx));
+    windows_settle(cx, 2);
+    let new = windows_on(cx, two.path());
+    windows_shows(cx, &new, "y.txt");
+    // Let any further route finish: still two windows.
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(windows_count(cx), 2);
+}
+
+/// A cold launch with a file URL: one window, the file's workspace; the loaded workspace's
+/// `App` is never made. With only non-file URLs the loaded workspace's window opens.
+#[gpui::test]
+fn gui_macos_app_d_a_cold_launch_with_urls_gives_one_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (loaded, target) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(target.path().join("t.txt"), "t\n").unwrap();
+    let file = std::fs::canonicalize(target.path()).unwrap().join("t.txt");
+    let loader: crate::windows::Loader =
+        std::sync::Arc::new(|path, file| Loaded::scratch(&path, file.as_ref().map(|(f, _)| f.as_path())));
+    let loaded_dir = loaded.path().to_path_buf();
+    let first = move || (Loaded::scratch(&loaded_dir, None).unwrap().into_app_gui(), None);
+    let made = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = made.clone();
+    let tracked = {
+        let first = first.clone();
+        move || {
+            flag.set(true);
+            first()
+        }
+    };
+    let task = cx.update(|cx| {
+        crate::windows::init(loader.clone(), None, cx);
+        crate::windows::launch(vec!["https://example.com".into(), file_url(&file)], tracked, cx)
+    });
+    assert!(task.is_none(), "the URLs are the first window");
+    windows_settle(cx, 1);
+    let only = windows_on(cx, target.path());
+    windows_shows(cx, &only, "t.txt");
+    assert!(!made.get(), "the loaded workspace was not started");
+    assert_eq!(windows_count(cx), 1);
+}
+
+/// A cold launch whose only URLs are not files opens the loaded workspace's window.
+#[gpui::test]
+fn gui_macos_app_e_a_cold_launch_with_other_urls_opens_the_loaded_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let loaded = tempfile::tempdir().unwrap();
+    let loader: crate::windows::Loader =
+        std::sync::Arc::new(|path, file| Loaded::scratch(&path, file.as_ref().map(|(f, _)| f.as_path())));
+    let dir = loaded.path().to_path_buf();
+    let task = cx.update(|cx| {
+        crate::windows::init(loader, None, cx);
+        crate::windows::launch(
+            vec!["https://example.com".into()],
+            move || (Loaded::scratch(&dir, None).unwrap().into_app_gui(), None),
+            cx,
+        )
+    });
+    cx.foreground_executor()
+        .block_test(task.expect("the loaded window"))
+        .unwrap();
+    assert_eq!(windows_count(cx), 1);
+    let only = windows_on(cx, loaded.path());
+    assert_eq!(root_dir(&only, cx), std::fs::canonicalize(loaded.path()).unwrap());
+}
+
+/// A cold launch whose file URL's workspace can't load must not leave the program running with
+/// no window: it quits (nothing else is loading and no window is open).
+#[gpui::test]
+fn gui_macos_app_f_a_failed_url_launch_quits(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let loader: crate::windows::Loader = std::sync::Arc::new(|_, _| Err("no".to_string()));
+    let task = cx.update(|cx| {
+        crate::windows::init(loader, None, cx);
+        crate::windows::launch(
+            vec!["file:///no/such/place/a.txt".into()],
+            || unreachable!("the URLs are the first window"),
+            cx,
+        )
+    });
+    assert!(task.is_none());
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if cx.update(crate::windows::quits) > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(cx.update(crate::windows::quits), 1);
+    assert_eq!(windows_count(cx), 0);
+}
