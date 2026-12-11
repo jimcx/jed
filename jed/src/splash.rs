@@ -86,6 +86,23 @@ pub fn items(width: u16, height: u16) -> Vec<Item> {
     out
 }
 
+/// `LOGO` as pixels (each cell is its upper and lower half): `[row][col]` is lit.
+#[cfg(test)]
+fn lit_pixels() -> Vec<Vec<bool>> {
+    let width = LOGO.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let mut grid = vec![vec![false; width]; LOGO.len() * 2];
+    for (row, line) in LOGO.iter().enumerate() {
+        for (col, c) in line.chars().enumerate() {
+            grid[row * 2][col] = matches!(c, '█' | '▀');
+            grid[row * 2 + 1][col] = matches!(c, '█' | '▄');
+        }
+    }
+    grid
+}
+
+#[cfg(test)]
+mod icns;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,39 +112,28 @@ mod tests {
     fn icon_svg() -> String {
         const SIZE: usize = 512;
         const PX: usize = 14;
-        let width = LOGO.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-        let height = LOGO.len() * 2;
+        let grid = lit_pixels();
+        let (width, height) = (grid[0].len(), grid.len());
         let left = (SIZE - width * PX) / 2;
         let top = (SIZE - height * PX) / 2;
         let mut rects = String::new();
-        for (row, line) in LOGO.iter().enumerate() {
-            for half in 0..2 {
-                let lit: Vec<bool> = line
-                    .chars()
-                    .map(|c| match c {
-                        '█' => true,
-                        '▀' => half == 0,
-                        '▄' => half == 1,
-                        _ => false,
-                    })
-                    .collect();
-                let mut col = 0;
-                while col < lit.len() {
-                    if !lit[col] {
-                        col += 1;
-                        continue;
-                    }
-                    let start = col;
-                    while col < lit.len() && lit[col] {
-                        col += 1;
-                    }
-                    rects.push_str(&format!(
-                        "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{PX}\"/>\n",
-                        left + start * PX,
-                        top + (row * 2 + half) * PX,
-                        (col - start) * PX,
-                    ));
+        for (y, lit) in grid.iter().enumerate() {
+            let mut col = 0;
+            while col < lit.len() {
+                if !lit[col] {
+                    col += 1;
+                    continue;
                 }
+                let start = col;
+                while col < lit.len() && lit[col] {
+                    col += 1;
+                }
+                rects.push_str(&format!(
+                    "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{PX}\"/>\n",
+                    left + start * PX,
+                    top + y * PX,
+                    (col - start) * PX,
+                ));
             }
         }
         let theme = crate::theme::Theme::dark_plus(true);
@@ -170,8 +176,8 @@ mod tests {
             .find(|l| l.starts_with("- `splash.rs`"))
             .expect("splash.rs line");
         assert!(
-            line.contains("assets/jed.svg") && line.contains("JED_WRITE_ICON=1"),
-            "modules.md's splash.rs line must mention assets/jed.svg and JED_WRITE_ICON=1"
+            line.contains("assets/jed.svg") && line.contains("assets/jed.icns") && line.contains("JED_WRITE_ICON=1"),
+            "modules.md's splash.rs line must mention assets/jed.svg, assets/jed.icns and JED_WRITE_ICON=1"
         );
     }
 }

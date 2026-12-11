@@ -3305,6 +3305,7 @@ dependencies = [
  "memchr",
  "notify",
  "nucleo",
+ "png",
  "pulldown-cmark",
  "ratatui",
  "regex",
