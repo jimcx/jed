@@ -258,8 +258,12 @@ impl App {
                     let text = format!("{}: binary file, its history entry not restored", path.display());
                     self.notify(Level::Error, text);
                 }
-                self.add_hex_tab(path.clone(), doc, focus, reopen);
-                self.nav_hex_arrived(&path);
+                if superseded && !reopen {
+                    self.add_hex_tab_beside(path.clone(), doc);
+                } else {
+                    self.add_hex_tab(path.clone(), doc, focus, reopen);
+                    self.nav_hex_arrived(&path);
+                }
             }
             Ok(Loaded::Text(buffer)) => {
                 if let Some(reason) = &buffer.read_only
@@ -274,6 +278,8 @@ impl App {
                         self.group_mut().open_background(id, View::new());
                     } else if !background && !superseded {
                         self.open_file(path.clone(), focus, goto);
+                        // That open took a new number, above opens still reading.
+                        self.open_shown = seq;
                     }
                 } else if background {
                     let (id, view) = self.register_buffer(*buffer, None);

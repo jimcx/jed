@@ -29,11 +29,11 @@ async fn app_with_tabs(names: &[&str]) -> (tempfile::TempDir, App) {
     }
     let mut app = Loaded::scratch(dir.path(), None).unwrap().into_app_gui();
     app.begin();
-    for p in paths {
+    // One at a time, so the tabs are in `names`' order (reads finish in any order).
+    for (i, p) in paths.into_iter().enumerate() {
         app.test_open_file(p);
+        assert!(app.settle(|a| a.groups.active_group().tabs.len() == i + 1).await);
     }
-    let n = names.len();
-    assert!(app.settle(|a| a.groups.active_group().tabs.len() == n).await);
     (dir, app)
 }
 

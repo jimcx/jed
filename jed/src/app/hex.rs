@@ -199,6 +199,22 @@ impl App {
         self.reveal_active();
     }
 
+    /// A binary file's bytes arrived for an open a later one superseded (`opened`): its hex tab
+    /// beside the active one, which stays active and keeps the focus.
+    pub(super) fn add_hex_tab_beside(&mut self, path: PathBuf, doc: HexDoc) {
+        if self.group().find_hex(&path).is_some() {
+            return;
+        }
+        let tab = Tab::Hex(Box::new(HexTab::new(path, doc)));
+        let group = self.group_mut();
+        let active = group.active;
+        let empty = group.tabs.is_empty();
+        group.open_tab(tab);
+        if !empty {
+            group.active = active;
+        }
+    }
+
     /// The active group's text tab of `path`, when its buffer has no unsaved edits.
     fn clean_text_tab(&self, path: &Path) -> Option<(usize, BufferId)> {
         let id = self.buffers.find_path(path)?;

@@ -2443,8 +2443,13 @@ impl App {
     }
 
     /// Handles the reads of `order`'s files in that order (a file's read is held back until
-    /// those before it are handled; other events as they come). False after 5 s.
-    pub async fn test_opened_in_order(&mut self, order: &[PathBuf]) -> bool {
+    /// those before it are handled; other events as they come), calling `before` with each
+    /// file just before its read is handled. False after 5 s.
+    pub async fn test_opened_in_order(
+        &mut self,
+        order: &[PathBuf],
+        mut before: impl FnMut(&mut App, &std::path::Path),
+    ) -> bool {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let mut held: Vec<AppEvent> = Vec::new();
         let mut next = 0;
@@ -2452,6 +2457,7 @@ impl App {
             if let Some(i) = held.iter().position(
                 |m| matches!(m, AppEvent::Files(files::FileEvent::Opened { path, .. }) if *path == order[next]),
             ) {
+                before(self, &order[next]);
                 self.handle_app_event(held.remove(i));
                 next += 1;
                 continue;

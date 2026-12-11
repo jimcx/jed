@@ -15564,7 +15564,7 @@ mod open_order {
     use std::fs;
     use std::path::Path;
 
-    use crate::app::App;
+    use crate::app::{App, Focus};
     use crate::workspace::trust::TrustStore;
     use crate::workspace::{self, Workspace};
 
@@ -15600,9 +15600,46 @@ mod open_order {
         let (first, later) = (root.join("first.txt"), root.join("later.txt"));
         app.test_open_file(first.clone());
         app.test_open_file(later.clone());
-        assert!(app.test_opened_in_order(&[later, first]).await, "both reads arrived");
+        // The focus moves off the editor before first.txt's read arrives: it stays there.
+        let moved = |app: &mut App, path: &Path| {
+            if path.ends_with("first.txt") {
+                app.ui.focus = Focus::SidePanel;
+            }
+        };
+        assert!(
+            app.test_opened_in_order(&[later, first], moved).await,
+            "both reads arrived"
+        );
         assert_eq!(active(&app).as_deref(), Some("later.txt"));
         assert_eq!(names(&app), ["later.txt", "first.txt"]);
+        assert_eq!(app.ui.focus, Focus::SidePanel, "the late read took the focus");
+    }
+
+    /// A binary file's late read: its hex tab opens beside the active one, which stays active
+    /// and keeps the focus.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_order_a_late_binary_read_opens_its_hex_tab_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = workspace::normalize(dir.path());
+        let (root, state) = (base.join("proj"), base.join("state"));
+        let mut app = app_on(&root, &state, &["later.txt"]);
+        let (first, later) = (root.join("first.bin"), root.join("later.txt"));
+        fs::write(&first, [0u8, 1, 2, 0xff, 0]).unwrap();
+        app.test_open_file(first.clone());
+        app.test_open_file(later.clone());
+        let moved = |app: &mut App, path: &Path| {
+            if path.ends_with("first.bin") {
+                app.ui.focus = Focus::SidePanel;
+            }
+        };
+        assert!(
+            app.test_opened_in_order(&[later, first.clone()], moved).await,
+            "both reads arrived"
+        );
+        assert_eq!(active(&app).as_deref(), Some("later.txt"));
+        assert!(app.group().find_hex(&first).is_some(), "first.bin's hex tab opened");
+        assert_eq!(app.group().tabs.len(), 2);
+        assert_eq!(app.ui.focus, Focus::SidePanel, "the late read took the focus");
     }
 
     /// An open file shown at once (no read) while another file's read is in flight: the read
@@ -15617,14 +15654,14 @@ mod open_order {
         app.test_open_file(a.clone());
         app.test_open_file(b.clone());
         assert!(
-            app.test_opened_in_order(&[a.clone(), b]).await,
+            app.test_opened_in_order(&[a.clone(), b], |_, _| {}).await,
             "a's and b's reads arrived"
         );
         assert_eq!(names(&app), ["a.txt", "b.txt"]);
         app.test_open_file(c.clone());
         app.test_open_file(a);
         assert_eq!(active(&app).as_deref(), Some("a.txt"));
-        assert!(app.test_opened_in_order(&[c]).await, "c's read arrived");
+        assert!(app.test_opened_in_order(&[c], |_, _| {}).await, "c's read arrived");
         assert_eq!(active(&app).as_deref(), Some("a.txt"));
         assert_eq!(names(&app), ["a.txt", "c.txt", "b.txt"]);
     }
