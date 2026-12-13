@@ -16,6 +16,10 @@ Each line is scoped with `--when-focus-on "var:jed or var:jmux"` (quoted: it is 
 
 jed also sets the window title to `jed <workspace> (<branch>)` (the git branch when there is one; `jed <file>` in single file mode; kitty's title stack restores the shell's on exit), the user var `jed_workspace` (the workspace root, for `kitten @ ls`) and OSC 7 (the root as the window's directory, so new windows / tabs opened from jed's start there). Inside tmux the user vars need `set -g allow-passthrough on`.
 
+## Images
+
+Image files open as pictures (an image tab) through the kitty graphics protocol with nothing to configure: at start-up jed sends a one-pixel query followed by a device attributes request and uses graphics only if kitty answers the query (never assumed from `TERM`). The picture is scaled to the window's real pixel size and drawn with Unicode placeholders, so popups and splits cover it like text; jed deletes it when the tab closes, on exit and when it crashes. Inside jmux or tmux (which don't pass graphics through), and in jed's own shell tabs, the query gets no answer and images are drawn as half blocks.
+
 ## Snippet
 
 ```conf

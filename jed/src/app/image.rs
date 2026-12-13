@@ -28,6 +28,36 @@ impl App {
         self.group().active_image()
     }
 
+    /// Deletes the terminal images of image tabs that are gone (after a frame; `ui::kitty`).
+    pub(super) fn sweep_images(&mut self) {
+        if self.graphics.has_images() {
+            let live = self.groups.image_tabs().map(|t| t.id).collect();
+            self.graphics.sweep(&live);
+        }
+    }
+
+    /// Builds the transmissions the frame asked for off the UI thread → `ViewEvent::Graphics`.
+    pub(super) fn start_graphics_jobs(&mut self) {
+        for req in self.graphics.take_requests() {
+            let tx = self.tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let (tab, key) = (req.tab, req.key);
+                let bytes = crate::perf::time("image.kitty", || req.render());
+                let _ = tx.send(AppEvent::View(super::hex::ViewEvent::Graphics { tab, key, bytes }));
+            });
+        }
+    }
+
+    /// Writes the graphics sequences the frame produced (transmissions, deletions) to the
+    /// terminal, right after it: kitty shows the placeholders once the image arrives.
+    pub(super) fn write_graphics(&mut self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        if self.graphics.out.is_empty() {
+            return Ok(());
+        }
+        out.write_all(&std::mem::take(&mut self.graphics.out))?;
+        out.flush()
+    }
+
     /// The command line's file is an image (`main`): its tab, focused, decoded once started.
     pub fn open_initial_image(&mut self, path: PathBuf) {
         self.group_mut()

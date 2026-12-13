@@ -322,9 +322,174 @@ pub fn set_cursor_shape(out: &mut impl Write, shape: CursorShape) -> io::Result<
     execute!(out, shape.command())
 }
 
+/// Whether `buf` holds a whole primary device attributes reply, `CSI ? <params> c`.
+fn da1_complete(buf: &[u8]) -> bool {
+    buf.windows(3)
+        .position(|w| w == b"\x1b[?")
+        .is_some_and(|at| buf[at..].contains(&b'c'))
+}
+
+/// Collects the reply bytes to [`graphics_query`]: [`feed`](Self::feed) answers only once the DA1
+/// reply is in (it follows the graphics reply), so the loop reading stdin consumes both.
+#[derive(Default)]
+struct ReplyReader {
+    buf: Vec<u8>,
+}
+
+impl ReplyReader {
+    /// Adds bytes; the verdict once the whole DA1 reply has arrived, else `None` (read on).
+    fn feed(&mut self, bytes: &[u8]) -> Option<GraphicsReply> {
+        self.buf.extend_from_slice(bytes);
+        da1_complete(&self.buf).then(|| self.verdict())
+    }
+
+    /// The verdict from what came so far (the timeout's).
+    fn verdict(&self) -> GraphicsReply {
+        parse_graphics_reply(&self.buf)
+    }
+}
+
 /// Asks the terminal whether it implements the kitty keyboard protocol.
 pub fn kitty_supported() -> bool {
     crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false)
+}
+
+/// The id the start-up query uses (any; the reply echoes it).
+const QUERY_ID: u32 = 31;
+
+/// The kitty graphics query (a 1 × 1 RGB pixel, `a=q`: answered, never shown) followed by a
+/// primary device attributes request, which every terminal answers: the DA1 reply arriving
+/// without an `OK` before it means "no graphics".
+pub fn graphics_query() -> String {
+    format!("\x1b_Gi={QUERY_ID},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c")
+}
+
+/// What the terminal's bytes so far say about graphics support (`parse_graphics_reply`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphicsReply {
+    /// The terminal answered `OK` to the query.
+    Supported,
+    /// It answered an error, or the DA1 reply came without any graphics reply.
+    Unsupported,
+    /// Neither yet: read more.
+    Incomplete,
+}
+
+/// Reads the reply to [`graphics_query`] from `buf` (all bytes read so far; replies may arrive in
+/// pieces).
+pub fn parse_graphics_reply(buf: &[u8]) -> GraphicsReply {
+    let mut rest = buf;
+    while let Some(at) = rest.windows(3).position(|w| w == b"\x1b_G") {
+        let body = &rest[at + 3..];
+        let Some(end) = body.windows(2).position(|w| w == b"\x1b\\") else {
+            break;
+        };
+        let reply = &body[..end];
+        let mut parts = reply.splitn(2, |&b| b == b';');
+        let (keys, message) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        let ours = keys
+            .split(|&b| b == b',')
+            .any(|k| k == format!("i={QUERY_ID}").as_bytes());
+        if ours {
+            return if message == b"OK" {
+                GraphicsReply::Supported
+            } else {
+                GraphicsReply::Unsupported
+            };
+        }
+        rest = &body[end + 2..];
+    }
+    if da1_complete(buf) {
+        GraphicsReply::Unsupported
+    } else {
+        GraphicsReply::Incomplete
+    }
+}
+
+/// Asks the terminal whether it implements the kitty graphics protocol: raw mode on, the query
+/// written, stdin read until the reply or `timeout` (so a terminal that answers nothing costs
+/// the timeout once). Reads on until the DA1 reply has arrived too (it follows the graphics
+/// reply), so no reply bytes are left in stdin for the event stream to read as keys. Call before the event stream starts reading stdin. `false` when stdin or
+/// stdout isn't a terminal. Never assumed from `TERM`.
+pub fn graphics_supported(timeout: std::time::Duration) -> bool {
+    #[cfg(unix)]
+    {
+        use std::time::Instant;
+        // SAFETY: isatty only reads the descriptor's state.
+        if unsafe { libc::isatty(0) == 0 || libc::isatty(1) == 0 } || enable_raw_mode().is_err() {
+            return false;
+        }
+        let mut out = stdout();
+        let asked = out.write_all(graphics_query().as_bytes()).and_then(|()| out.flush());
+        let deadline = Instant::now() + timeout;
+        let mut reader = ReplyReader::default();
+        let mut done = None;
+        while asked.is_ok() && done.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let mut fd = libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd; the timeout is clamped to what poll takes.
+            let ready = unsafe { libc::poll(&mut fd, 1, left.as_millis().min(1000) as libc::c_int) };
+            if ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break;
+            }
+            if ready > 0 {
+                let mut chunk = [0u8; 256];
+                // SAFETY: reads into a buffer of the length given.
+                let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
+                if n <= 0 {
+                    break;
+                }
+                done = reader.feed(&chunk[..n as usize]);
+            }
+        }
+        let verdict = done.unwrap_or_else(|| reader.verdict());
+        let _ = disable_raw_mode();
+        tracing::info!(?verdict, "graphics protocol");
+        verdict == GraphicsReply::Supported
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = timeout;
+        false
+    }
+}
+
+/// The terminal's cell size in pixels, from the window's pixel size (re-read on resize);
+/// `None` when the terminal doesn't report it.
+pub fn cell_pixels() -> Option<(u32, u32)> {
+    let w = crossterm::terminal::window_size().ok()?;
+    if w.columns == 0 || w.rows == 0 || w.width == 0 || w.height == 0 {
+        return None;
+    }
+    Some((
+        u32::from(w.width / w.columns).max(1),
+        u32::from(w.height / w.rows).max(1),
+    ))
+}
+
+/// The ids of the images the app has transmitted and not yet deleted: `restore` (also from the
+/// panic hook) deletes them.
+static IMAGES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Notes that image `id` is in the terminal (`on`) or gone.
+pub fn track_image(id: u32, on: bool) {
+    let mut ids = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    ids.retain(|&i| i != id);
+    if on {
+        ids.push(id);
+    }
+}
+
+/// The sequence that deletes image `id` and its placements, freeing its data.
+pub fn delete_image(id: u32) -> String {
+    format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\")
 }
 
 /// Raw mode, then `start`'s sequences on stdout. `cursor`: the app's shape (it sends
@@ -365,12 +530,12 @@ pub fn restore() {
     }
     let kitty = KITTY_PUSHED.swap(false, Ordering::SeqCst);
     let identity = remember_identity(None);
-    let _ = finish(
-        &mut stdout(),
-        kitty,
-        POINTER_SET.load(Ordering::SeqCst),
-        identity.as_deref(),
-    );
+    let images = std::mem::take(&mut *IMAGES.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut out = stdout();
+    for id in images {
+        let _ = out.write_all(delete_image(id).as_bytes());
+    }
+    let _ = finish(&mut out, kitty, POINTER_SET.load(Ordering::SeqCst), identity.as_deref());
     let _ = disable_raw_mode();
 }
 
@@ -408,6 +573,77 @@ mod tests {
         let mut out = Vec::new();
         f(&mut out).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn the_query_is_a_graphics_probe_then_da1() {
+        let q = graphics_query();
+        assert!(q.starts_with("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"));
+        assert!(q.ends_with("\x1b[c"));
+    }
+
+    #[test]
+    fn graphics_replies() {
+        use GraphicsReply::*;
+        assert_eq!(parse_graphics_reply(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;c"), Supported);
+        assert_eq!(parse_graphics_reply(b"\x1b_Gi=31;OK\x1b\\"), Supported, "OK is enough");
+        assert_eq!(
+            parse_graphics_reply(b"\x1b_Gi=31;ENOSYS:no\x1b\\\x1b[?62;c"),
+            Unsupported
+        );
+        assert_eq!(
+            parse_graphics_reply(b"\x1b[?62;4;c"),
+            Unsupported,
+            "DA1 alone: no graphics"
+        );
+        assert_eq!(parse_graphics_reply(b""), Incomplete);
+        assert_eq!(parse_graphics_reply(b"\x1b_Gi=31;O"), Incomplete, "split read");
+        assert_eq!(
+            parse_graphics_reply(b"\x1b_Gi=31;OK\x1b"),
+            Incomplete,
+            "split terminator"
+        );
+        assert_eq!(parse_graphics_reply(b"\x1b[?62;4"), Incomplete, "split DA1");
+        assert_eq!(
+            parse_graphics_reply(b"\x1b_Gi=7;OK\x1b\\\x1b[?6c"),
+            Unsupported,
+            "someone else's id"
+        );
+    }
+
+    #[test]
+    fn the_query_is_read_to_the_end_of_the_da1_reply() {
+        // The OK comes first; stdin is read on until DA1 so none of it reaches the key reader.
+        assert!(!da1_complete(b"\x1b_Gi=31;OK\x1b\\"));
+        assert!(!da1_complete(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;4"));
+        assert!(da1_complete(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;4c"));
+    }
+
+    #[test]
+    fn the_reader_reports_only_when_da1_is_in() {
+        let mut r = ReplyReader::default();
+        assert_eq!(r.feed(b"\x1b_Gi=31;OK\x1b\\"), None, "OK alone: read on");
+        assert_eq!(r.verdict(), GraphicsReply::Supported, "what a timeout here would say");
+        assert_eq!(r.feed(b"\x1b[?62;"), None);
+        assert_eq!(r.feed(b"4c"), Some(GraphicsReply::Supported));
+        let mut r = ReplyReader::default();
+        assert_eq!(r.feed(b"\x1b_Gi=31;ENOSYS:x\x1b\\"), None);
+        assert_eq!(r.feed(b"\x1b[?6c"), Some(GraphicsReply::Unsupported));
+        // Nothing at all: the timeout's verdict is "not yet", read as unsupported.
+        assert_eq!(ReplyReader::default().verdict(), GraphicsReply::Incomplete);
+    }
+
+    #[test]
+    fn tracked_images_are_deleted_once() {
+        track_image(900_001, true);
+        track_image(900_001, true);
+        track_image(900_002, true);
+        track_image(900_002, false);
+        let ids = IMAGES.lock().unwrap().clone();
+        assert_eq!(ids.iter().filter(|&&i| i == 900_001).count(), 1);
+        assert!(!ids.contains(&900_002));
+        track_image(900_001, false);
+        assert_eq!(delete_image(5), "\x1b_Ga=d,d=I,i=5,q=2\x1b\\");
     }
 
     #[test]

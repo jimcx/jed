@@ -9,6 +9,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
+use super::kitty::{self, Graphics};
 use crate::image_tab::{ImageTab, Raster, State};
 use crate::theme::{self, Theme};
 use jtui::style::Rgb;
@@ -18,6 +19,16 @@ const CHECKER: u32 = 4;
 
 /// Scales the picture to a `pw × ph` view at the tab's scale and pan (cached on the tab).
 pub fn raster(tab: &mut ImageTab, pw: u32, ph: u32) -> &Raster {
+    let (key, scale) = raster_key(tab, pw, ph);
+    if tab.raster.as_ref().is_none_or(|r| r.key != key) {
+        let r = build(tab.frame.as_deref(), tab.pan, key, pw, ph, scale);
+        tab.raster = Some(r);
+    }
+    tab.raster.as_ref().expect("just set")
+}
+
+/// What a raster of `tab` at `pw × ph` depends on (frame, view size, scale, pan), and the scale.
+pub fn raster_key(tab: &ImageTab, pw: u32, ph: u32) -> ([u64; 6], f32) {
     let scale = tab.scale();
     let key = [
         tab.frame.as_ref().map_or(0, |f| std::sync::Arc::as_ptr(f) as u64),
@@ -27,11 +38,7 @@ pub fn raster(tab: &mut ImageTab, pw: u32, ph: u32) -> &Raster {
         u64::from(tab.pan.0.to_bits()),
         u64::from(tab.pan.1.to_bits()),
     ];
-    if tab.raster.as_ref().is_none_or(|r| r.key != key) {
-        let r = build(tab, key, pw, ph, scale);
-        tab.raster = Some(r);
-    }
-    tab.raster.as_ref().expect("just set")
+    (key, scale)
 }
 
 /// For each screen pixel `0..n` along an axis, the source pixels it covers (`lo..hi`), for the
@@ -64,7 +71,8 @@ fn axis(view: u32, img: u32, scale: f32, pan: f32) -> Axis {
     Axis { first, last, ranges }
 }
 
-fn build(tab: &ImageTab, key: [u64; 6], pw: u32, ph: u32, scale: f32) -> Raster {
+/// Scales `frame` into a `pw × ph` raster. Blocking: the kitty path runs it in `spawn_blocking`.
+pub fn build(frame: Option<&image::RgbaImage>, pan: (f32, f32), key: [u64; 6], pw: u32, ph: u32, scale: f32) -> Raster {
     let mut r = Raster {
         key,
         width: pw,
@@ -72,13 +80,13 @@ fn build(tab: &ImageTab, key: [u64; 6], pw: u32, ph: u32, scale: f32) -> Raster 
         rect: [0; 4],
         pixels: vec![[0; 4]; (pw * ph) as usize],
     };
-    let Some(frame) = &tab.frame else { return r };
+    let Some(frame) = frame else { return r };
     let (w, h) = frame.dimensions();
     if w == 0 || h == 0 || pw == 0 || ph == 0 {
         return r;
     }
-    let xs = axis(pw, w, scale, tab.pan.0);
-    let ys = axis(ph, h, scale, tab.pan.1);
+    let xs = axis(pw, w, scale, pan.0);
+    let ys = axis(ph, h, scale, pan.1);
     r.rect = [xs.first, ys.first, xs.last, ys.last];
     let raw = frame.as_raw();
     for (dy, &(y0, y1)) in ys.ranges.iter().enumerate() {
@@ -120,14 +128,20 @@ pub fn pixel_at(r: &Raster, x: u32, y: u32, checker: [Rgb; 2], outside: Rgb) -> 
     Rgb(mix(p[0], back.0), mix(p[1], back.1), mix(p[2], back.2))
 }
 
-/// Draws `tab` in `area`; sets the tab's view size first (fit and pan clamping read it).
-pub fn render(f: &mut Frame, area: Rect, tab: &mut ImageTab, theme: &Theme) {
+/// Draws `tab` in `area`; sets the tab's view size first (fit and pan clamping read it). With
+/// `graphics` on the picture is the terminal's own (`kitty`), else half blocks.
+pub fn render(f: &mut Frame, area: Rect, tab: &mut ImageTab, theme: &Theme, graphics: &mut Graphics) {
     let base = theme.get("editor");
     f.buffer_mut().set_style(area, base);
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let (pw, ph) = (u32::from(area.width), u32::from(area.height) * 2);
+    let (pw, ph) = if graphics.enabled {
+        let (cols, rows) = (area.width.min(kitty::MAX_CELLS), area.height.min(kitty::MAX_CELLS));
+        (u32::from(cols) * graphics.cell.0, u32::from(rows) * graphics.cell.1)
+    } else {
+        (u32::from(area.width), u32::from(area.height) * 2)
+    };
     tab.set_viewport(pw, ph);
     let message = match &tab.state {
         State::Ready => None,
@@ -138,6 +152,9 @@ pub fn render(f: &mut Frame, area: Rect, tab: &mut ImageTab, theme: &Theme) {
         let x = area.x + ((area.width as usize - w) / 2) as u16;
         f.buffer_mut().set_stringn(x, area.y + area.height / 2, &text, w, base);
         return;
+    }
+    if graphics.enabled {
+        return kitty::draw(f, area, tab, theme, graphics, (pw, ph));
     }
     let truecolor = theme.truecolor();
     let checker = [

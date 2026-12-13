@@ -1260,6 +1260,7 @@ pub fn run_tui() -> ExitCode {
     panic::install();
     let kitty = terminal::kitty_supported();
     tracing::info!(kitty, "keyboard protocol");
+    let graphics = terminal::graphics_supported(std::time::Duration::from_millis(250));
     let cursor = terminal::cursor_shape(&loaded.workspace.settings());
     let result = terminal::enter(kitty, cursor, &loaded.identity)
         .map_err(anyhow::Error::from)
@@ -1267,6 +1268,8 @@ pub fn run_tui() -> ExitCode {
             runtime.block_on(async {
                 let mut app = loaded.into_app(kitty);
                 app.startup_terminal = true;
+                app.graphics.enabled = graphics;
+                app.graphics.cell = terminal::cell_pixels().unwrap_or(ui::kitty::DEFAULT_CELL);
                 app.run(&mut term).await
             })
         });

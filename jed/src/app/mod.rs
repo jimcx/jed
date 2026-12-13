@@ -442,6 +442,9 @@ pub struct App {
     /// off by default so the many test apps spawn no shells; tests of the startup terminal set it
     /// before `test_start`). Never in single file mode.
     pub startup_terminal: bool,
+    /// Kitty graphics for image tabs (the terminal answered the start-up query): the bytes to
+    /// write after a frame and what is in the terminal (`ui::kitty`).
+    pub graphics: ui::kitty::Graphics,
     watcher: Option<Watcher>,
     /// `start_watcher`'s blocking task hasn't reported yet.
     watcher_starting: bool,
@@ -755,6 +758,7 @@ impl App {
             watch_files: !cfg!(test),
             gui: false,
             startup_terminal: false,
+            graphics: ui::kitty::Graphics::default(),
             watcher: None,
             watcher_starting: false,
             root_watched: false,
@@ -1039,6 +1043,8 @@ impl App {
     pub fn after_frame(&mut self) {
         self.sync_markdown();
         self.sync_hex_pages();
+        self.sweep_images();
+        self.start_graphics_jobs();
     }
 
     /// The step at the end of an event loop turn, drawn or not: the crash backups' snapshot.
@@ -1056,9 +1062,13 @@ impl App {
                 return Ok(());
             }
             self.before_frame();
+            if self.graphics.enabled {
+                self.graphics.cell = crate::terminal::cell_pixels().unwrap_or(ui::kitty::DEFAULT_CELL);
+            }
             if self.needs_redraw {
                 let t = Instant::now();
                 self.redraw(terminal)?;
+                self.write_graphics(terminal.backend_mut())?;
                 if t.elapsed() > SLOW_FRAME {
                     tracing::warn!(elapsed_ms = t.elapsed().as_millis() as u64, "slow frame");
                 }

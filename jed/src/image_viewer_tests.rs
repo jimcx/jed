@@ -7,7 +7,9 @@
 //! Split Right shares the frame; a session restores path and zoom (a vanished file is dropped,
 //! one that no longer decodes opens as hex); Reopen as Hex / as Image; the half blocks drawn
 //! (transparent pixels over the checkerboard). The core's unit tests are in `image_tab.rs`, the
-//! half-block downscale's in `ui/image.rs`.
+//! half-block downscale's in `ui/image.rs`. image_viewer-b adds the kitty path forced on: one
+//! transmission, placeholders with the id colour, nothing re-sent unchanged, re-sent on zoom or
+//! cell size, deleted on close, covered by a popup; the bytes' tests are in `ui/kitty.rs`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -541,4 +543,141 @@ async fn image_viewer_a_failed_reload_keeps_the_last_picture_and_warns_once() {
         "reloaded"
     );
     assert!(status(&draw(&mut app, 100, 24)).contains("16 × 10  PNG"));
+}
+
+// image_viewer-b: the kitty graphics path (forced on; the start-up query's parsing is in
+// `jtui::terminal`, the bytes' in `ui/kitty.rs`).
+
+/// An app with graphics on and 8 × 16 px cells.
+fn graphics_on(app: &mut App) {
+    app.graphics.enabled = true;
+    app.graphics.cell = (8, 16);
+}
+
+/// Draws a frame the way `App::redraw` does (the sweep and the transmission jobs after it) and
+/// returns the bytes queued so far.
+fn frame(app: &mut App, term: &mut Terminal<TestBackend>) -> String {
+    app.needs_redraw = true;
+    app.redraw(term).unwrap();
+    String::from_utf8(std::mem::take(&mut app.graphics.out)).unwrap()
+}
+
+/// Draws, then waits for the transmission the frame asked for (built off the UI thread) and
+/// returns it. Nothing wanted: a frame that queues nothing returns "" at once.
+async fn transmission(app: &mut App, term: &mut Terminal<TestBackend>) -> String {
+    let mut out = frame(app, term);
+    if !app
+        .settle(|a| !a.graphics.out.is_empty() || !a.graphics.building())
+        .await
+    {
+        panic!("no transmission");
+    }
+    out.push_str(&String::from_utf8(std::mem::take(&mut app.graphics.out)).unwrap());
+    out
+}
+
+/// The placeholder cells of the buffer (U+10EEEE first).
+fn placeholders(term: &Terminal<TestBackend>) -> usize {
+    let buf = term.backend().buffer();
+    buf.content()
+        .iter()
+        .filter(|c| c.symbol().starts_with('\u{10EEEE}'))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_viewer_kitty_transmits_once_and_fills_placeholders() {
+    let (_d, root, _s, mut app) = image_app(false).await;
+    graphics_on(&mut app);
+    open_image(&mut app, &root.join("red.png")).await;
+    let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    // The frame itself sends nothing: the transmission is built off the UI thread.
+    assert_eq!(frame(&mut app, &mut term), "");
+    assert!(app.graphics.building());
+    let first = transmission(&mut app, &mut term).await;
+    let id = crate::ui::kitty::image_id(image(&app).id);
+    assert_eq!(first.matches("\x1b_Ga=T,U=1,").count(), 1, "one transmission");
+    assert!(
+        first.contains(&format!("i={id},f=32,")),
+        "{}",
+        &first[..80.min(first.len())]
+    );
+    let rect = app.hits.group(app.groups.active).unwrap().text;
+    // The pixel size is the cells' times 8 × 16, and the placeholders cover the text area.
+    let want = format!(
+        "s={},v={},c={},r={},",
+        rect.width as u32 * 8,
+        rect.height as u32 * 16,
+        rect.width,
+        rect.height
+    );
+    assert!(first.contains(&want), "{want} in {}", &first[..120.min(first.len())]);
+    assert_eq!(placeholders(&term), rect.width as usize * rect.height as usize);
+    let buf = term.backend().buffer();
+    let cell = &buf[(rect.x + 2, rect.y + 1)];
+    assert_eq!(cell.symbol(), crate::ui::kitty::placeholder(1, 2));
+    assert_eq!(
+        cell.fg,
+        crate::theme::pixel((id >> 16) as u8, (id >> 8) as u8, id as u8, true),
+        "the image id is the foreground colour"
+    );
+    assert!(app.graphics.has_images());
+    // Nothing changed: nothing is sent again.
+    assert_eq!(frame(&mut app, &mut term), "");
+    // Zooming changes the picture: sent again, the same id.
+    app.test_execute(Command::ImageZoomIn);
+    let again = transmission(&mut app, &mut term).await;
+    assert_eq!(again.matches("\x1b_Ga=T,U=1,").count(), 1, "re-sent after a zoom");
+    assert!(again.contains(&format!("i={id},")));
+    // A new cell size is a change too.
+    app.graphics.cell = (10, 20);
+    assert_eq!(
+        transmission(&mut app, &mut term)
+            .await
+            .matches("\x1b_Ga=T,U=1,")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_viewer_kitty_closing_the_tab_deletes_the_image() {
+    let (_d, root, _s, mut app) = image_app(false).await;
+    graphics_on(&mut app);
+    open_image(&mut app, &root.join("red.png")).await;
+    let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    assert!(transmission(&mut app, &mut term).await.contains("a=T"));
+    let id = crate::ui::kitty::image_id(image(&app).id);
+    app.test_execute(Command::CloseTab);
+    let out = frame(&mut app, &mut term);
+    assert!(out.contains(&format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\")), "{out:?}");
+    assert!(!app.graphics.has_images());
+    assert_eq!(placeholders(&term), 0);
+    assert_eq!(frame(&mut app, &mut term), "", "deleted once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_viewer_kitty_a_popup_replaces_the_placeholders_under_it() {
+    let (_d, root, _s, mut app) = image_app(false).await;
+    graphics_on(&mut app);
+    open_image(&mut app, &root.join("red.png")).await;
+    let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    transmission(&mut app, &mut term).await;
+    let full = placeholders(&term);
+    app.test_execute(Command::ShowCommands);
+    let out = frame(&mut app, &mut term);
+    assert_eq!(out, "", "the picture isn't sent again for a popup");
+    assert!(placeholders(&term) < full, "the palette hides part of the picture");
+    app.press(KeyCode::Esc, M::NONE);
+    frame(&mut app, &mut term);
+    assert_eq!(placeholders(&term), full, "and it comes back");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_viewer_without_graphics_nothing_is_queued() {
+    let (_d, root, _s, mut app) = image_app(false).await;
+    open_image(&mut app, &root.join("red.png")).await;
+    let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    assert_eq!(frame(&mut app, &mut term), "");
+    assert_eq!(placeholders(&term), 0);
 }

@@ -17,6 +17,7 @@ mod hex;
 mod hover;
 mod image;
 mod keys;
+pub mod kitty;
 mod markdown;
 mod palette;
 pub(crate) mod panel;
@@ -426,7 +427,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         let mut markdown_drawn = false;
         let image_drawn = group.active_image().is_some();
         if let Some(i) = group.active_image_mut() {
-            image::render(f, editor_area, i, &app.theme);
+            image::render(f, editor_area, i, &app.theme, &mut app.graphics);
             text = editor_area;
         }
         if let Some(m) = group.active_markdown_mut() {

@@ -13,6 +13,10 @@ Config: `~/.config/ghostty/config.ghostty` per the current docs (older releases 
 
 `unbind` "cannot unbind bindings that were not bound by Ghostty or the user", so keys Ghostty doesn't bind are unaffected by their lines (harmless).
 
+## Images
+
+Image files open as pictures (an image tab) through the kitty graphics protocol with nothing to configure: at start-up jed sends a one-pixel query followed by a device attributes request and uses graphics only if Ghostty answers the query (never assumed from `TERM`). The picture is scaled to the window's real pixel size and drawn with Unicode placeholders, so popups and splits cover it like text; jed deletes it when the tab closes, on exit and when it crashes. Inside jmux or tmux (which don't pass graphics through), and in jed's own shell tabs, the query gets no answer and images are drawn as half blocks.
+
 ## Snippet
 
 ```conf

@@ -89,6 +89,9 @@ pub(super) enum ViewEvent {
         path: PathBuf,
         outcome: crate::image_tab::Outcome,
     },
+    /// An image tab's kitty transmission was built off the UI thread (`ui::kitty::Request`);
+    /// dropped when the tab wants another key by now.
+    Graphics { tab: u64, key: [u64; 8], bytes: Vec<u8> },
     /// A big document's Markdown render (`MarkdownTab::id`, the generation asked for, the width
     /// and source revision it is for); an older generation's is dropped.
     MarkdownRendered {
@@ -121,6 +124,7 @@ impl App {
                 self.needs_redraw = true;
             }
             ViewEvent::Image { path, outcome } => self.image_decoded(path, outcome),
+            ViewEvent::Graphics { tab, key, bytes } => self.graphics.arrived(tab, key, bytes),
             ViewEvent::MarkdownRendered {
                 tab,
                 generation,

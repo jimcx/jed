@@ -3287,6 +3287,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "crossterm",
+ "flate2",
  "futures-util",
  "git2",
  "globset",
