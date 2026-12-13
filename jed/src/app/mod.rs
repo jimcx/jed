@@ -915,7 +915,8 @@ impl App {
 
     /// Starts the workspace's recursive watch in `spawn_blocking` (on a large root such as
     /// `$HOME` the first watch walks the whole tree for seconds) → `FileEvent::WatcherStarted`
-    /// (`watcher_started`). Changes before it lands aren't seen.
+    /// (`watcher_started`, which then checks the open files against disk for what changed
+    /// meanwhile).
     fn start_watcher(&mut self) {
         let root = self.workspace.root.clone();
         let tx = self.tx.clone();
@@ -935,7 +936,11 @@ impl App {
     pub(super) fn watcher_started(&mut self, result: Result<Watcher, String>) {
         self.watcher_starting = false;
         match result {
-            Ok(w) => self.watcher = Some(w),
+            Ok(w) => {
+                self.watcher = Some(w);
+                // Files changed on disk during the walk sent no event.
+                self.check_open_files(|_| true);
+            }
             Err(e) => self.notify(Level::Warning, format!("Not watching for file changes: {e}")),
         }
         self.watch_config_dir();
