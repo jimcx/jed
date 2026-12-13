@@ -273,18 +273,7 @@ impl App {
     /// Quick open's rows for `query` from the walk's `rows`: the open untitled buffers matching
     /// it first (no walk finds them), then the recent files while `query` is empty.
     fn quick_open_rows(&self, rows: Vec<palette::Row>, query: &str) -> Vec<palette::Row> {
-        let mut texts: Vec<palette::OpenText> = self
-            .buffers
-            .iter()
-            .filter(|(_, b)| b.is_untitled())
-            .map(|(id, b)| palette::OpenText {
-                id,
-                name: b.name(),
-                folder: "untitled".into(),
-                dirty: b.is_dirty(),
-            })
-            .collect();
-        texts.sort_by_key(|t| t.id);
+        let texts = self.open_texts(|_, b| b.is_untitled());
         let untitled = palette::untitled_rows(palette::file_query(query), &texts);
         let recent: &[PathBuf] = if query.is_empty() { &self.mru.files } else { &[] };
         palette::file_rows_with_open(untitled, rows, recent)
@@ -740,7 +729,7 @@ mod matched_tests {
     }
 
     /// An untitled buffer has no file for the walk to find: quick open lists it by name all the
-    /// same, before the files, and picking it shows its tab.
+    /// same, before the files, and picking it activates its tab in the group, adding none.
     #[tokio::test(flavor = "multi_thread")]
     async fn quick_open_finds_untitled_buffers() {
         use crossterm::event::{KeyCode, KeyModifiers};
@@ -752,12 +741,8 @@ mod matched_tests {
         app.test_execute(Command::NewUntitledFile);
         app.type_text("draft");
         app.test_execute(Command::NewUntitledFile);
-        let untitled_1 = app.buffers.iter().find(|(_, b)| b.name() == "Untitled-1").unwrap().0;
-        // Close the dirty one's tab: still open, it must come back through quick open.
-        app.group_mut().active = 0;
-        let tab = app.group().find(untitled_1).unwrap();
-        app.group_mut().close(tab);
-        assert!(app.group().find(untitled_1).is_none());
+        // Untitled-1's tab in the background: Untitled-2's is active.
+        let tabs = app.group().tabs.len();
 
         app.test_execute(Command::QuickOpen);
         assert!(app.settle(|a| a.files_settled()).await, "walk done");
@@ -767,10 +752,43 @@ mod matched_tests {
         assert_eq!(p.rows[0].detail, "untitled \u{b7} unsaved");
 
         app.type_text("untitled-1");
-        let p = app.palette.as_ref().unwrap();
-        assert_eq!(p.rows.len(), 1, "only the matching untitled buffer");
+        assert_eq!(
+            app.palette.as_ref().unwrap().rows.len(),
+            1,
+            "only the matching untitled buffer"
+        );
         app.press(KeyCode::Enter, KeyModifiers::NONE);
         assert!(app.palette.is_none());
+        assert_eq!(app.active_buffer().map(|b| b.name()).as_deref(), Some("Untitled-1"));
+        assert_eq!(app.group().tabs.len(), tabs, "its tab activated, none added");
+    }
+
+    /// An untitled buffer shown only in another group: picking it opens a tab of it in the
+    /// active group.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn quick_open_shows_an_untitled_buffer_of_another_group_in_the_active_one() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::workspace::normalize(dir.path());
+        std::fs::write(root.join("alpha.txt"), "x\n").unwrap();
+        let mut app = crate::milestone_tests::test_app(&root, Buffer::open(&root.join("alpha.txt")).unwrap());
+        app.test_start();
+        app.test_execute(Command::SplitRight);
+        app.test_execute(Command::NewUntitledFile);
+        let untitled = app.buffers.iter().find(|(_, b)| b.is_untitled()).unwrap().0;
+        app.test_execute(Command::FocusPreviousGroup);
+        assert!(app.group().find(untitled).is_none(), "shown only in the other group");
+        let tabs = app.group().tabs.len();
+
+        app.test_execute(Command::QuickOpen);
+        app.type_text("untitled");
+        assert_eq!(
+            app.palette.as_ref().unwrap().rows.first().map(|r| r.label.as_str()),
+            Some("Untitled-1")
+        );
+        app.press(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.group().find(untitled).is_some());
+        assert_eq!(app.group().tabs.len(), tabs + 1);
         assert_eq!(app.active_buffer().map(|b| b.name()).as_deref(), Some("Untitled-1"));
     }
 }

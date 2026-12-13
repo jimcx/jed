@@ -15,9 +15,9 @@ use super::files::Goto;
 use super::mouse::{Drag, ScrollKey};
 use super::quick_diff::{StageAt, What};
 use super::{App, AppEvent, Focus, Level, Prompt};
-use crate::buffer::BufferId;
 use crate::buffer::change::ChangeSet;
 use crate::buffer::pos;
+use crate::buffer::{Buffer, BufferId};
 use crate::command::{Command, Motion};
 use crate::diff_view::{self, DiffTab, Doc, Job, Pair, Source};
 use crate::git::stage::{self, Side};
@@ -204,10 +204,16 @@ impl App {
 
     /// The open texts the compare pickers offer except `skip`, by buffer id.
     fn compare_texts(&self, skip: Option<BufferId>) -> Vec<palette::OpenText> {
+        self.open_texts(|id, b| Some(id) != skip && (b.has_file() || b.is_untitled()))
+    }
+
+    /// The open texts `keep` accepts, by buffer id: a file's folder is workspace-relative, an
+    /// untitled buffer's `untitled`. Also quick open's untitled rows (`app/palette.rs`).
+    pub(super) fn open_texts(&self, keep: impl Fn(BufferId, &Buffer) -> bool) -> Vec<palette::OpenText> {
         let mut texts: Vec<palette::OpenText> = self
             .buffers
             .iter()
-            .filter(|(id, b)| Some(*id) != skip && (b.has_file() || b.is_untitled()))
+            .filter(|(id, b)| keep(*id, b))
             .map(|(id, b)| {
                 let folder = if b.is_untitled() {
                     "untitled".to_string()
