@@ -1154,6 +1154,8 @@ pub mod gui {
     pub use crate::theme::Theme;
     pub use crate::tools_rows::ToolRow;
     pub use crate::tools_view::RowKey as ToolsRowKey;
+    /// The image view's checkerboard greys (`ui::image`, shared with the terminal drawing).
+    pub use crate::ui::checker_colours;
     pub use crate::view::View;
     pub use crate::{Loaded, Process, load, start};
 

@@ -31,7 +31,7 @@ pub fn raster(tab: &mut ImageTab, pw: u32, ph: u32) -> &Raster {
 pub fn raster_key(tab: &ImageTab, pw: u32, ph: u32) -> ([u64; 6], f32) {
     let scale = tab.scale();
     let key = [
-        tab.frame.as_ref().map_or(0, |f| std::sync::Arc::as_ptr(f) as u64),
+        tab.frame_gen,
         u64::from(pw),
         u64::from(ph),
         u64::from(scale.to_bits()),
@@ -114,6 +114,19 @@ pub fn build(frame: Option<&image::RgbaImage>, pan: (f32, f32), key: [u64; 6], p
     r
 }
 
+/// The checkerboard's two greys (`image.checkerLight` / `image.checkerDark`).
+pub fn checker_colours(theme: &Theme) -> [Rgb; 2] {
+    [
+        theme.neutral("image.checkerLight").bg.unwrap_or(Rgb(0x3C, 0x3C, 0x3C)),
+        theme.neutral("image.checkerDark").bg.unwrap_or(Rgb(0x2B, 0x2B, 0x2B)),
+    ]
+}
+
+/// The view's background beside the picture: the editor's.
+pub fn outside_colour(theme: &Theme) -> Rgb {
+    theme.neutral("editor").bg.unwrap_or(Rgb(0x1E, 0x1E, 0x1E))
+}
+
 /// The colour of screen pixel (`x`, `y`) of `r`: the picture's over the checkerboard, or
 /// `outside` where the picture isn't.
 pub fn pixel_at(r: &Raster, x: u32, y: u32, checker: [Rgb; 2], outside: Rgb) -> Rgb {
@@ -157,11 +170,7 @@ pub fn render(f: &mut Frame, area: Rect, tab: &mut ImageTab, theme: &Theme, grap
         return kitty::draw(f, area, tab, theme, graphics, (pw, ph));
     }
     let truecolor = theme.truecolor();
-    let checker = [
-        theme.neutral("image.checkerLight").bg.unwrap_or(Rgb(0x3C, 0x3C, 0x3C)),
-        theme.neutral("image.checkerDark").bg.unwrap_or(Rgb(0x2B, 0x2B, 0x2B)),
-    ];
-    let outside = theme.neutral("editor").bg.unwrap_or(Rgb(0x1E, 0x1E, 0x1E));
+    let (checker, outside) = (checker_colours(theme), outside_colour(theme));
     let r = raster(tab, pw, ph);
     let out = f.buffer_mut();
     for row in 0..u32::from(area.height) {

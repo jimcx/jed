@@ -21,7 +21,7 @@ use image::RgbaImage;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use super::image::{build, pixel_at, raster_key};
+use super::image::{build, checker_colours, outside_colour, pixel_at, raster_key};
 use crate::image_tab::ImageTab;
 use crate::theme::{self, Theme};
 use jtui::style::Rgb;
@@ -226,12 +226,18 @@ pub fn transmit(id: u32, w: u32, h: u32, cols: u32, rows: u32, rgba: &[u8]) -> V
 }
 
 /// The placeholder cell for (`row`, `col`) of an image.
+#[cfg(test)]
 pub fn placeholder(row: usize, col: usize) -> String {
-    let mut s = String::from('\u{10EEEE}');
+    let mut s = String::new();
+    push_placeholder(&mut s, row, col);
+    s
+}
+
+fn push_placeholder(s: &mut String, row: usize, col: usize) {
+    s.push('\u{10EEEE}');
     for n in [row, col] {
         s.push(char::from_u32(DIACRITICS[n]).unwrap_or('\u{305}'));
     }
-    s
 }
 
 /// The most cells an image spans along an axis (the table's length).
@@ -266,11 +272,8 @@ pub fn draw(f: &mut Frame, area: Rect, tab: &mut ImageTab, theme: &Theme, g: &mu
             scale,
             size: (pw, ph),
             cells: (cols, rows),
-            checker: [
-                theme.neutral("image.checkerLight").bg.unwrap_or(Rgb(0x3C, 0x3C, 0x3C)),
-                theme.neutral("image.checkerDark").bg.unwrap_or(Rgb(0x2B, 0x2B, 0x2B)),
-            ],
-            outside: theme.neutral("editor").bg.unwrap_or(Rgb(0x1E, 0x1E, 0x1E)),
+            checker: checker_colours(theme),
+            outside: outside_colour(theme),
         });
     }
     let [ir, ig, ib] = [
@@ -280,10 +283,14 @@ pub fn draw(f: &mut Frame, area: Rect, tab: &mut ImageTab, theme: &Theme, g: &mu
     ];
     let fg = theme::pixel(ir, ig, ib, true);
     let out = f.buffer_mut();
+    // One buffer for every cell's symbol (a frame has thousands of them).
+    let mut symbol = String::with_capacity(12);
     for row in 0..rows as usize {
         for col in 0..cols as usize {
             let cell = &mut out[(area.x + col as u16, area.y + row as u16)];
-            cell.set_symbol(&placeholder(row, col));
+            symbol.clear();
+            push_placeholder(&mut symbol, row, col);
+            cell.set_symbol(&symbol);
             cell.set_fg(fg);
         }
     }

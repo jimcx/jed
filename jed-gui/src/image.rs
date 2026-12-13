@@ -221,10 +221,7 @@ impl Root {
             picture: Bounds::new(area.origin, size(px(0.), px(0.))),
             status: view.status.clone(),
             checker: None,
-            checker_colours: [
-                theme.neutral("image.checkerLight").bg.unwrap_or(Rgb(0x3C, 0x3C, 0x3C)),
-                theme.neutral("image.checkerDark").bg.unwrap_or(Rgb(0x2B, 0x2B, 0x2B)),
-            ],
+            checker_colours: jed::gui::checker_colours(theme),
             text: theme.neutral("editor").fg.map_or_else(Hsla::default, hsla),
             font: font.clone(),
         };

@@ -681,3 +681,37 @@ async fn image_viewer_without_graphics_nothing_is_queued() {
     assert_eq!(frame(&mut app, &mut term), "");
     assert_eq!(placeholders(&term), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_viewer_a_reload_failing_without_metadata_warns_once() {
+    use crate::image_tab::Outcome;
+    let (_d, root, _s, mut app) = image_app(false).await;
+    let red = root.join("red.png");
+    open_image(&mut app, &red).await;
+    let denied = || Outcome::Failed {
+        error: "permission denied".into(),
+        seen: None,
+    };
+    app.image_decoded(red.clone(), denied());
+    assert!(
+        app.message
+            .as_ref()
+            .is_some_and(|m| m.text.contains("permission denied"))
+    );
+    assert!(image(&app).frame.is_some(), "the picture stays");
+    app.message = None;
+    app.image_decoded(red.clone(), denied());
+    assert!(app.message.is_none(), "the same failure isn't warned about again");
+    // A good decode clears it: the next failure warns.
+    app.image_decoded(
+        red.clone(),
+        Outcome::Image {
+            frame: Arc::new(RgbaImage::from_pixel(8, 4, Rgba([1, 2, 3, 255]))),
+            format: image::ImageFormat::Png,
+            size: 1,
+            mtime: None,
+        },
+    );
+    app.image_decoded(red, denied());
+    assert!(app.message.is_some(), "warns again after a success");
+}

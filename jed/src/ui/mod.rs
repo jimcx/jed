@@ -18,6 +18,11 @@ mod hover;
 mod image;
 mod keys;
 pub mod kitty;
+pub use image::checker_colours;
+#[cfg(test)]
+pub fn raster_key_for_test(tab: &crate::image_tab::ImageTab) -> [u64; 6] {
+    image::raster_key(tab, 40, 40).0
+}
 mod markdown;
 mod palette;
 pub(crate) mod panel;

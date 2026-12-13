@@ -96,13 +96,21 @@ impl App {
 
     /// A decode (or disk check) finished: its outcome into every tab of `path`. A file that
     /// doesn't decode is shown as hex, with a notice naming the error.
-    pub(super) fn image_decoded(&mut self, path: PathBuf, outcome: Outcome) {
+    pub(crate) fn image_decoded(&mut self, path: PathBuf, outcome: Outcome) {
         let failed = match &outcome {
             Outcome::Failed { error, .. } => Some(error.clone()),
             _ => None,
         };
         // A reload that fails keeps the last picture (`ImageTab::apply`) and only warns.
         let had_picture = self.groups.image_tabs().any(|t| t.path == path && t.frame.is_some());
+        // A reload that failed the same way before was warned about already.
+        let repeat = failed.as_ref().is_some_and(|e| {
+            let tabs: Vec<_> = self.groups.image_tabs().filter(|t| t.path == path).collect();
+            !tabs.is_empty()
+                && tabs
+                    .iter()
+                    .all(|t| t.frame.is_some() && t.reload_error.as_ref() == Some(e))
+        });
         let mut changed = false;
         for t in self.groups.image_tabs_mut().filter(|t| t.path == path) {
             changed |= t.apply(outcome.clone());
@@ -112,7 +120,9 @@ impl App {
             self.disk.reloads += 1;
         }
         self.disk.checked += 1;
-        if let Some(e) = failed {
+        if let Some(e) = failed
+            && !repeat
+        {
             let text = format!("{}: can't decode the image: {e}", path.display());
             self.notify(Level::Warning, text);
             if !had_picture && self.group().find_image(&path).is_some() && !self.opening.contains_key(&path) {

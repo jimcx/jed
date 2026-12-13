@@ -95,6 +95,12 @@ pub struct ImageTab {
     pub size: u64,
     pub mtime: Option<SystemTime>,
     pub frame: Option<Arc<RgbaImage>>,
+    /// Changes (to a process-unique number) whenever `frame` does, so caches key on it, not on
+    /// the `Arc`'s address (a freed frame's address can be reused). Split copies share it.
+    pub frame_gen: u64,
+    /// The error of the last reload that failed while the picture was kept; cleared by a decode
+    /// that succeeds. Warned about once, not at every disk check.
+    pub reload_error: Option<String>,
     pub zoom: Zoom,
     pub pan: (f32, f32),
     /// The view's size in screen pixels (set by drawing; 0 before the first frame).
@@ -120,6 +126,8 @@ impl ImageTab {
             size: 0,
             mtime: None,
             frame: None,
+            frame_gen: next_id(),
+            reload_error: None,
             zoom,
             pan: (0.0, 0.0),
             viewport: (0, 0),
@@ -138,6 +146,8 @@ impl ImageTab {
             size: self.size,
             mtime: self.mtime,
             frame: self.frame.clone(),
+            frame_gen: self.frame_gen,
+            reload_error: self.reload_error.clone(),
             zoom: self.zoom,
             pan: self.pan,
             viewport: self.viewport,
@@ -171,11 +181,13 @@ impl ImageTab {
                     && self.mtime == mtime
                     && self.frame.as_ref().is_some_and(|f| **f == *frame);
                 self.deleted = false;
+                self.reload_error = None;
                 if same {
                     return false;
                 }
                 self.state = State::Ready;
                 self.frame = Some(frame);
+                self.frame_gen = next_id();
                 self.format = Some(format);
                 self.size = size;
                 self.mtime = mtime;
@@ -191,17 +203,20 @@ impl ImageTab {
             } => {
                 self.state = State::TooLarge { width, height };
                 self.frame = None;
+                self.frame_gen = next_id();
                 self.format = Some(format);
                 self.size = size;
                 self.mtime = mtime;
                 self.deleted = false;
+                self.reload_error = None;
                 self.raster = None;
             }
             // A reload of a tab with a picture keeps it (the next change decodes again).
-            Outcome::Failed {
-                seen: Some((size, mtime)),
-                ..
-            } if self.frame.is_some() => {
+            // (`seen` is `None` when the metadata couldn't be read either, e.g. permission denied:
+            // the picture stays and the size / mtime stay as they were.)
+            Outcome::Failed { seen, error } if self.frame.is_some() => {
+                self.reload_error = Some(error);
+                let Some((size, mtime)) = seen else { return false };
                 let was = (self.size, self.mtime);
                 (self.size, self.mtime) = (size, mtime);
                 return was != (size, mtime);
@@ -209,6 +224,7 @@ impl ImageTab {
             Outcome::Failed { error, .. } => {
                 self.state = State::Failed(error);
                 self.frame = None;
+                self.frame_gen = next_id();
                 self.raster = None;
             }
             Outcome::Unchanged => {
@@ -485,6 +501,45 @@ mod tests {
         t.frame = Some(Arc::new(RgbaImage::new(w, h)));
         t.viewport = viewport;
         t
+    }
+
+    #[test]
+    fn a_failed_reload_without_metadata_keeps_the_picture() {
+        let mut t = tab(4, 4, (40, 40));
+        let (size, mtime) = (t.size, t.mtime);
+        let gen_before = t.frame_gen;
+        let changed = t.apply(Outcome::Failed {
+            error: "permission denied".into(),
+            seen: None,
+        });
+        assert!(!changed);
+        assert!(t.frame.is_some() && t.state == State::Ready, "the picture stays");
+        assert_eq!((t.size, t.mtime), (size, mtime));
+        assert_eq!(t.frame_gen, gen_before);
+        assert_eq!(t.reload_error.as_deref(), Some("permission denied"));
+        t.apply(Outcome::Image {
+            frame: Arc::new(RgbaImage::new(4, 4)),
+            format: ImageFormat::Png,
+            size: 1,
+            mtime: None,
+        });
+        assert_eq!(t.reload_error, None, "a good decode clears it");
+    }
+
+    #[test]
+    fn a_new_frame_gets_a_new_generation_the_raster_key_follows() {
+        let mut t = tab(4, 4, (40, 40));
+        let (g0, k0) = (t.frame_gen, crate::ui::raster_key_for_test(&t));
+        t.apply(Outcome::Image {
+            frame: Arc::new(RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255]))),
+            format: ImageFormat::Png,
+            size: 1,
+            mtime: None,
+        });
+        assert_ne!(t.frame_gen, g0);
+        assert_ne!(crate::ui::raster_key_for_test(&t), k0);
+        // A split copy shares the frame, so the generation.
+        assert_eq!(t.copy().frame_gen, t.frame_gen);
     }
 
     fn png_bytes(w: u32, h: u32) -> Vec<u8> {
