@@ -1525,7 +1525,10 @@ async fn tools_the_activity_bar_icon_shows_the_view() {
         "the first (only) row"
     );
     assert_eq!(tools_rows(&mut app, &mut term), [" ≡ jed  jed's own log"]);
-    assert_eq!(term.backend().buffer()[(1, y)].fg, fg(&app, "activityBar.active"));
+    // The shown view's icon takes its marker's colour: the status bar's background.
+    let buf = term.backend().buffer();
+    assert_eq!(buf[(0, y)].symbol(), "▎");
+    assert_eq!(buf[(1, y)].fg, buf[(0, y)].fg);
     app.mouse(MouseEventKind::Down(MouseButton::Left), 1, y);
     assert!(!app.ui.side_visible);
 }

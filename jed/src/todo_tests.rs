@@ -7403,7 +7403,8 @@ mod window_identity {
         );
     }
 
-    /// The activity bar's marker beside the shown view's icon takes the status bar's background.
+    /// The activity bar's marker beside the shown view's icon, and the icon, take the status bar's
+    /// background.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_activity_marker_matches_the_status_bar() {
         let dir = tempfile::tempdir().unwrap();
@@ -7419,8 +7420,14 @@ mod window_identity {
         assert_eq!(marker.fg, red, "the marker is the status bar's colour");
         assert_eq!(
             term.backend().buffer()[(1, y)].fg,
-            app.theme.get("activityBar.active").fg.unwrap(),
-            "the icon stays the active colour"
+            red,
+            "the icon is the status bar's colour"
+        );
+        let &(other, _) = app.hits.icons.get(1).unwrap();
+        assert_eq!(
+            term.backend().buffer()[(1, other)].fg,
+            app.theme.get("activityBar").fg.unwrap(),
+            "the other icons keep the bar's colour"
         );
     }
 

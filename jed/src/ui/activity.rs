@@ -1,6 +1,6 @@
 //! Activity bar: one icon per side panel, greyed out (`activityBar.disabled`) when its view isn't
-//! available (`Mode::allows_view`: single file mode); the shown view's marker in the status bar's
-//! background colour.
+//! available (`Mode::allows_view`: single file mode); the shown view's marker and icon in the
+//! status bar's background colour.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -23,7 +23,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> Vec<(u16, SidePanel)> {
     let base = app.theme.get("activityBar");
     let active = base.patch(app.theme.get("activityBar.active"));
     let disabled = base.patch(app.theme.get("activityBar.disabled"));
-    // The shown view's marker takes the status bar's background, so the two bars match.
+    // The shown view's marker and icon take the status bar's background, so the two bars match.
     let marker = crate::status_rows::activity_marker(app).map_or(active, |c| {
         base.patch(jtui::style::Style::new().fg(c).to_ratatui(app.theme.truecolor()))
     });
@@ -40,7 +40,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> Vec<(u16, SidePanel)> {
         let style = if !app.mode.allows_view(panel) {
             disabled
         } else if is_active {
-            active
+            marker
         } else {
             base
         };

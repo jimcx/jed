@@ -301,11 +301,12 @@ pub fn activity_bar(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             &["activityBar"]
         };
         let (fg, _) = colors(theme, keys);
-        // The shown view's marker matches the status bar's background.
+        // The shown view's marker and icon match the status bar's background.
         let marker = match item.active {
             true => root.app.activity_marker().map_or(fg, hsla),
             false => Hsla::transparent_black(),
         };
+        let fg = if item.active && item.enabled { marker } else { fg };
         let panel = item.panel;
         bar = bar.child(
             div()
