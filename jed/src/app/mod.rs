@@ -81,6 +81,7 @@ mod term_search;
 mod tools;
 mod touch;
 mod workspace_search;
+mod workspace_symbol_pick;
 
 pub use gui::{
     ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupContentFrame, GroupHits, GroupLayout,
@@ -167,6 +168,8 @@ pub struct Message {
 enum Timer {
     FsChanges,
     SearchDebounce,
+    /// The `#` mode's query rested for `workspace_symbol_pick::DEBOUNCE`.
+    WorkspaceSymbols,
     /// The mouse has rested on text for `hover::DELAY`.
     Hover,
     /// The mouse has rested on a tab for `tab_tip::DELAY`.
@@ -562,6 +565,8 @@ pub struct App {
     claude_lsp: claude_lsp::State,
     /// "Go to Symbol in Editor" while quick open's `@` mode is up (`symbol_pick`).
     symbol_pick: Option<symbol_pick::SymbolPick>,
+    /// "Go to Symbol in Workspace" while quick open's `#` mode is up (`workspace_symbol_pick`).
+    workspace_pick: Option<workspace_symbol_pick::WorkspacePick>,
     /// When the user last did something, for stopping idle language servers (`app/lsp.rs`).
     lsp_idle: lsp::IdleClock,
     /// The Explorer view's "Git History" section: the active file's commits and the section's
@@ -803,6 +808,7 @@ impl App {
             claude_apply: None,
             claude_lsp: Default::default(),
             symbol_pick: None,
+            workspace_pick: None,
             lsp_idle: Default::default(),
             git_history: Default::default(),
             branch_history: {
@@ -1084,6 +1090,7 @@ impl App {
         let next = [
             (self.fs_deadline.map(tokio::time::Instant::into_std), Timer::FsChanges),
             (self.search_view.deadline(), Timer::SearchDebounce),
+            (self.workspace_symbols_deadline(), Timer::WorkspaceSymbols),
             (self.hover.deadline(), Timer::Hover),
             (self.tab_tip.deadline(), Timer::TabTip),
             (self.touch_deadline(), Timer::TouchHold),
@@ -1128,6 +1135,7 @@ impl App {
         match timer {
             Timer::FsChanges => self.flush_fs_changes(),
             Timer::SearchDebounce => self.search_tick(Instant::now()),
+            Timer::WorkspaceSymbols => self.workspace_symbols_tick(Instant::now()),
             Timer::Hover => self.hover_tick(Instant::now()),
             Timer::TabTip => self.tab_tip_tick(Instant::now()),
             Timer::TouchHold => self.touch_tick(Instant::now()),
@@ -1639,6 +1647,7 @@ impl App {
                     | Command::QuickOpen
                     | Command::GoToLine
                     | Command::GoToSymbol
+                    | Command::GoToWorkspaceSymbol
             )
         {
             self.close_palette();
@@ -1749,6 +1758,7 @@ impl App {
             Command::QuickOpen => self.open_palette(Picker::QuickOpen, ""),
             Command::GoToLine => self.open_palette(Picker::QuickOpen, ":"),
             Command::GoToSymbol => self.open_palette(Picker::QuickOpen, "@"),
+            Command::GoToWorkspaceSymbol => self.open_palette(Picker::QuickOpen, "#"),
             Command::SetLogLevel => self.open_palette(Picker::LogLevel, ""),
             Command::ManageWorkspaceTrust => self.manage_trust(),
             Command::OpenLogFile => self.open_log_file(),
@@ -2411,6 +2421,7 @@ impl App {
                     lsp::Request::ResolveAction => "resolve action",
                     lsp::Request::ExecuteCommand { .. } => "execute command",
                     lsp::Request::DocumentSymbols => "document symbols",
+                    lsp::Request::WorkspaceSymbols { .. } => "workspace symbols",
                     lsp::Request::Claude { .. } => "claude query",
                 };
                 (kind, p.at.0)

@@ -98,6 +98,9 @@ pub(super) enum Request {
     /// `textDocument/documentSymbol` for quick open's `@` mode (`app/symbol_pick.rs`): current
     /// while that list waits for it, whatever the cursor does.
     DocumentSymbols,
+    /// `workspace/symbol` for quick open's `#` mode (`app/workspace_symbol_pick.rs`): current
+    /// while that mode's latest request has this `generation`; a newer one cancels it.
+    WorkspaceSymbols { generation: u64 },
     /// A query for Claude (`app/claude_lsp.rs`): `ask` numbers the waiting `Responder`. Never
     /// cancelled by the cursor, a tab switch or a newer request (several run at once); an edit,
     /// the deadline or the connection closing cancels it, and each of those answers the responder.
@@ -456,6 +459,7 @@ impl App {
             } => return self.buffers.get(p.buffer).is_some_and(|b| b.revision() == *revision),
             Request::ExecuteCommand { .. } => return true,
             Request::DocumentSymbols => return self.symbols_request_current(p.buffer, p.revision),
+            Request::WorkspaceSymbols { generation } => return self.workspace_symbols_current(*generation),
             // Its own checks (`claude_lsp_check`): they answer the responder.
             Request::Claude { .. } => return true,
             Request::SemanticTokens { buffer, .. } | Request::Diagnostics { buffer, .. } => {
@@ -516,6 +520,9 @@ impl App {
                     if p.request == Request::DocumentSymbols {
                         self.symbols_failed();
                     }
+                    if let Request::WorkspaceSymbols { generation } = p.request {
+                        self.workspace_symbols_retry(generation);
+                    }
                     return;
                 }
                 match &p.request {
@@ -558,6 +565,7 @@ impl App {
                     Request::SemanticTokens { buffer, .. } => self.semantic_failed(*buffer),
                     Request::Diagnostics { .. } => tracing::debug!("pull diagnostics failed"),
                     Request::DocumentSymbols => self.symbols_failed(),
+                    Request::WorkspaceSymbols { generation } => self.workspace_symbols_failed(*generation),
                     Request::Claude { .. } => {}
                     _ => {}
                 }
@@ -585,6 +593,7 @@ impl App {
             Request::SemanticTokens { version, .. } => self.semantic_answer(&p, version, &value),
             Request::Diagnostics { version, trigger, .. } => self.pull_answer(&p, version, trigger, value),
             Request::DocumentSymbols => self.symbols_answer(&p, &value),
+            Request::WorkspaceSymbols { generation } => self.workspace_symbols_answer(&p, generation, &value),
             Request::Claude { .. } => {}
         }
     }

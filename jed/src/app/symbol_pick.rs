@@ -59,7 +59,7 @@ impl App {
         (rows, hint)
     }
 
-    fn active_buffer_id(&self) -> Option<BufferId> {
+    pub(super) fn active_buffer_id(&self) -> Option<BufferId> {
         self.group().active_tab().map(|t| t.buffer)
     }
 

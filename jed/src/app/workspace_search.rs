@@ -747,6 +747,7 @@ mod tests {
         match timer {
             FsChanges => app.fs_deadline = Some(tokio::time::Instant::from_std(at)),
             SearchDebounce => app.search_view.edited(at - crate::search_view::DEBOUNCE),
+            WorkspaceSymbols => app.test_arm_workspace_symbols(at),
             Hover => {
                 app.hover.rest = Some(crate::hover::Rest {
                     deadline: at,
@@ -810,7 +811,7 @@ mod tests {
         }
     }
 
-    /// Each of the 20 deadlines, armed alone, wakes `next_timer` with its own tag; with two
+    /// Each of the 21 deadlines, armed alone, wakes `next_timer` with its own tag; with two
     /// armed from different modules the earlier one wins.
     #[tokio::test(flavor = "multi_thread")]
     async fn next_timer_wakes_for_every_deadline_with_its_own_tag() {
@@ -819,9 +820,10 @@ mod tests {
         use super::super::Timer::*;
 
         // `arm`'s match is exhaustive, so a new variant has to be added there; add it here too.
-        const ALL: [super::super::Timer; 20] = [
+        const ALL: [super::super::Timer; 21] = [
             FsChanges,
             SearchDebounce,
+            WorkspaceSymbols,
             Hover,
             TabTip,
             TouchHold,

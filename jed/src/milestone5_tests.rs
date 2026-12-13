@@ -167,6 +167,7 @@ async fn milestone_5_every_command_runs_from_the_palette() {
                 | Command::QuickOpen
                 | Command::GoToLine
                 | Command::GoToSymbol
+                | Command::GoToWorkspaceSymbol
                 | Command::SetLogLevel
                 | Command::OpenToolLog
                 | Command::IndentUsingSpaces

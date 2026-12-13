@@ -13,6 +13,17 @@
 //! - `lang_go_to_symbol_answer_for_an_edited_buffer_is_dropped`: a stale answer is ignored
 //! - `lang_go_to_symbol_without_a_server_or_support_says_so`: a text file, a server without
 //!   `documentSymbol`
+//!
+//! and lang-b (go to symbol in workspace, `#`):
+//!
+//! - `lang_workspace_symbols_list_both_shapes_with_the_file`: `SymbolInformation` and
+//!   `WorkspaceSymbol` rows with icon, name, container and the relative file; Enter opens the
+//!   file at the symbol (or just opens it without a range) and NavBack returns
+//! - `lang_workspace_symbols_rerequest_after_the_debounce_and_cancel_the_older`: typing sends
+//!   one request per rest, the older is cancelled, only the latest answer is shown
+//! - `lang_workspace_symbols_hints`: loading, no provider (a server without the capability), no matches
+//! - `lang_workspace_symbols_failure_and_retry`: a cancelled / content-modified answer is asked again
+//!   after the debounce; a real error shows "Workspace symbols failed"
 
 use std::path::Path;
 use std::sync::Arc;
@@ -43,7 +54,10 @@ struct Env {
 
 async fn env(options: FakeOptions) -> Env {
     let dir = tempfile::tempdir().unwrap();
-    let root = project(dir.path(), &[("a.cpp", &long_file()), ("n.txt", "plain\n")]);
+    let root = project(
+        dir.path(),
+        &[("a.cpp", &long_file()), ("b.cpp", &long_file()), ("n.txt", "plain\n")],
+    );
     let fake = FakeLauncher::new(FakeOptions { utf8: true, ..options });
     let mut app = open_app(&root, fake.clone());
     open_synced(&mut app, &fake, &root.join("a.cpp")).await;
@@ -291,4 +305,268 @@ async fn lang_go_to_symbol_answer_for_an_edited_buffer_is_dropped() {
     let p = e.app.palette.as_ref().unwrap();
     assert!(p.rows.is_empty(), "rows: {:?}", rows(&e.app));
     assert_eq!(p.hint.as_deref(), Some("Loading symbols…"));
+}
+
+fn workspace_item(root: &Path, file: &str, name: &str, container: Option<&str>, at: Option<u32>) -> Value {
+    let uri = crate::lsp::uri::from_path(&root.join(file));
+    let mut location = json!({"uri": uri.as_str()});
+    if let Some(line) = at {
+        location["range"] = rng(line, 4, line, 8);
+    }
+    let mut v = json!({"name": name, "kind": 12, "location": location});
+    if let Some(c) = container {
+        v["containerName"] = json!(c);
+    }
+    v
+}
+
+fn queries(fake: &FakeLauncher) -> Vec<String> {
+    fake.requests("workspace/symbol")
+        .iter()
+        .map(|p| p["query"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn active_path(app: &App) -> std::path::PathBuf {
+    app.active_buffer().unwrap().path.clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_workspace_symbols_list_both_shapes_with_the_file() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    e.fake.respond(
+        "workspace/symbol",
+        json!([
+            workspace_item(&e.root, "b.cpp", "area", Some("impl Shape"), Some(30)),
+            // A `WorkspaceSymbol` that left the range out.
+            {"name": "main", "kind": 12, "location": {"uri": crate::lsp::uri::from_path(&e.root.join("b.cpp")).as_str()}},
+        ]),
+    );
+    let start = cursor(&e.app);
+    e.app.test_execute(Command::GoToWorkspaceSymbol);
+    // Sent on opening, not after a debounce.
+    assert!(e.app.workspace_symbols_deadline().is_none());
+    assert_eq!(e.app.test_workspace_symbols_pending(), 1);
+    assert!(
+        e.app
+            .settle(|a| a.palette.as_ref().is_some_and(|p| p.rows.len() == 2))
+            .await
+    );
+    let p = e.app.palette.as_ref().unwrap();
+    assert_eq!(p.mode(), Mode::WorkspaceSymbols);
+    assert_eq!(
+        rows(&e.app),
+        [
+            ("area".to_string(), "impl Shape  b.cpp".to_string()),
+            ("main".to_string(), "b.cpp".to_string())
+        ]
+    );
+    assert!(p.rows.iter().all(|r| r.icon.is_some()));
+    assert_eq!(queries(&fake), [""], "an empty query is sent at once");
+
+    e.app.test_execute(Command::Palette(P::Accept));
+    assert!(e.app.palette.is_none());
+    let b = e.root.join("b.cpp");
+    assert!(e.app.settle(|a| a.active_buffer().is_some_and(|b2| b2.path == b)).await);
+    assert!(
+        e.app.settle(|a| cursor(a) == line_start(a, 30) + 4).await,
+        "cursor {}",
+        cursor(&e.app)
+    );
+    assert_eq!(active_path(&e.app), b);
+    e.app.test_execute(Command::NavBack);
+    assert_eq!(active_path(&e.app), e.root.join("a.cpp"));
+    assert_eq!(cursor(&e.app), start, "back returns to where the jump began");
+
+    // The second row has no range: the file just opens.
+    e.app.test_execute(Command::GoToWorkspaceSymbol);
+    assert!(
+        e.app
+            .settle(|a| a.palette.as_ref().is_some_and(|p| p.rows.len() == 2))
+            .await
+    );
+    e.app.test_execute(Command::Palette(P::Next));
+    e.app.test_execute(Command::Palette(P::Accept));
+    assert!(e.app.settle(|a| active_path(a) == b).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_workspace_symbols_rerequest_after_the_debounce_and_cancel_the_older() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    e.fake.respond(
+        "workspace/symbol",
+        json!([workspace_item(&e.root, "b.cpp", "first", None, Some(3))]),
+    );
+    e.fake.hold("workspace/symbol", true);
+    e.app.test_execute(Command::GoToWorkspaceSymbol);
+    assert!(e.app.settle(|_| queries(&fake).len() == 1).await);
+
+    // Two keystrokes in a row: nothing is sent until the query rests.
+    e.app.type_text("ab");
+    e.app.pump();
+    assert_eq!(queries(&fake).len(), 1, "debounced");
+    // The request the held answer belongs to is the one that carries it: script before sending.
+    e.fake.respond(
+        "workspace/symbol",
+        json!([workspace_item(&e.root, "b.cpp", "abacus", None, Some(5))]),
+    );
+
+    assert!(e.app.workspace_symbols_deadline().is_some());
+    e.app
+        .test_workspace_symbols_tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert!(
+        e.app.settle(|_| queries(&fake) == ["", "ab"]).await,
+        "{:?}",
+        queries(&fake)
+    );
+    assert!(
+        e.app.settle(|_| !fake.cancelled().is_empty()).await,
+        "the older request is cancelled"
+    );
+    assert!(!e.app.workspace_symbols_current(1) && e.app.workspace_symbols_current(2));
+    assert!(e.app.palette.as_ref().unwrap().rows.is_empty());
+
+    // The latest answer is shown; the next query replaces it.
+    e.app
+        .lsp
+        .server_for(crate::syntax::Language::Cpp)
+        .unwrap()
+        .notify("test/flush", Value::Null);
+    assert!(
+        e.app
+            .settle(|a| a.palette.as_ref().is_some_and(|p| p.rows.len() == 1))
+            .await
+    );
+    assert_eq!(rows(&e.app)[0].0, "abacus");
+    e.app.type_text("c");
+    e.app
+        .test_workspace_symbols_tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert!(e.app.settle(|_| queries(&fake).len() == 3).await);
+    assert_eq!(queries(&fake)[2], "abc");
+    // A late answer to the older request is not shown.
+    e.fake.hold("workspace/symbol", true);
+    e.app.type_text("d");
+    e.app
+        .test_workspace_symbols_tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert_eq!(e.app.test_workspace_symbols_pending(), 1);
+    e.app
+        .test_workspace_symbols_answer(3, &json!([workspace_item(&e.root, "b.cpp", "stale", None, Some(2))]));
+    assert!(
+        e.app.palette.as_ref().unwrap().rows.iter().all(|r| r.label != "stale"),
+        "rows: {:?}",
+        rows(&e.app)
+    );
+    // Closing the palette cancels the request in flight.
+    let before = e.fake.cancelled().len();
+    e.app.test_execute(Command::Palette(P::Close));
+    assert_eq!(e.app.test_workspace_symbols_pending(), 0, "forgotten at once");
+    assert!(e.app.settle(|_| fake.cancelled().len() > before).await);
+    assert!(e.app.workspace_symbols_deadline().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_workspace_symbols_hints() {
+    // Loading, then no matches for an empty answer.
+    let mut e = env(FakeOptions::default()).await;
+    e.fake.respond("workspace/symbol", json!([]));
+    e.fake.hold("workspace/symbol", true);
+    e.app.test_execute(Command::GoToWorkspaceSymbol);
+    assert_eq!(
+        e.app.palette.as_ref().unwrap().hint.as_deref(),
+        Some("Loading symbols…")
+    );
+    e.fake.hold("workspace/symbol", false);
+    e.app
+        .lsp
+        .server_for(crate::syntax::Language::Cpp)
+        .unwrap()
+        .notify("test/flush", Value::Null);
+    assert!(
+        e.app
+            .settle(|a| a.palette.as_ref().unwrap().hint.as_deref() == Some("No matching symbols"))
+            .await,
+        "hint: {:?}",
+        e.app.palette.as_ref().unwrap().hint
+    );
+
+    // A server without the capability.
+    let mut none = env(FakeOptions {
+        no_symbols: true,
+        ..Default::default()
+    })
+    .await;
+    none.app.test_execute(Command::GoToWorkspaceSymbol);
+    let p = none.app.palette.as_ref().unwrap();
+    assert_eq!(p.hint.as_deref(), Some("No workspace symbol provider"));
+    assert!(p.rows.is_empty());
+    assert!(none.fake.requests("workspace/symbol").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_workspace_symbols_failure_and_retry() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    // A server not ready (content modified): asked again after the debounce, no message.
+    e.fake.fail("workspace/symbol", -32801, "content modified");
+    e.app.test_execute(Command::GoToWorkspaceSymbol);
+    assert!(e.app.settle(|_| queries(&fake).len() == 1).await);
+    assert!(
+        e.app.settle(|a| a.workspace_symbols_deadline().is_some()).await,
+        "a retry is armed"
+    );
+    e.fake.respond(
+        "workspace/symbol",
+        json!([workspace_item(&e.root, "b.cpp", "late", None, Some(1))]),
+    );
+    e.fake.unfail("workspace/symbol");
+    e.app
+        .test_workspace_symbols_tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert!(
+        e.app
+            .settle(|a| a.palette.as_ref().is_some_and(|p| p.rows.len() == 1))
+            .await
+    );
+    assert_eq!(queries(&fake), ["", ""]);
+
+    // A real error: the hint says so, and the next edit asks again.
+    e.fake.fail("workspace/symbol", -32603, "boom");
+    e.app.type_text("x");
+    e.app
+        .test_workspace_symbols_tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert!(
+        e.app
+            .settle(|a| a.palette.as_ref().unwrap().hint.as_deref() == Some("Workspace symbols failed"))
+            .await
+    );
+    assert!(e.app.palette.as_ref().unwrap().rows.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_workspace_symbols_retries_are_capped() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    e.fake.fail("workspace/symbol", -32801, "content modified");
+    e.app.test_execute(Command::GoToWorkspaceSymbol);
+    let cap = 5;
+    for sent in 1..=cap + 1 {
+        assert!(e.app.settle(|_| queries(&fake).len() == sent).await, "request {sent}");
+        assert!(
+            e.app
+                .settle(|a| a.workspace_symbols_deadline().is_some()
+                    || a.palette.as_ref().unwrap().hint.as_deref() == Some("Workspace symbols failed"))
+                .await
+        );
+        if e.app.workspace_symbols_deadline().is_none() {
+            break;
+        }
+        e.app
+            .test_workspace_symbols_tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    }
+    assert_eq!(queries(&fake).len(), cap + 1, "the first ask and five retries");
+    assert_eq!(
+        e.app.palette.as_ref().unwrap().hint.as_deref(),
+        Some("Workspace symbols failed")
+    );
 }

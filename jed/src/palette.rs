@@ -92,6 +92,8 @@ pub enum Mode {
     GoToLine,
     /// `@`: the active file's symbols.
     Symbols,
+    /// `#`: the workspace's symbols (`workspace/symbol`).
+    WorkspaceSymbols,
     LogLevel,
     History,
     Tasks,
@@ -108,6 +110,7 @@ pub enum Mode {
 pub const COMMANDS_PREFIX: char = '>';
 pub const LINE_PREFIX: char = ':';
 pub const SYMBOLS_PREFIX: char = '@';
+pub const WORKSPACE_SYMBOLS_PREFIX: char = '#';
 
 /// What accepting a row does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +140,9 @@ pub enum Action {
     /// A symbol of the active file (`Mode::Symbols`): its index in the flat list
     /// (`app.symbol_pick.items`).
     GoToSymbol(usize),
+    /// A symbol of the workspace (`Mode::WorkspaceSymbols`): its index in the last answer
+    /// (`app.workspace_pick`).
+    GoToWorkspaceSymbol(usize),
 }
 
 /// One line in the list. Hits are char indices to highlight.
@@ -211,6 +217,7 @@ impl Palette {
                 Some(COMMANDS_PREFIX) => Mode::Commands,
                 Some(LINE_PREFIX) => Mode::GoToLine,
                 Some(SYMBOLS_PREFIX) => Mode::Symbols,
+                Some(WORKSPACE_SYMBOLS_PREFIX) => Mode::WorkspaceSymbols,
                 _ => Mode::Files,
             },
         }
@@ -219,7 +226,7 @@ impl Palette {
     /// The input without its mode prefix.
     pub fn query(&self) -> &str {
         match self.mode() {
-            Mode::Commands | Mode::GoToLine | Mode::Symbols => &self.field.text[1..],
+            Mode::Commands | Mode::GoToLine | Mode::Symbols | Mode::WorkspaceSymbols => &self.field.text[1..],
             Mode::Files
             | Mode::LogLevel
             | Mode::History
@@ -457,6 +464,48 @@ pub fn symbol_rows(query: &str, symbols: &[crate::symbols::FlatSymbol]) -> Vec<R
         })
         .collect();
     // Stable: equal scores stay in document order.
+    scored.sort_by(|(a, _), (b, _)| b.cmp(a));
+    scored.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Rows for the workspace symbols the server answered for `query`, in its order when `query`
+/// is empty, else the ones that also match it locally first (best first, highlighted), the rest
+/// after (the server's matching is its own). Detail: the container, then the file relative to
+/// `root`. Each row's action is the item's index in `items`.
+pub fn workspace_symbol_rows(query: &str, items: &[crate::symbols::WorkspaceItem], root: &Path) -> Vec<Row> {
+    let pattern = pattern(query);
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut buf = Vec::new();
+    let mut scored: Vec<(Option<u32>, Row)> = items
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mut hits = Vec::new();
+            let score = if query.is_empty() {
+                None
+            } else {
+                pattern.indices(Utf32Str::new(&s.name, &mut buf), &mut matcher, &mut hits)
+            };
+            let file = s.path.strip_prefix(root).unwrap_or(&s.path).to_string_lossy();
+            let detail = match &s.container {
+                Some(c) if !c.is_empty() => format!("{c}  {file}"),
+                _ => file.into_owned(),
+            };
+            (
+                score,
+                Row {
+                    label: s.name.clone(),
+                    label_hits: sorted(hits),
+                    detail,
+                    detail_hits: Vec::new(),
+                    keys: None,
+                    icon: Some(crate::symbols::icon(s.kind)),
+                    action: Action::GoToWorkspaceSymbol(i),
+                },
+            )
+        })
+        .collect();
+    // Stable: equal scores (and the unmatched) keep the server's order.
     scored.sort_by(|(a, _), (b, _)| b.cmp(a));
     scored.into_iter().map(|(_, r)| r).collect()
 }
@@ -939,6 +988,34 @@ mod tests {
         let items = [sym("a_b_c_main", None), sym("main", None)];
         let names: Vec<String> = symbol_rows("main", &items).into_iter().map(|r| r.label).collect();
         assert_eq!(names, ["main", "a_b_c_main"]);
+    }
+
+    #[test]
+    fn hash_prefix_is_workspace_symbols_and_rows_show_container_and_file() {
+        let p = Palette::new(Picker::QuickOpen, "#ma");
+        assert_eq!((p.mode(), p.query()), (Mode::WorkspaceSymbols, "ma"));
+        let item = |name: &str, container: Option<&str>, path: &str| crate::symbols::WorkspaceItem {
+            name: name.into(),
+            kind: lsp_types::SymbolKind::FUNCTION,
+            container: container.map(str::to_string),
+            path: PathBuf::from(path),
+            start: None,
+        };
+        let items = [
+            item("zeta", None, "/w/src/z.rs"),
+            item("a_b_c_main", Some("impl Foo"), "/w/src/a.rs"),
+            item("main", None, "/elsewhere/m.rs"),
+        ];
+        let root = Path::new("/w");
+        let all = workspace_symbol_rows("", &items, root);
+        let details: Vec<&str> = all.iter().map(|r| r.detail.as_str()).collect();
+        assert_eq!(details, ["src/z.rs", "impl Foo  src/a.rs", "/elsewhere/m.rs"]);
+        // Best local match first, the server's other rows kept after.
+        let some = workspace_symbol_rows("main", &items, root);
+        let names: Vec<&str> = some.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(names, ["main", "a_b_c_main", "zeta"]);
+        assert_eq!(some[0].action, Action::GoToWorkspaceSymbol(2));
+        assert!(some[2].label_hits.is_empty());
     }
 
     #[test]

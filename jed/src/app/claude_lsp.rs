@@ -25,11 +25,12 @@ use super::files::{Loaded, OpenRequest};
 use super::ipc::IpcEvent;
 use super::lsp::{Pending, Request};
 use super::{App, AppEvent};
-use crate::buffer::Buffer;
 use crate::buffer::file::LoadError;
-use crate::buffer::pos::{self, ByteIdx, DisplayCol, LspPos};
+use crate::buffer::pos::{self, ByteIdx, DisplayCol, LspPos, PosEncoding};
+use crate::buffer::{Buffer, BufferId};
 use crate::ipc::{LspAsk, Query, Reply, Responder};
 use crate::locations::{self, Location};
+use crate::lsp::ServerId;
 use crate::symbols::{self, Symbol};
 
 /// How long a query waits for its server.
@@ -385,15 +386,10 @@ impl App {
         }
     }
 
-    /// Sends waiting `WorkspaceSymbols` query `n` to the first running server that has the
-    /// feature (the active file's server first). `Ok` with `parked` set while one may still
-    /// start; `Err` for a cause that won't pass.
-    fn claude_lsp_send_workspace(&mut self, n: u64) -> Result<(), String> {
-        let Some(w) = self.claude_lsp.waiting.get(&n) else {
-            return Ok(());
-        };
-        let (buffer, query) = (w.buffer, w.query.as_ref().map_or_else(String::new, |q| q.0.clone()));
-        let preferred = self.lsp.server_of(buffer).map(|(id, ..)| id);
+    /// The running server to ask `workspace/symbol`: `buffer`'s own if it has the feature, else the
+    /// first that does. Shared with quick open's `#` mode.
+    pub(super) fn workspace_symbol_server(&self, buffer: Option<BufferId>) -> Option<(ServerId, PosEncoding)> {
+        let preferred = buffer.and_then(|b| self.lsp.server_of(b)).map(|(id, ..)| id);
         let running = |s: &&crate::lsp::Server| match &s.state {
             crate::lsp::State::Running { capabilities, .. } => supports_workspace_symbols(capabilities),
             _ => false,
@@ -404,10 +400,21 @@ impl App {
             .filter(running)
             .find(|s| Some(s.id) == preferred)
             .or_else(|| servers.iter().find(running));
-        let target = chosen.and_then(|s| match &s.state {
+        chosen.and_then(|s| match &s.state {
             crate::lsp::State::Running { encoding, .. } => Some((s.id, *encoding)),
             _ => None,
-        });
+        })
+    }
+
+    /// Sends waiting `WorkspaceSymbols` query `n` to the first running server that has the
+    /// feature (the active file's server first). `Ok` with `parked` set while one may still
+    /// start; `Err` for a cause that won't pass.
+    fn claude_lsp_send_workspace(&mut self, n: u64) -> Result<(), String> {
+        let Some(w) = self.claude_lsp.waiting.get(&n) else {
+            return Ok(());
+        };
+        let (buffer, query) = (w.buffer, w.query.as_ref().map_or_else(String::new, |q| q.0.clone()));
+        let target = self.workspace_symbol_server(Some(buffer));
         if let Some((id, encoding)) = target {
             let group = self.groups.active;
             let request = Request::Claude { ask: n };

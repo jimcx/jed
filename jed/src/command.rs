@@ -180,6 +180,8 @@ pub enum Command {
     GoToLine,
     /// "Go to Symbol in Editor…": quick open's `@` mode (`symbols.rs`, `app/symbol_pick.rs`).
     GoToSymbol,
+    /// "Go to Symbol in Workspace…": quick open's `#` mode (`app/workspace_symbol_pick.rs`); no key.
+    GoToWorkspaceSymbol,
     ManageWorkspaceTrust,
     OpenLogFile,
     SetLogLevel,
@@ -1280,6 +1282,7 @@ impl Command {
             Command::QuickOpen,
             Command::GoToLine,
             Command::GoToSymbol,
+            Command::GoToWorkspaceSymbol,
             Command::ManageWorkspaceTrust,
             Command::OpenLogFile,
             Command::SetLogLevel,
@@ -1552,6 +1555,7 @@ impl Command {
             Command::QuickOpen => "palette.quickOpen".into(),
             Command::GoToLine => "palette.goToLine".into(),
             Command::GoToSymbol => "palette.goToSymbol".into(),
+            Command::GoToWorkspaceSymbol => "palette.goToWorkspaceSymbol".into(),
             Command::ManageWorkspaceTrust => "workspace.manageTrust".into(),
             Command::OpenLogFile => "log.open".into(),
             Command::SetLogLevel => "log.setLevel".into(),
@@ -2062,6 +2066,7 @@ impl Command {
             Command::QuickOpen => "Go to File…",
             Command::GoToLine => "Go to Line…",
             Command::GoToSymbol => "Go to Symbol in Editor…",
+            Command::GoToWorkspaceSymbol => "Go to Symbol in Workspace…",
             Command::ManageWorkspaceTrust => "Workspaces: Manage Workspace Trust",
             Command::OpenLogFile => "Developer: Open Log File",
             Command::SetLogLevel => "Developer: Set Log Level…",
@@ -2467,6 +2472,7 @@ mod tests {
             Command::QuickOpen => 27,
             Command::GoToLine => 28,
             Command::GoToSymbol => 199,
+            Command::GoToWorkspaceSymbol => 200,
             Command::ManageWorkspaceTrust => 29,
             Command::OpenLogFile => 30,
             Command::SetLogLevel => 31,
@@ -2632,7 +2638,7 @@ mod tests {
             Command::Spell(_) => 149,
         }
     }
-    const VARIANTS: u8 = 200;
+    const VARIANTS: u8 = 201;
 
     #[test]
     fn all_lists_every_variant() {

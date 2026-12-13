@@ -31,12 +31,14 @@ impl App {
     /// Opens (or reopens) the palette with `text` in its input.
     pub(super) fn open_palette(&mut self, picker: Picker, text: &str) {
         self.end_symbol_pick(true);
+        self.end_workspace_pick();
         self.palette = Some(Palette::new(picker, text));
         self.refresh_palette();
     }
 
     pub(super) fn close_palette(&mut self) {
         self.end_symbol_pick(true);
+        self.end_workspace_pick();
         self.palette = None;
         self.file_history.picker = None;
         self.recent.picker = None;
@@ -87,6 +89,9 @@ impl App {
         if mode != Mode::Symbols {
             self.end_symbol_pick(true);
         }
+        if mode != Mode::WorkspaceSymbols {
+            self.end_workspace_pick();
+        }
         let Some(p) = &self.palette else { return };
         let mut hint = None;
         let rows = match mode {
@@ -122,6 +127,11 @@ impl App {
             }
             Mode::Symbols => {
                 let (rows, h) = self.symbol_rows(&query);
+                hint = h;
+                rows
+            }
+            Mode::WorkspaceSymbols => {
+                let (rows, h) = self.workspace_symbol_rows(&query);
                 hint = h;
                 rows
             }
@@ -453,6 +463,8 @@ impl App {
             }
             (Mode::Symbols, Some(Action::GoToSymbol(_))) => self.accept_symbol(),
             (Mode::Symbols, _) => {}
+            (Mode::WorkspaceSymbols, Some(Action::GoToWorkspaceSymbol(i))) => self.accept_workspace_symbol(i),
+            (Mode::WorkspaceSymbols, _) => {}
             (Mode::LogLevel, _) if query.contains('=') => {
                 self.close_palette();
                 self.set_log_filter(query.trim());
@@ -491,7 +503,7 @@ impl App {
                 self.close_palette();
                 self.run_task(&name);
             }
-            (_, Some(Action::GoToSymbol(_))) => {}
+            (_, Some(Action::GoToSymbol(_) | Action::GoToWorkspaceSymbol(_))) => {}
             (_, Some(Action::HexCopyAs(format))) => {
                 self.close_palette();
                 self.hex_copy_as(format);
