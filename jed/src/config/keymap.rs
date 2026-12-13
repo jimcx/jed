@@ -502,6 +502,8 @@ fn defaults(platform: Platform) -> Vec<Binding> {
         // The explorer's F2 renames a file (its own context).
         (KeyCode::F(2), none, Command::RenameSymbol),
         (format_document.0, format_document.1, Command::FormatDocument),
+        // The clangd extension's Alt+O.
+        (KeyCode::Char('o'), alt, Command::SwitchHeaderSource),
         // Ctrl on macOS too, as in VS Code.
         (KeyCode::Char(' '), ctrl, Command::TriggerSuggest),
         (KeyCode::Char('.'), cmd, Command::QuickFix),

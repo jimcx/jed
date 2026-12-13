@@ -17,6 +17,7 @@ linux Editor Alt+C Find(ToggleCase)
 linux Editor Alt+Down MoveLinesDown
 linux Editor Alt+Enter Find(SelectAllMatches)
 linux Editor Alt+F5 NextChange
+linux Editor Alt+O SwitchHeaderSource
 linux Editor Alt+R Find(ToggleRegex)
 linux Editor Alt+Shift+Down CopyLinesDown
 linux Editor Alt+Shift+F5 PreviousChange
@@ -352,6 +353,7 @@ macos Editor Alt+Down MoveLinesDown
 macos Editor Alt+Enter Find(SelectAllMatches)
 macos Editor Alt+F5 NextChange
 macos Editor Alt+Left Move { motion: WordLeft, select: false }
+macos Editor Alt+O SwitchHeaderSource
 macos Editor Alt+Right Move { motion: WordRight, select: false }
 macos Editor Alt+Shift+Down CopyLinesDown
 macos Editor Alt+Shift+F FormatDocument

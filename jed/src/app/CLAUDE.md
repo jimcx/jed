@@ -40,6 +40,7 @@ Summary only: [docs/dev/app.md](../../../docs/dev/app.md) has each submodule in 
 - `locations.rs` — go to definition and references, the Locations list
 - `rename.rs` — rename symbol (F2): prepare, prompt, applying the `WorkspaceEdit` across files (`apply_workspace_edit`, shared with code actions)
 - `format.rs` — format document
+- `switch_header.rs` — Switch Header/Source (Alt+O): clangd's `textDocument/switchSourceHeader`, else the folder searched off-thread (`FileEvent::Counterpart`)
 - `git.rs` — the git status (`app.git`): `refresh_git` off-thread, one at a time, queued and merged; `refresh_git_head` (the cheap branch read at startup), `ensure_status_loaded` (the full walk on demand, or after `STATUS_DEBOUNCE` in the background); what follows a new status
 - `git_history.rs` — the Explorer's "Git History" section: following the active file, pages, keys, opening commits
 - `branch_history.rs` — the Source Control view's COMMITS pane (`app.branch_history`): the branch's commits through `start_history(HistoryList::Branch, …)`; mouse only

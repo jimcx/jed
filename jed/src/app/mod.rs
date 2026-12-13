@@ -70,6 +70,7 @@ mod shell;
 mod side;
 mod spell;
 mod spell_cmd;
+mod switch_header;
 mod syntax;
 pub(crate) mod tab_drag;
 pub(crate) mod tab_tip;
@@ -1758,6 +1759,7 @@ impl App {
             Command::Problems(c) => self.problems_command(c),
             Command::ShowHover => self.show_hover(),
             Command::RevealDefinition => self.go_to_definition(),
+            Command::SwitchHeaderSource => self.switch_header_source(),
             Command::Locations(c) => self.locations_command(c),
             Command::TriggerSuggest => self.trigger_suggest(),
             Command::Suggest(c) => self.suggest_command(c),
@@ -2382,6 +2384,7 @@ impl App {
                     lsp::Request::PrepareRename { .. } => "prepare rename",
                     lsp::Request::Rename { .. } => "rename",
                     lsp::Request::Format => "format",
+                    lsp::Request::SwitchHeader => "switch header",
                     lsp::Request::SemanticTokens { .. } => "semantic tokens",
                     lsp::Request::Diagnostics { .. } => "pull diagnostics",
                     lsp::Request::CodeActions {

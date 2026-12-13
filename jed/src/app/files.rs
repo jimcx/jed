@@ -57,6 +57,11 @@ pub(super) enum FileEvent {
     },
     /// "Reveal in Finder" failed to launch: the message.
     RevealFailed(String),
+    /// Switch Header/Source's folder search for `from`'s counterpart (`app/switch_header.rs`).
+    Counterpart {
+        from: PathBuf,
+        found: Option<PathBuf>,
+    },
 }
 
 /// Where to put the selection in a file being opened.
@@ -136,6 +141,7 @@ impl App {
             FileEvent::Matched => self.files_matched(),
             FileEvent::Walked { generation } => self.files_walked(generation),
             FileEvent::RevealFailed(msg) => self.notify(Level::Warning, msg),
+            FileEvent::Counterpart { from, found } => self.counterpart_found(&from, found),
         }
     }
 

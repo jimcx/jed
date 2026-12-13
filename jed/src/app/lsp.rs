@@ -66,6 +66,9 @@ pub(super) enum Request {
     /// `textDocument/formatting` of the whole document: current like hover / definition (VS Code
     /// cancels formatting when the text or the cursor changes).
     Format,
+    /// clangd's `textDocument/switchSourceHeader` for the active file: no answer (`null`) or an
+    /// error falls back to the folder search (`app/switch_header.rs`).
+    SwitchHeader,
     /// `textDocument/codeAction` for `range`, for the list (Cmd+.), the lightbulb or the hover
     /// (current while its popup is): each purpose its own kind.
     CodeActions {
@@ -533,6 +536,8 @@ impl App {
                     Request::Format => {
                         self.notify(super::Level::Error, format!("Format Document failed: {}", e.message));
                     }
+                    // Not clangd (method not found) or it failed: look in the folder.
+                    Request::SwitchHeader => self.switch_header_fallback(p.buffer),
                     Request::CodeActions { purpose, range } => {
                         self.code_actions_failed(&p, *purpose, *range, &e.message)
                     }
@@ -565,6 +570,7 @@ impl App {
             Request::PrepareRename { word } => self.prepare_rename_answer(&p, &word, &value),
             Request::Rename { old, new } => self.rename_answer(&p, &old, &new, &value),
             Request::Format => self.format_answer(&p, &value),
+            Request::SwitchHeader => self.switch_header_answer(&p, &value),
             Request::CodeActions { purpose, range } => self.code_actions_answer(&p, purpose, range, &value),
             Request::ResolveAction => self.resolve_action_answer(&p, &value),
             Request::ExecuteCommand { .. } => {}

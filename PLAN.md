@@ -395,6 +395,7 @@ More languages without rebuilding jed (the [Syntax plugins](tasks/syntax_plugins
   - Hover
   - Go to definition (F12)
   - Find references (Shift+F12)
+  - Switch Header/Source (Alt+O): clangd's `textDocument/switchSourceHeader`, else a same-stem file of the other kind in the folder
   - Rename symbol (F2)
   - Format document
 - Language features (the [Language features](tasks/lang.md) task):

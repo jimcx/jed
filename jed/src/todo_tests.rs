@@ -156,6 +156,9 @@
 //! - `keyboard_protocol`: the start-up kitty-protocol warning shows in a terminal without the
 //!   protocol and no terminal (jed-gui) shows none; typing reaches the buffer in both.
 //! - `open_order`: the file asked for last stays active when reads finish out of order.
+//! - `switch_header_source`: Switch Header/Source opens the file clangd's
+//!   `textDocument/switchSourceHeader` names; a `null` answer falls back to a same-stem file of
+//!   the other kind in the folder; none there says so.
 
 mod render_whitespace {
     use std::fs;
@@ -16197,5 +16200,69 @@ mod close_tabs_nth {
         assert!(app.prompt.is_none());
         assert_eq!(names(&app), ["a.txt"]);
         assert_eq!(app.group().tabs.len(), 1);
+    }
+}
+
+mod switch_header_source {
+    use std::path::{Path, PathBuf};
+
+    use crate::app::App;
+    use crate::command::Command;
+    use crate::lsp::fake::{FakeLauncher, FakeOptions};
+    use crate::milestone9_tests::{encoding, open, open_app, project};
+    use crate::syntax::Language;
+
+    fn active_path(a: &App) -> Option<PathBuf> {
+        a.active_buffer().map(|b| b.path.clone())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn asks_clangd_then_falls_back_to_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            ("src/a.cpp", "int a;\n"),
+            ("src/a.h", "int b;\n"),
+            ("include/a.hpp", "int c;\n"),
+            ("src/lone.cpp", "int d;\n"),
+        ];
+        let root = project(dir.path(), &files);
+        let fake = FakeLauncher::new(FakeOptions::default());
+        let mut app = open_app(&root, fake.clone());
+        let (cpp, h, hpp) = (root.join("src/a.cpp"), root.join("src/a.h"), root.join("include/a.hpp"));
+        open(&mut app, &cpp);
+        assert!(app.settle(|a| encoding(a, Language::Cpp).is_some()).await);
+
+        // clangd's answer wins over the folder's `a.h`.
+        let uri = crate::lsp::uri::from_path(&hpp);
+        fake.respond("textDocument/switchSourceHeader", serde_json::json!(uri.as_str()));
+        app.test_execute(Command::SwitchHeaderSource);
+        assert!(app.settle(|a| active_path(a).as_deref() == Some(hpp.as_path())).await);
+        let asked = fake.requests("textDocument/switchSourceHeader");
+        assert_eq!(
+            asked[0]["textDocument"]["uri"],
+            crate::lsp::uri::from_path(&cpp).as_str()
+        );
+
+        // No answer: the same stem beside it.
+        fake.respond("textDocument/switchSourceHeader", serde_json::Value::Null);
+        open(&mut app, &cpp);
+        app.test_execute(Command::SwitchHeaderSource);
+        assert!(app.settle(|a| active_path(a).as_deref() == Some(h.as_path())).await);
+        app.test_execute(Command::SwitchHeaderSource);
+        assert!(app.settle(|a| active_path(a).as_deref() == Some(cpp.as_path())).await);
+
+        // Nothing there: a message, the file stays.
+        let lone = root.join("src/lone.cpp");
+        open(&mut app, &lone);
+        app.test_execute(Command::SwitchHeaderSource);
+        let said = |a: &App| a.message.as_ref().map(|m| m.text.clone());
+        let expected = "No matching header or source file for 'lone.cpp'";
+        assert!(
+            app.settle(|a| said(a).as_deref() == Some(expected)).await,
+            "{:?}",
+            said(&app)
+        );
+        assert_eq!(active_path(&app).as_deref(), Some(Path::new(&lone)));
+        app.shutdown_servers().await;
     }
 }

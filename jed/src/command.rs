@@ -229,6 +229,9 @@ pub enum Command {
     RenameSymbol,
     /// Shift+Alt+F (Linux: Ctrl+Shift+I): format the whole file with the language server.
     FormatDocument,
+    /// Alt+O: open the active C / C++ file's header or source (clangd's
+    /// `textDocument/switchSourceHeader`, else a same-stem file in its folder).
+    SwitchHeaderSource,
     /// The active file as it is on disk replaces the buffer's text (one undo step; unsaved
     /// edits too): the changed-on-disk banner's "Reload".
     ReloadFromDisk,
@@ -1297,6 +1300,7 @@ impl Command {
         all.extend(CodeActionCommand::ALL.map(Command::CodeActions));
         all.extend(ContextMenuCommand::ALL.map(Command::ContextMenu));
         all.extend([Command::GoToReferences, Command::RenameSymbol, Command::FormatDocument]);
+        all.push(Command::SwitchHeaderSource);
         all.extend([Command::ReloadFromDisk, Command::KeepMine]);
         all.extend([
             Command::StageHunk,
@@ -1684,6 +1688,7 @@ impl Command {
             Command::GoToReferences => "editor.goToReferences".into(),
             Command::RenameSymbol => "editor.rename".into(),
             Command::FormatDocument => "editor.formatDocument".into(),
+            Command::SwitchHeaderSource => "editor.switchHeaderSource".into(),
             Command::ReloadFromDisk => "file.reloadFromDisk".into(),
             Command::KeepMine => "file.keepMine".into(),
             Command::StageHunk => "git.stageHunk".into(),
@@ -2168,6 +2173,7 @@ impl Command {
             Command::GoToReferences => "Go to References",
             Command::RenameSymbol => "Rename Symbol",
             Command::FormatDocument => "Format Document",
+            Command::SwitchHeaderSource => "Switch Header/Source",
             Command::ReloadFromDisk => "File: Reload from Disk",
             Command::KeepMine => "File: Keep Mine (Overwrite the Changed File)",
             Command::StageHunk => "Git: Stage Change at Cursor",
@@ -2497,6 +2503,7 @@ mod tests {
             Command::GoToReferences => 60,
             Command::RenameSymbol => 61,
             Command::FormatDocument => 62,
+            Command::SwitchHeaderSource => 199,
             Command::ReloadFromDisk => 63,
             Command::KeepMine => 64,
             Command::StageHunk => 65,
