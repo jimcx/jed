@@ -672,6 +672,8 @@ fn defaults(platform: Platform) -> Vec<Binding> {
         (KeyCode::Char(','), cmd | alt, Command::OpenWorkspaceSettings),
         // Ctrl on macOS too, as in VS Code.
         (KeyCode::Char('g'), ctrl, Command::GoToLine),
+        // VS Code's Go to Symbol in Editor.
+        (KeyCode::Char('o'), cmd | shift, Command::GoToSymbol),
         // VS Code's Open Recent: Ctrl on macOS too. Global, so a task tab doesn't get it either.
         (KeyCode::Char('r'), ctrl, Command::OpenRecentWorkspace),
         (KeyCode::F(4), none, Command::Search(S::NextResult)),

@@ -90,6 +90,8 @@ pub enum Mode {
     Commands,
     Files,
     GoToLine,
+    /// `@`: the active file's symbols.
+    Symbols,
     LogLevel,
     History,
     Tasks,
@@ -105,6 +107,7 @@ pub enum Mode {
 
 pub const COMMANDS_PREFIX: char = '>';
 pub const LINE_PREFIX: char = ':';
+pub const SYMBOLS_PREFIX: char = '@';
 
 /// What accepting a row does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +134,9 @@ pub enum Action {
     CompareBuffer(crate::buffer::BufferId),
     /// A format to copy a hex selection in (`Picker::HexCopyAs`).
     HexCopyAs(crate::hex::CopyFormat),
+    /// A symbol of the active file (`Mode::Symbols`): its index in the flat list
+    /// (`app.symbol_pick.items`).
+    GoToSymbol(usize),
 }
 
 /// One line in the list. Hits are char indices to highlight.
@@ -143,6 +149,8 @@ pub struct Row {
     pub detail_hits: Vec<usize>,
     /// Right-aligned key binding.
     pub keys: Option<String>,
+    /// A kind icon before the label (a symbol's) and its theme key.
+    pub icon: Option<(char, &'static str)>,
     pub action: Action,
 }
 
@@ -202,6 +210,7 @@ impl Palette {
             Picker::QuickOpen => match self.field.text.chars().next() {
                 Some(COMMANDS_PREFIX) => Mode::Commands,
                 Some(LINE_PREFIX) => Mode::GoToLine,
+                Some(SYMBOLS_PREFIX) => Mode::Symbols,
                 _ => Mode::Files,
             },
         }
@@ -210,7 +219,7 @@ impl Palette {
     /// The input without its mode prefix.
     pub fn query(&self) -> &str {
         match self.mode() {
-            Mode::Commands | Mode::GoToLine => &self.field.text[1..],
+            Mode::Commands | Mode::GoToLine | Mode::Symbols => &self.field.text[1..],
             Mode::Files
             | Mode::LogLevel
             | Mode::History
@@ -302,6 +311,7 @@ pub fn command_rows(query: &str, commands: &[Command], keys: impl Fn(Command) ->
                     detail: String::new(),
                     detail_hits: Vec::new(),
                     keys: keys(c),
+                    icon: None,
                     action: Action::Run(c),
                 },
             ))
@@ -342,6 +352,7 @@ fn recent_file_row(rel: &Path) -> Row {
             .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
         detail_hits: Vec::new(),
         keys: None,
+        icon: None,
         action: Action::Open(rel.to_path_buf()),
     }
 }
@@ -383,6 +394,7 @@ pub fn size_rows(query: &str, current: usize, configured: usize) -> Vec<Row> {
                 detail: marks.join(", "),
                 detail_hits: Vec::new(),
                 keys: None,
+                icon: None,
                 action: Action::IndentSize(n),
             })
         })
@@ -407,10 +419,46 @@ pub fn copy_as_rows(query: &str, value: bool) -> Vec<Row> {
                 detail: f.example().into(),
                 detail_hits: Vec::new(),
                 keys: None,
+                icon: None,
                 action: Action::HexCopyAs(f),
             })
         })
         .collect()
+}
+
+/// Rows for the symbols matching `query` (by name): document order for an empty query, else best
+/// first. Each row's action is the symbol's index in `symbols`.
+pub fn symbol_rows(query: &str, symbols: &[crate::symbols::FlatSymbol]) -> Vec<Row> {
+    let pattern = pattern(query);
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut buf = Vec::new();
+    let mut scored: Vec<(u32, Row)> = symbols
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let mut hits = Vec::new();
+            let score = if query.is_empty() {
+                0
+            } else {
+                pattern.indices(Utf32Str::new(&s.name, &mut buf), &mut matcher, &mut hits)?
+            };
+            Some((
+                score,
+                Row {
+                    label: s.name.clone(),
+                    label_hits: sorted(hits),
+                    detail: s.container.clone().unwrap_or_default(),
+                    detail_hits: Vec::new(),
+                    keys: None,
+                    icon: Some(crate::symbols::icon(s.kind)),
+                    action: Action::GoToSymbol(i),
+                },
+            ))
+        })
+        .collect();
+    // Stable: equal scores stay in document order.
+    scored.sort_by(|(a, _), (b, _)| b.cmp(a));
+    scored.into_iter().map(|(_, r)| r).collect()
 }
 
 /// Rows for "Change Language Mode": `languages` matching `query` by name or id, in order,
@@ -443,6 +491,7 @@ pub fn language_rows(query: &str, languages: &[Language], current: Language) -> 
                 detail_hits: sorted(detail_hits).into_iter().map(|i| i + 1).collect(),
                 detail,
                 keys: None,
+                icon: None,
                 action: Action::Language(lang),
             })
         })
@@ -484,6 +533,7 @@ pub fn compare_rows(query: &str, texts: &[OpenText]) -> Vec<Row> {
                 detail,
                 detail_hits: Vec::new(),
                 keys: None,
+                icon: None,
                 action: Action::CompareBuffer(t.id),
             })
         })
@@ -511,6 +561,7 @@ pub fn log_level_rows(query: &str, current: Option<&str>) -> Vec<Row> {
                 detail,
                 detail_hits: Vec::new(),
                 keys: None,
+                icon: None,
                 action: Action::SetLogLevel(level),
             })
         })
@@ -542,6 +593,7 @@ pub fn history_rows(query: &str, entries: &[Entry], now: u64) -> Vec<Row> {
                 detail,
                 detail_hits: sorted(detail_hits),
                 keys: None,
+                icon: None,
                 action: Action::History(e.snapshot()),
             })
         })
@@ -579,6 +631,7 @@ pub fn task_rows(query: &str, templates: &[Template]) -> Vec<Row> {
                     detail,
                     detail_hits: sorted(detail_hits),
                     keys: Some(source.to_string()),
+                    icon: None,
                     action: Action::RunTask(t.name.clone()),
                 },
             ))
@@ -619,6 +672,7 @@ pub fn environment_rows(query: &str, environments: &[NamedEnvironment], current:
                 },
                 detail_hits: Vec::new(),
                 keys: source.map(str::to_string),
+                icon: None,
                 action: Action::SelectEnvironment(name),
             })
         })
@@ -651,6 +705,7 @@ pub fn log_rows(query: &str, tools: &[Tool]) -> Vec<Row> {
                     detail: detail.into(),
                     detail_hits: Vec::new(),
                     keys: None,
+                    icon: None,
                     action: Action::OpenLog(tool.clone()),
                 },
             ))
@@ -689,6 +744,7 @@ pub fn recent_rows(query: &str, entries: &[recent::Entry], home: &std::path::Pat
                     detail,
                     detail_hits: sorted(detail_hits),
                     keys: (e.window.is_some() || e.gui_window).then(|| "open".to_string()),
+                    icon: None,
                     action: Action::OpenWorkspace(e.path.clone()),
                 },
             ))
@@ -825,6 +881,7 @@ impl FileMatcher {
                     label,
                     detail,
                     keys: None,
+                    icon: None,
                     action: Action::Open(rel.clone()),
                 }
             })
@@ -857,6 +914,31 @@ mod tests {
         p.field = TextField::new("main.rs".into());
         assert_eq!((p.mode(), p.query()), (Mode::Files, "main.rs"));
         assert_eq!(Palette::new(Picker::LogLevel, ">x").mode(), Mode::LogLevel);
+    }
+
+    #[test]
+    fn at_prefix_is_symbols_and_rows_filter_by_name_in_document_order() {
+        let p = Palette::new(Picker::QuickOpen, "@ma");
+        assert_eq!((p.mode(), p.query()), (Mode::Symbols, "ma"));
+        let sym = |name: &str, container: Option<&str>| crate::symbols::FlatSymbol {
+            name: name.into(),
+            kind: lsp_types::SymbolKind::FUNCTION,
+            container: container.map(str::to_string),
+            start: crate::buffer::pos::LspPos { line: 0, character: 0 },
+        };
+        let items = [sym("zeta", None), sym("main", Some("app")), sym("alpha", None)];
+        let all = symbol_rows("", &items);
+        let names: Vec<&str> = all.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(names, ["zeta", "main", "alpha"]);
+        assert_eq!(all[1].detail, "app");
+        assert_eq!(all[1].action, Action::GoToSymbol(1));
+        let some = symbol_rows("mn", &items);
+        assert_eq!(some.len(), 1);
+        assert_eq!(some[0].label_hits, [0, 3]);
+        // Best match first, not document order: the exact name beats a scattered match.
+        let items = [sym("a_b_c_main", None), sym("main", None)];
+        let names: Vec<String> = symbol_rows("main", &items).into_iter().map(|r| r.label).collect();
+        assert_eq!(names, ["main", "a_b_c_main"]);
     }
 
     #[test]
@@ -1022,6 +1104,7 @@ mod tests {
             detail: rel.parent().unwrap().to_string_lossy().into_owned(),
             detail_hits: Vec::new(),
             keys: None,
+            icon: None,
             action: Action::Open(rel),
         }
     }

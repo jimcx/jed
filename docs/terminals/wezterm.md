@@ -58,7 +58,7 @@ local release = {
   { 'RightArrow', 'CMD|ALT' }, { 'LeftArrow', 'CMD|ALT' },
   { 'RightArrow', 'CMD|CTRL' }, { 'LeftArrow', 'CMD|CTRL' },
   { 'PageUp', 'CMD|SHIFT' }, { 'PageDown', 'CMD|SHIFT' },
-  { 'p', 'CMD|SHIFT' }, { ',', 'CMD' }, { ',', 'CMD|ALT' }, { 'p', 'CMD' },
+  { 'p', 'CMD|SHIFT' }, { 'o', 'CMD|SHIFT' }, { ',', 'CMD' }, { ',', 'CMD|ALT' }, { 'p', 'CMD' },
   { 'j', 'CMD' }, { 'm', 'CMD|SHIFT' },
   { 'u', 'CMD|SHIFT' }, { 't', 'CMD|SHIFT' },
   { 'z', 'CMD|ALT' },

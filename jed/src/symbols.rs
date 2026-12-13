@@ -7,6 +7,8 @@
 //!   symbol of that name whose range contains it, else at the top.
 //! - `workspace` reads `SymbolInformation[]` and `WorkspaceSymbol[]` (whose location may be just a
 //!   `uri`, so `start` is `None`); places in anything but a `file:` URI are skipped.
+//! - `flatten` lists a tree in document order with each symbol's containers, and `icon` gives a
+//!   kind's icon (the completion list's), for the `@` quick open mode.
 //! - Malformed entries are skipped; null or empty answers give nothing.
 
 use std::path::PathBuf;
@@ -186,6 +188,62 @@ pub fn kind_name(kind: SymbolKind) -> &'static str {
     }
 }
 
+/// One row of the "Go to Symbol in Editor" list: a symbol with the names of what holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlatSymbol {
+    pub name: String,
+    pub kind: SymbolKind,
+    /// The holders' names outermost first, joined by ` › ` (`None` at the top level).
+    pub container: Option<String>,
+    /// Where the symbol's name starts (what Enter goes to).
+    pub start: LspPos,
+}
+
+/// The symbol tree in document order (a symbol before its children), each with its container.
+pub fn flatten(symbols: &[Symbol]) -> Vec<FlatSymbol> {
+    fn walk(symbols: &[Symbol], path: &mut Vec<String>, out: &mut Vec<FlatSymbol>) {
+        for s in symbols {
+            out.push(FlatSymbol {
+                name: s.name.clone(),
+                kind: s.kind,
+                container: (!path.is_empty()).then(|| path.join(" › ")),
+                start: s.selection.0,
+            });
+            path.push(s.name.clone());
+            walk(&s.children, path, out);
+            path.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(symbols, &mut Vec::new(), &mut out);
+    out
+}
+
+/// A kind's icon and theme key: the completion list's for the matching completion kind.
+pub fn icon(kind: SymbolKind) -> (char, &'static str) {
+    let completion = match kind {
+        SymbolKind::FILE => 17,
+        SymbolKind::MODULE | SymbolKind::NAMESPACE | SymbolKind::PACKAGE => 9,
+        SymbolKind::CLASS => 7,
+        SymbolKind::METHOD => 2,
+        SymbolKind::PROPERTY => 10,
+        SymbolKind::FIELD => 5,
+        SymbolKind::CONSTRUCTOR => 4,
+        SymbolKind::ENUM => 13,
+        SymbolKind::INTERFACE => 8,
+        SymbolKind::FUNCTION => 3,
+        SymbolKind::VARIABLE => 6,
+        SymbolKind::CONSTANT => 21,
+        SymbolKind::ENUM_MEMBER => 20,
+        SymbolKind::STRUCT => 22,
+        SymbolKind::EVENT => 23,
+        SymbolKind::OPERATOR => 24,
+        SymbolKind::TYPE_PARAMETER => 25,
+        _ => 12,
+    };
+    crate::completion::icon(Some(completion))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -261,6 +319,38 @@ mod tests {
         assert_eq!(got[1].children.len(), 1);
         assert_eq!(got[1].children[0].name, "late");
         assert_eq!(got.iter().map(Symbol::count).sum::<usize>(), 6);
+    }
+
+    #[test]
+    fn flatten_lists_in_document_order_with_containers() {
+        let answer = json!([
+            {"name": "m", "kind": 2, "range": r(0, 0, 9, 1), "selectionRange": r(0, 4, 0, 5), "children": [
+                {"name": "impl Foo", "kind": 5, "range": r(1, 0, 5, 1), "selectionRange": r(1, 0, 1, 8), "children": [
+                    {"name": "bar", "kind": 6, "range": r(2, 4, 3, 5), "selectionRange": r(2, 7, 2, 10)}
+                ]}
+            ]},
+            {"name": "run", "kind": 12, "range": r(11, 0, 13, 1)}
+        ]);
+        let flat = flatten(&document(&answer));
+        let rows: Vec<(&str, Option<&str>)> = flat.iter().map(|f| (f.name.as_str(), f.container.as_deref())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("m", None),
+                ("impl Foo", Some("m")),
+                ("bar", Some("m › impl Foo")),
+                ("run", None)
+            ]
+        );
+        assert_eq!(flat[2].start, LspPos { line: 2, character: 7 });
+        assert_eq!(flat[2].kind, SymbolKind::METHOD);
+    }
+
+    #[test]
+    fn icons_follow_the_completion_kinds() {
+        assert_eq!(icon(SymbolKind::FUNCTION), crate::completion::icon(Some(3)));
+        assert_eq!(icon(SymbolKind::STRUCT), crate::completion::icon(Some(22)));
+        assert_eq!(icon(SymbolKind::BOOLEAN), crate::completion::icon(Some(12)));
     }
 
     #[test]

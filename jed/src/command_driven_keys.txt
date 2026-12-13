@@ -314,6 +314,7 @@ linux global Ctrl+Shift+G FocusScm
 linux global Ctrl+Shift+H Search(ReplaceInFiles)
 linux global Ctrl+Shift+M ToggleProblems
 linux global Ctrl+Shift+N NewWindow
+linux global Ctrl+Shift+O GoToSymbol
 linux global Ctrl+Shift+P ShowCommands
 linux global Ctrl+Shift+PageDown MoveTabRight
 linux global Ctrl+Shift+PageUp MoveTabLeft
@@ -649,6 +650,7 @@ macos global Cmd+Shift+F FindInFiles
 macos global Cmd+Shift+H Search(ReplaceInFiles)
 macos global Cmd+Shift+M ToggleProblems
 macos global Cmd+Shift+N NewWindow
+macos global Cmd+Shift+O GoToSymbol
 macos global Cmd+Shift+P ShowCommands
 macos global Cmd+Shift+PageDown MoveTabRight
 macos global Cmd+Shift+PageUp MoveTabLeft

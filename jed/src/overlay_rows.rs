@@ -115,6 +115,8 @@ pub struct PaletteRowView {
     pub label: Vec<LabelRun>,
     pub detail: Vec<LabelRun>,
     pub keys: Option<String>,
+    /// A kind icon before the label and its theme key (a symbol's).
+    pub icon: Option<(char, &'static str)>,
     pub selected: bool,
 }
 
@@ -146,6 +148,7 @@ pub fn palette_view(p: &mut Palette, max_rows: u16, frac: f32) -> PaletteView {
             label: runs(&r.label, &r.label_hits),
             detail: runs(&r.detail, &r.detail_hits),
             keys: r.keys.clone(),
+            icon: r.icon,
             selected: index == p.selected,
         })
         .collect();

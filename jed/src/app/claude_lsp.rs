@@ -188,7 +188,7 @@ fn supports_references(caps: &ServerCapabilities) -> bool {
         .is_some_and(|d| !matches!(d, OneOf::Left(false)))
 }
 
-fn supports_document_symbols(caps: &ServerCapabilities) -> bool {
+pub(super) fn supports_document_symbols(caps: &ServerCapabilities) -> bool {
     caps.document_symbol_provider
         .as_ref()
         .is_some_and(|d| !matches!(d, OneOf::Left(false)))

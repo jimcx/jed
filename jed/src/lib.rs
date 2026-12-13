@@ -146,6 +146,8 @@ mod keys_tests;
 mod kitty_keys_passthrough_tests;
 #[cfg(test)]
 mod kitty_recent_tests;
+#[cfg(test)]
+mod lang_tests;
 mod layout;
 mod lines;
 mod locations;

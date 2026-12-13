@@ -101,6 +101,7 @@ bindings = [
   { key = "PageUp", mods = "Command|Shift", action = "ReceiveChar" },
   { key = "PageDown", mods = "Command|Shift", action = "ReceiveChar" },
   { key = "P", mods = "Command|Shift", action = "ReceiveChar" },
+  { key = "O", mods = "Command|Shift", action = "ReceiveChar" },
   { key = "Comma", mods = "Command", action = "ReceiveChar" },
   { key = "Comma", mods = "Command|Alt", action = "ReceiveChar" },
   { key = "P", mods = "Command", action = "ReceiveChar" },

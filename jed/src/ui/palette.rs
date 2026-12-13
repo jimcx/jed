@@ -79,6 +79,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) -> Option<PaletteHit> {
 
         let keys_w = row.keys.as_ref().map_or(0, |k| k.width() + 1);
         let mut spans = vec![Span::styled(" ", row_base)];
+        if let Some((glyph, key)) = row.icon {
+            spans.push(Span::styled(format!("{glyph} "), row_base.patch(theme.get(key))));
+        }
         spans.extend(highlighted(&row.label, &row.label_hits, row_base, row_base.patch(hl)));
         if !row.detail.is_empty() {
             let detail_base = row_base.patch(theme.get("palette.detail"));

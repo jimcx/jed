@@ -178,6 +178,8 @@ pub enum Command {
     /// Quick open a file (fuzzy).
     QuickOpen,
     GoToLine,
+    /// "Go to Symbol in Editor…": quick open's `@` mode (`symbols.rs`, `app/symbol_pick.rs`).
+    GoToSymbol,
     ManageWorkspaceTrust,
     OpenLogFile,
     SetLogLevel,
@@ -1277,6 +1279,7 @@ impl Command {
             Command::CheatSheet,
             Command::QuickOpen,
             Command::GoToLine,
+            Command::GoToSymbol,
             Command::ManageWorkspaceTrust,
             Command::OpenLogFile,
             Command::SetLogLevel,
@@ -1548,6 +1551,7 @@ impl Command {
             Command::CheatSheet => "help.cheatSheet".into(),
             Command::QuickOpen => "palette.quickOpen".into(),
             Command::GoToLine => "palette.goToLine".into(),
+            Command::GoToSymbol => "palette.goToSymbol".into(),
             Command::ManageWorkspaceTrust => "workspace.manageTrust".into(),
             Command::OpenLogFile => "log.open".into(),
             Command::SetLogLevel => "log.setLevel".into(),
@@ -2057,6 +2061,7 @@ impl Command {
             Command::CheatSheet => "Help: Keyboard Cheat Sheet",
             Command::QuickOpen => "Go to File…",
             Command::GoToLine => "Go to Line…",
+            Command::GoToSymbol => "Go to Symbol in Editor…",
             Command::ManageWorkspaceTrust => "Workspaces: Manage Workspace Trust",
             Command::OpenLogFile => "Developer: Open Log File",
             Command::SetLogLevel => "Developer: Set Log Level…",
@@ -2461,6 +2466,7 @@ mod tests {
             Command::CheatSheet => 113,
             Command::QuickOpen => 27,
             Command::GoToLine => 28,
+            Command::GoToSymbol => 199,
             Command::ManageWorkspaceTrust => 29,
             Command::OpenLogFile => 30,
             Command::SetLogLevel => 31,
@@ -2626,7 +2632,7 @@ mod tests {
             Command::Spell(_) => 149,
         }
     }
-    const VARIANTS: u8 = 199;
+    const VARIANTS: u8 = 200;
 
     #[test]
     fn all_lists_every_variant() {

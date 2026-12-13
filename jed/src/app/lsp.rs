@@ -95,6 +95,9 @@ pub(super) enum Request {
         version: i32,
         trigger: super::diagnostics_pull::Trigger,
     },
+    /// `textDocument/documentSymbol` for quick open's `@` mode (`app/symbol_pick.rs`): current
+    /// while that list waits for it, whatever the cursor does.
+    DocumentSymbols,
     /// A query for Claude (`app/claude_lsp.rs`): `ask` numbers the waiting `Responder`. Never
     /// cancelled by the cursor, a tab switch or a newer request (several run at once); an edit,
     /// the deadline or the connection closing cancels it, and each of those answers the responder.
@@ -452,6 +455,7 @@ impl App {
                 ..
             } => return self.buffers.get(p.buffer).is_some_and(|b| b.revision() == *revision),
             Request::ExecuteCommand { .. } => return true,
+            Request::DocumentSymbols => return self.symbols_request_current(p.buffer, p.revision),
             // Its own checks (`claude_lsp_check`): they answer the responder.
             Request::Claude { .. } => return true,
             Request::SemanticTokens { buffer, .. } | Request::Diagnostics { buffer, .. } => {
@@ -509,6 +513,9 @@ impl App {
                     if let Request::Diagnostics { buffer, .. } = p.request {
                         self.pull_retry(buffer);
                     }
+                    if p.request == Request::DocumentSymbols {
+                        self.symbols_failed();
+                    }
                     return;
                 }
                 match &p.request {
@@ -550,6 +557,7 @@ impl App {
                     }
                     Request::SemanticTokens { buffer, .. } => self.semantic_failed(*buffer),
                     Request::Diagnostics { .. } => tracing::debug!("pull diagnostics failed"),
+                    Request::DocumentSymbols => self.symbols_failed(),
                     Request::Claude { .. } => {}
                     _ => {}
                 }
@@ -576,6 +584,7 @@ impl App {
             Request::ExecuteCommand { .. } => {}
             Request::SemanticTokens { version, .. } => self.semantic_answer(&p, version, &value),
             Request::Diagnostics { version, trigger, .. } => self.pull_answer(&p, version, trigger, value),
+            Request::DocumentSymbols => self.symbols_answer(&p, &value),
             Request::Claude { .. } => {}
         }
     }

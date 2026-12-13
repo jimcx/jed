@@ -71,6 +71,7 @@ mod side;
 mod spell;
 mod spell_cmd;
 mod switch_header;
+mod symbol_pick;
 mod syntax;
 pub(crate) mod tab_drag;
 pub(crate) mod tab_tip;
@@ -559,6 +560,8 @@ pub struct App {
     /// `find_definition` / `find_references` / `get_hover` calls waiting for a language server
     /// (`claude_lsp`).
     claude_lsp: claude_lsp::State,
+    /// "Go to Symbol in Editor" while quick open's `@` mode is up (`symbol_pick`).
+    symbol_pick: Option<symbol_pick::SymbolPick>,
     /// When the user last did something, for stopping idle language servers (`app/lsp.rs`).
     lsp_idle: lsp::IdleClock,
     /// The Explorer view's "Git History" section: the active file's commits and the section's
@@ -799,6 +802,7 @@ impl App {
             suggest: None,
             claude_apply: None,
             claude_lsp: Default::default(),
+            symbol_pick: None,
             lsp_idle: Default::default(),
             git_history: Default::default(),
             branch_history: {
@@ -1630,7 +1634,11 @@ impl App {
         if self.palette.is_some()
             && !matches!(
                 cmd,
-                Command::Palette(_) | Command::ShowCommands | Command::QuickOpen | Command::GoToLine
+                Command::Palette(_)
+                    | Command::ShowCommands
+                    | Command::QuickOpen
+                    | Command::GoToLine
+                    | Command::GoToSymbol
             )
         {
             self.close_palette();
@@ -1740,6 +1748,7 @@ impl App {
             Command::KeyboardShortcuts => self.toggle_keyboard_shortcuts(),
             Command::QuickOpen => self.open_palette(Picker::QuickOpen, ""),
             Command::GoToLine => self.open_palette(Picker::QuickOpen, ":"),
+            Command::GoToSymbol => self.open_palette(Picker::QuickOpen, "@"),
             Command::SetLogLevel => self.open_palette(Picker::LogLevel, ""),
             Command::ManageWorkspaceTrust => self.manage_trust(),
             Command::OpenLogFile => self.open_log_file(),
@@ -2401,6 +2410,7 @@ impl App {
                     } => "hover fixes",
                     lsp::Request::ResolveAction => "resolve action",
                     lsp::Request::ExecuteCommand { .. } => "execute command",
+                    lsp::Request::DocumentSymbols => "document symbols",
                     lsp::Request::Claude { .. } => "claude query",
                 };
                 (kind, p.at.0)

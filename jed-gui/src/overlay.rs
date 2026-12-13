@@ -412,6 +412,15 @@ pub fn palette(
             .overflow_hidden()
             .whitespace_nowrap()
             .items_center();
+        if let Some((glyph, key)) = row.icon {
+            let icon: &[&str] = if row.selected {
+                &["dialog", "list.active", key]
+            } else {
+                &["dialog", key]
+            };
+            left = left
+                .child(painted(div().flex_none().whitespace_nowrap(), colors(theme, icon)).child(format!("{glyph} ")));
+        }
         left = left.child(runs(theme, &row.label, plain, hit));
         if !row.detail.is_empty() {
             let gap = painted(div().flex_none().whitespace_nowrap(), colors(theme, detail)).child("  ");

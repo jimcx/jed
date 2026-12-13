@@ -30,11 +30,13 @@ const FILES_POLL: Duration = Duration::from_millis(10);
 impl App {
     /// Opens (or reopens) the palette with `text` in its input.
     pub(super) fn open_palette(&mut self, picker: Picker, text: &str) {
+        self.end_symbol_pick(true);
         self.palette = Some(Palette::new(picker, text));
         self.refresh_palette();
     }
 
     pub(super) fn close_palette(&mut self) {
+        self.end_symbol_pick(true);
         self.palette = None;
         self.file_history.picker = None;
         self.recent.picker = None;
@@ -53,6 +55,9 @@ impl App {
             P::PageUp => p.move_selection(-page),
             P::Accept => self.accept_palette(),
             P::Close => self.close_palette(),
+        }
+        if matches!(cmd, P::Next | P::Previous | P::PageDown | P::PageUp) {
+            self.preview_symbol();
         }
     }
 
@@ -79,6 +84,10 @@ impl App {
     pub(super) fn refresh_palette(&mut self) {
         let Some(p) = &self.palette else { return };
         let (mode, query) = (p.mode(), p.query().to_string());
+        if mode != Mode::Symbols {
+            self.end_symbol_pick(true);
+        }
+        let Some(p) = &self.palette else { return };
         let mut hint = None;
         let rows = match mode {
             Mode::Commands => {
@@ -110,6 +119,11 @@ impl App {
             Mode::GoToLine => {
                 hint = Some(self.line_hint(&query));
                 Vec::new()
+            }
+            Mode::Symbols => {
+                let (rows, h) = self.symbol_rows(&query);
+                hint = h;
+                rows
             }
             Mode::History => match &self.file_history.picker {
                 Some(h) => {
@@ -240,6 +254,9 @@ impl App {
             {
                 p.select(i);
             }
+        }
+        if mode == Mode::Symbols {
+            self.preview_symbol();
         }
         self.update_files_hint();
     }
@@ -434,6 +451,8 @@ impl App {
                 self.close_palette();
                 self.go_to_line(line, col.unwrap_or(1));
             }
+            (Mode::Symbols, Some(Action::GoToSymbol(_))) => self.accept_symbol(),
+            (Mode::Symbols, _) => {}
             (Mode::LogLevel, _) if query.contains('=') => {
                 self.close_palette();
                 self.set_log_filter(query.trim());
@@ -472,6 +491,7 @@ impl App {
                 self.close_palette();
                 self.run_task(&name);
             }
+            (_, Some(Action::GoToSymbol(_))) => {}
             (_, Some(Action::HexCopyAs(format))) => {
                 self.close_palette();
                 self.hex_copy_as(format);
