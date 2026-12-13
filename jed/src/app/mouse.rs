@@ -981,7 +981,8 @@ impl App {
         // Shift + the vertical wheel scrolls a text tab sideways (VS Code); every list keeps
         // scrolling vertically.
         if let PointerKind::Wheel { x, y, .. } = a.kind {
-            let sideways = x == 0.0 && a.shift() && matches!(target, MouseTarget::Editor(_));
+            let sideways =
+                x == 0.0 && a.shift() && matches!(target, MouseTarget::Editor(_) | MouseTarget::StickyLine(..));
             let (dx, dy) = if sideways { (self.shift_columns(y), 0.0) } else { (x, y) };
             self.scroll_by(&target, dx, dy);
             return;
@@ -1170,6 +1171,7 @@ impl App {
         if cols != 0 {
             match target {
                 MouseTarget::Editor(e) => self.scroll_group_columns(e.group, cols),
+                MouseTarget::StickyLine(g, _) => self.scroll_group_columns(*g, cols),
                 // Both of a group's bars scroll the tab underneath, so a sideways wheel over
                 // either scrolls its columns, as over the editor.
                 MouseTarget::ScrollBar(bar) => match bar.target {

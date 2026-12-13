@@ -103,15 +103,39 @@ impl App {
             scroll,
         };
         self.symbol_pick = None;
-        let sent = self.send_doc_request(
-            (group, buffer, at),
+        pick.unavailable = !self.send_symbols_request((group, buffer, at));
+        self.symbol_pick = Some(pick);
+    }
+
+    fn send_symbols_request(&mut self, target: (crate::layout::GroupId, BufferId, ByteIdx)) -> bool {
+        self.send_doc_request(
+            target,
             "textDocument/documentSymbol",
             super::claude_lsp::supports_document_symbols,
             Request::DocumentSymbols,
             Value::Null,
-        );
-        pick.unavailable = !sent;
-        self.symbol_pick = Some(pick);
+        )
+    }
+
+    /// A pending `documentSymbol` request of `buffer` was dropped as stale (the text changed
+    /// while it was in flight): the open list still waiting for it asks again.
+    pub(super) fn symbols_rerequest(&mut self, buffer: BufferId) {
+        if self.palette.is_none()
+            || !self
+                .symbol_pick
+                .as_ref()
+                .is_some_and(|k| k.items.is_none() && k.buffer == buffer)
+        {
+            return;
+        }
+        let Some(target) = self.lsp_target().filter(|t| t.1 == buffer) else {
+            return;
+        };
+        let sent = self.send_symbols_request(target);
+        if let Some(pick) = &mut self.symbol_pick {
+            pick.unavailable = !sent;
+        }
+        self.refresh_palette();
     }
 
     /// Whether an answer for `buffer` at `revision` is the one the open list waits for.

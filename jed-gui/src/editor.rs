@@ -1798,7 +1798,7 @@ fn lay_crumbs(theme: &jed::gui::Theme, row: &jed::gui::BreadcrumbsRow) -> LaidCr
                 icon: p.item.icon.map(|(g, key)| (g, base.patch(theme.neutral(key)))),
                 text: clip_cells(&p.item.text, usize::from(p.width).saturating_sub(icon_cells)),
                 style: if i == last { focus } else { base },
-                separator: i < last,
+                separator: i < last && p.x + p.width + jed::gui::BREADCRUMB_SEP <= row.view.width,
             }
         })
         .collect();

@@ -1935,7 +1935,9 @@ impl App {
             Command::RestartServer => self.restart_server(),
             Command::RebuildSyntaxPlugins => self.rebuild_grammars(),
             // Esc in the editor closes the find widget before it drops cursors (VS Code).
-            Command::CancelSelection if self.signature_shown() && self.ui.focus == Focus::Editor => {
+            Command::CancelSelection
+                if (self.signature_shown() || self.signature_asking()) && self.ui.focus == Focus::Editor =>
+            {
                 self.close_signature()
             }
             Command::CancelSelection if self.find.visible && self.ui.focus == Focus::Editor => self.close_find(),

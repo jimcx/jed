@@ -75,6 +75,17 @@
 //! - `lang_sticky_gui_rows_hits_and_hidden_cursor`: `App::group_layout`'s `EditorRows::sticky`,
 //!   `GroupHits::sticky` and the click through `group_content_target`; the cursor under the stack
 //!   is not drawn
+//!
+//! and lang-f (gaps and the done-when against the real servers):
+//!
+//! - `lang_go_to_symbol_stale_answer_is_asked_again`, `lang_signature_esc_while_the_first_request_is_in_flight_cancels_it`,
+//!   `lang_sticky_shift_wheel_over_the_stack_scrolls_sideways`: the three gaps (the fourth, the GUI
+//!   crumb separator, is jed-gui's paint)
+//! - `lang_done_when_rust_analyzer`, `lang_done_when_clangd`: the task's done-when against the real
+//!   servers on a small project (skipped with a note where the server is absent): `@` lists the
+//!   items with containers, a preview and Esc, Enter jumps; `#` finds a struct in another file;
+//!   typing `add(` shows the signature and the active parameter moves on `,` and closes on `)`;
+//!   the breadcrumbs follow the cursor
 
 use std::path::Path;
 use std::sync::Arc;
@@ -356,6 +367,47 @@ async fn lang_go_to_symbol_answer_for_an_edited_buffer_is_dropped() {
     let p = e.app.palette.as_ref().unwrap();
     assert!(p.rows.is_empty(), "rows: {:?}", rows(&e.app));
     assert_eq!(p.hint.as_deref(), Some("Loading symbols…"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_go_to_symbol_stale_answer_is_asked_again() {
+    use crate::buffer::change::ChangeSet;
+    use crate::buffer::pos::ByteIdx;
+    use crate::buffer::undo::EditKind;
+    let mut e = env(FakeOptions::default()).await;
+    e.fake.respond("textDocument/documentSymbol", tree());
+    e.fake.hold("textDocument/documentSymbol", true);
+    e.app.test_execute(Command::GoToSymbol);
+    assert!(
+        e.app
+            .settle(|_| !e.fake.requests("textDocument/documentSymbol").is_empty())
+            .await
+    );
+    let id = e.app.group().active_tab().unwrap().buffer;
+    {
+        let buf = e.app.buffers.get_mut(id).unwrap();
+        let mut set = ChangeSet::with_capacity(1, 1);
+        set.push(ByteIdx(0), ByteIdx(0), "\n");
+        let sels = crate::selection::Selections::single(crate::selection::Selection::cursor(ByteIdx(0)));
+        buf.edit(set, sels.clone(), sels, EditKind::Other);
+    }
+    e.fake.hold("textDocument/documentSymbol", false);
+    e.app
+        .lsp
+        .server_for(crate::syntax::Language::Cpp)
+        .unwrap()
+        .notify("test/flush", Value::Null);
+    // The first answer is for the old text and dropped; the list asks again and shows the second.
+    assert!(
+        e.app
+            .settle(|a| a.palette.as_ref().is_some_and(|p| p.rows.len() == 3))
+            .await,
+        "rows {:?}, hint {:?}, requests {}",
+        rows(&e.app),
+        e.app.palette.as_ref().map(|p| p.hint.clone()),
+        e.fake.requests("textDocument/documentSymbol").len()
+    );
+    assert!(e.fake.requests("textDocument/documentSymbol").len() >= 2);
 }
 
 fn workspace_item(root: &Path, file: &str, name: &str, container: Option<&str>, at: Option<u32>) -> Value {
@@ -737,6 +789,32 @@ async fn lang_signature_typing_a_call_shows_it_and_follows_the_parameter() {
     e.app.type_text(")");
     assert!(e.app.settle(|a| popup(a).is_none()).await);
     assert!(find_cell(&screen(&mut e.app), "foo(int alpha").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_signature_esc_while_the_first_request_is_in_flight_cancels_it() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    fake.respond("textDocument/signatureHelp", signature_answer(0));
+    fake.hold("textDocument/signatureHelp", true);
+    at_line(&mut e.app, 5);
+    e.app.type_text("foo(");
+    assert!(
+        e.app
+            .settle(|_| !fake.requests("textDocument/signatureHelp").is_empty())
+            .await
+    );
+    assert!(popup(&e.app).is_none(), "still in flight");
+    e.app.test_execute(Command::CancelSelection);
+    fake.hold("textDocument/signatureHelp", false);
+    e.app
+        .lsp
+        .server_for(crate::syntax::Language::Cpp)
+        .unwrap()
+        .notify("test/flush", Value::Null);
+    let until = tokio::time::Instant::now() + std::time::Duration::from_millis(400);
+    e.app.settle(|_| tokio::time::Instant::now() >= until).await;
+    assert!(popup(&e.app).is_none(), "the answer found nobody waiting");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1685,4 +1763,361 @@ async fn lang_sticky_gui_rows_hits_and_hidden_cursor() {
     at_line(&mut e.app, 25);
     let (rows, _) = rows_of(&mut e.app);
     assert!(rows.cursor.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_sticky_shift_wheel_over_the_stack_scrolls_sideways() {
+    use crossterm::event::{KeyModifiers as M, MouseEventKind as Mouse};
+    let wide = format!("        let v30 = \"{}\";\n", "x".repeat(300));
+    let text = sticky_rust().replace("        let v30 = 30;\n", &wide);
+    let mut e = sticky_env_with(&text).await;
+    e.app.settings.sticky_scroll = true;
+    let _ = screen(&mut e.app);
+    scroll_to(&mut e.app, 20);
+    let term = screen(&mut e.app);
+    let (_, y0) = find_cell(&term, "impl Foo {").expect("pinned");
+    let left = |app: &App| app.group().active_tab().unwrap().view.left_col;
+    assert_eq!(left(&e.app), 0);
+    e.app.mouse_with(Mouse::ScrollDown, 60, y0, M::SHIFT);
+    assert!(left(&e.app) > 0, "scrolled sideways");
+    assert_eq!(top(&e.app), 20, "and not down");
+}
+
+// ---- lang-f: the done-when against the real servers ----
+
+/// What a real-server run opens and expects (see `real_done_when`).
+struct Real {
+    process: &'static str,
+    /// `(path, text)`; the first is the main file (under `src/`).
+    files: Vec<(&'static str, String)>,
+    /// Row of the `@` list jumped to with Enter, the container its detail shows (if any) and the
+    /// text its declaration starts with in the main file (the cursor lands on the name in it).
+    jump: (&'static str, Option<&'static str>, &'static str),
+    /// `#` query, the struct's row label and the file it is in.
+    workspace: (&'static str, &'static str),
+    /// The text typed to open the call, and the two parameters shown in turn.
+    call: (&'static str, &'static str, &'static str),
+    /// A marker line in the main file, after which an empty line is where the call is typed.
+    call_after: &'static str,
+    /// The cursor in a symbol (a substring of the main text) and the crumbs shown for it.
+    crumbs: (&'static str, Vec<&'static str>),
+}
+
+/// Asks (`ask`) and settles a few seconds, until `done` or `secs` pass: a server answers nothing
+/// (or content-modified) while it loads.
+async fn retry(app: &mut App, secs: u64, mut ask: impl FnMut(&mut App), done: impl Fn(&App) -> bool) -> bool {
+    let t = std::time::Instant::now();
+    loop {
+        ask(app);
+        if crate::milestone9_tests::settle_for(app, 3, &done).await {
+            return true;
+        }
+        if t.elapsed() >= std::time::Duration::from_secs(secs) {
+            return false;
+        }
+    }
+}
+
+fn has_row(app: &App, label: &str) -> bool {
+    app.palette
+        .as_ref()
+        .is_some_and(|p| p.rows.iter().any(|r| r.label == label))
+}
+
+async fn real_done_when(app_setup: impl FnOnce(&mut App, &Path), spec: Real) {
+    use crate::lsp::ProcessLauncher;
+    use crate::milestone9_tests::{put_cursor, real_server_lock, settle_for};
+    let _one_at_a_time = real_server_lock(spec.process).await;
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<(&str, &str)> = spec.files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let root = project(dir.path(), &files);
+    let mut app = open_app(&root, Arc::new(ProcessLauncher));
+    app_setup(&mut app, &root);
+    let main = root.join(spec.files[0].0);
+    let text = spec.files[0].1.clone();
+    let label = spec.process;
+    crate::milestone9_tests::open(&mut app, &main);
+    let language = app.active_buffer().unwrap().syntax.language();
+    assert!(
+        settle_for(&mut app, 60, |a| crate::milestone9_tests::encoding(a, language)
+            .is_some())
+        .await,
+        "{label} initialized ({language:?}); message {:?}",
+        app.message.as_ref().map(|m| &m.text)
+    );
+    let view = &mut app.group_mut().active_tab_mut().unwrap().view;
+    (view.height, view.width) = (10, 100);
+    let at_of = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} in the main file"))
+    };
+
+    // `@`: the file's items, asked until the server has read it.
+    let (name, container, decl) = spec.jump;
+    let listed = retry(
+        &mut app,
+        180,
+        |a| {
+            a.test_execute(Command::Palette(P::Close));
+            a.test_execute(Command::GoToSymbol);
+        },
+        |a| has_row(a, name),
+    )
+    .await;
+    assert!(
+        listed,
+        "{label} lists {name}: {:?}; hint {:?}",
+        app.palette.as_ref().map(|_| rows(&app)),
+        app.palette.as_ref().map(|p| p.hint.clone())
+    );
+    let all = rows(&app);
+    if let Some(c) = container {
+        let row = all.iter().find(|r| r.0 == name).unwrap();
+        assert!(row.1.contains(c), "{label}: {name}'s container: {all:?}");
+    }
+    assert!(
+        app.palette.as_ref().unwrap().rows.iter().all(|r| r.icon.is_some()),
+        "{label}: kind icons"
+    );
+
+    // Moving the selection previews the place; Esc goes back.
+    let (start, cursor_before) = (top(&app), cursor(&app));
+    for _ in 1..all.len() {
+        app.test_execute(Command::Palette(P::Next));
+    }
+    assert_ne!(top(&app), start, "{label}: the preview scrolled");
+    assert_eq!(cursor(&app), cursor_before, "{label}: the preview leaves the cursor");
+    app.test_execute(Command::Palette(P::Close));
+    assert_eq!(
+        (top(&app), cursor(&app)),
+        (start, cursor_before),
+        "{label}: Esc restores"
+    );
+
+    // Enter jumps (the list is typed down to the one row).
+    app.test_execute(Command::GoToSymbol);
+    assert!(
+        settle_for(&mut app, 30, |a| has_row(a, name)).await,
+        "{label}: {:?}",
+        rows(&app)
+    );
+    app.type_text(name);
+    assert!(
+        settle_for(&mut app, 10, |a| {
+            let p = a.palette.as_ref().unwrap();
+            p.rows.get(p.selected).is_some_and(|r| r.label == name)
+        })
+        .await,
+        "{label}: {:?}",
+        rows(&app)
+    );
+    app.test_execute(Command::Palette(P::Accept));
+    assert!(app.palette.is_none());
+    assert_eq!(
+        cursor(&app),
+        at_of(decl) + decl.rfind(name).unwrap(),
+        "{label}: Enter jumps"
+    );
+    app.test_execute(Command::NavBack);
+    assert_eq!(cursor(&app), cursor_before, "{label}: back from the jump");
+
+    // `#`: a struct of another file.
+    let (query, want) = spec.workspace;
+    let other = root.join(spec.files[1].0);
+    let found = retry(
+        &mut app,
+        180,
+        |a| {
+            a.test_execute(Command::Palette(P::Close));
+            a.test_execute(Command::GoToWorkspaceSymbol);
+            a.type_text(query);
+        },
+        |a| has_row(a, want),
+    )
+    .await;
+    assert!(
+        found,
+        "{label} finds {want}: {:?}",
+        app.palette.as_ref().map(|_| rows(&app))
+    );
+    let file = spec.files[1].0.rsplit('/').next().unwrap();
+    assert!(
+        rows(&app).iter().any(|r| r.0 == want && r.1.contains(file)),
+        "{label}: the row names its file: {:?}",
+        rows(&app)
+    );
+    {
+        let p = app.palette.as_mut().unwrap();
+        let i = p
+            .rows
+            .iter()
+            .position(|r| r.label == want && r.detail.contains(file))
+            .unwrap();
+        p.select(i);
+    }
+    app.test_execute(Command::Palette(P::Accept));
+    assert!(
+        settle_for(&mut app, 30, |a| active_path(a) == other).await,
+        "{label}: opened {other:?}"
+    );
+    app.test_execute(Command::NavBack);
+    assert!(
+        settle_for(&mut app, 30, |a| active_path(a) == main).await,
+        "{label}: back in the main file"
+    );
+
+    // Breadcrumbs: path, container, function, following the cursor.
+    app.settings.breadcrumbs = true;
+    let (inside, names) = &spec.crumbs;
+    put_cursor(&mut app, at_of(inside));
+    // From the server's outline, not the parse tree's fallback (which would show the same names).
+    let id = active_id(&app);
+    let container = names[1];
+    assert!(
+        settle_for(&mut app, 120, |a| a
+            .breadcrumbs
+            .test_outline(id)
+            .is_some_and(|o| o.iter().any(|n| n.contains(container))))
+        .await,
+        "{label}: the server's outline: {:?}",
+        app.breadcrumbs.test_outline(id)
+    );
+    let t = std::time::Instant::now();
+    while !shows(&mut app, names) && t.elapsed() < std::time::Duration::from_secs(60) {
+        settle_for(&mut app, 2, |_| false).await;
+    }
+    assert!(
+        shows(&mut app, names),
+        "{label} crumbs {names:?}: {:?}",
+        crumb_row(&mut app)
+    );
+    put_cursor(&mut app, at_of(spec.call_after));
+    let moved = names.last().unwrap();
+    let t = std::time::Instant::now();
+    while shows_now(&mut app, moved) && t.elapsed() < std::time::Duration::from_secs(20) {
+        settle_for(&mut app, 1, |_| false).await;
+    }
+    assert!(
+        !shows_now(&mut app, moved),
+        "{label}: the crumbs follow the cursor out of {moved}"
+    );
+
+    // Signature help: `add(` opens it on the first parameter, `,` moves it, `)` closes it.
+    let (open, first, second) = spec.call;
+    let after = at_of(spec.call_after) + spec.call_after.len();
+    put_cursor(&mut app, after);
+    app.type_text(open);
+    let t = std::time::Instant::now();
+    while active(&app).as_deref() != Some(first) && t.elapsed() < std::time::Duration::from_secs(120) {
+        app.test_execute(Command::TriggerParameterHints);
+        settle_for(&mut app, 3, |a| active(a).as_deref() == Some(first)).await;
+    }
+    assert_eq!(active(&app).as_deref(), Some(first), "{label}: the first parameter");
+    let term = screen(&mut app);
+    let hl = app.theme.get("editorHoverWidget.highlightForeground").fg;
+    let (x, y) = find_cell(&term, first).expect("the parameter is drawn");
+    assert_eq!(fg(&term, (x, y)), hl, "{label}: the active parameter is highlighted");
+    app.type_text("1,");
+    assert!(
+        settle_for(&mut app, 30, |a| active(a).as_deref() == Some(second)).await,
+        "{label}: the second parameter, active {:?}",
+        active(&app)
+    );
+    app.type_text(" 2)");
+    assert!(
+        settle_for(&mut app, 30, |a| popup(a).is_none()).await,
+        "{label}: `)` closes it"
+    );
+
+    app.test_execute(Command::Quit);
+    app.shutdown_servers().await;
+}
+
+fn shows_now(app: &mut App, name: &str) -> bool {
+    crumb_row(app).is_some_and(|r| r.contains(name))
+}
+
+fn filler() -> String {
+    (0..30).map(|i| format!("// filler {i}\n")).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_done_when_rust_analyzer() {
+    let runs = std::process::Command::new("rust-analyzer")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !runs {
+        eprintln!(
+            "lang_done_when_rust_analyzer: skipped, rust-analyzer doesn't run (`rustup component add rust-analyzer`)"
+        );
+        return;
+    }
+    let toolchain = std::fs::read_to_string(crate::test_util::repo_root().join("rust-toolchain.toml")).unwrap();
+    let main = format!(
+        "mod util;\n\nuse util::Point;\n\npub struct Holder;\n\nimpl Holder {{\n    pub fn go(&self) -> i32 {{\n        let pt = Point {{ xcoord: 1, ycoord: 2 }};\n        pt.xcoord\n    }}\n}}\n\npub fn add(left: i32, right: i32) -> i32 {{\n    left + right\n}}\n\n{}\nfn main() {{\n    println!(\"{{}}\", Holder.go());\n    let _ = 0;\n\n}}\n",
+        filler()
+    );
+    real_done_when(
+        |app, root| {
+            // Its own target directory: its `cargo check` never waits on (or for) another build.
+            let target = crate::workspace::normalize(root.parent().unwrap()).join("target");
+            app.lsp.builtins.rust_analyzer.init_options = Some(json!({ "cargo": { "targetDir": target } }));
+        },
+        Real {
+            process: "rust-analyzer",
+            files: vec![
+                ("src/main.rs", main),
+                (
+                    "src/util.rs",
+                    "/// A point.\npub struct Point {\n    pub xcoord: i32,\n    pub ycoord: i32,\n}\n".into(),
+                ),
+                (
+                    "Cargo.toml",
+                    "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n".into(),
+                ),
+                ("rust-toolchain.toml", toolchain),
+            ],
+            jump: ("go", Some("Holder"), "fn go"),
+            workspace: ("Point", "Point"),
+            call: ("add(", "left: i32", "right: i32"),
+            call_after: "let _ = 0;\n",
+            crumbs: ("pt.xcoord", vec!["main.rs", "Holder", "go"]),
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_done_when_clangd() {
+    if crate::milestone9_tests::which("clangd").is_none() {
+        eprintln!("lang_done_when_clangd: skipped, clangd isn't on PATH");
+        return;
+    }
+    let main = format!(
+        "#include \"point.h\"\n\nstatic int add(int left, int right) {{\n  return left + right;\n}}\n\n{}\nint scale(struct Point p) {{\n  return p.x * 2;\n}}\n\nint main(void) {{\n  int z = 0;\n\n  return z;\n}}\n",
+        filler()
+    );
+    real_done_when(
+        |_, root| {
+            let commands: Vec<Value> = ["src/main.c"]
+                .iter()
+                .map(|f| json!({ "directory": root, "file": f, "arguments": ["clang", "-c", f] }))
+                .collect();
+            std::fs::write(root.join("compile_commands.json"), Value::Array(commands).to_string()).unwrap();
+        },
+        Real {
+            process: "clangd",
+            files: vec![
+                ("src/main.c", main),
+                ("src/point.h", "struct Point {\n  int x;\n  int y;\n};\n".into()),
+            ],
+            jump: ("scale", None, "int scale"),
+            workspace: ("Point", "Point"),
+            call: ("add(", "int left", "int right"),
+            call_after: "int z = 0;\n",
+            crumbs: ("p.x * 2", vec!["main.c", "scale"]),
+        },
+    )
+    .await;
 }

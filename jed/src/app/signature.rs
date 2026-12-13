@@ -81,6 +81,11 @@ impl App {
             .is_some_and(|(g, b, _)| (g, b) == (p.group, p.buffer))
     }
 
+    /// The first request is still in flight (Esc cancels it).
+    pub(super) fn signature_asking(&self) -> bool {
+        self.signature.ask.is_some()
+    }
+
     /// Up / Down cycle overloads: shown with more than one.
     pub(super) fn signature_cycles(&self) -> bool {
         self.signature_shown()

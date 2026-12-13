@@ -1082,6 +1082,7 @@ pub mod gui {
         PanelPoint, PeekPop, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TabTipPop, Wake,
     };
     pub use crate::app::{TabDrop, WindowRequest, WindowRoots, can_dock};
+    pub use crate::breadcrumbs::SEP as BREADCRUMB_SEP;
     pub use crate::buffer::Buffer;
     pub use crate::buffer::pos;
     pub use crate::code_action::BULB;

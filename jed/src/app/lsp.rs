@@ -440,9 +440,17 @@ impl App {
             .filter(|(_, p)| !self.request_current(p))
             .map(|(k, _)| *k)
             .collect();
+        let mut symbols = None;
         for (server, id) in stale {
-            self.requests.remove(&(server, id));
+            if let Some(p) = self.requests.remove(&(server, id))
+                && p.request == Request::DocumentSymbols
+            {
+                symbols = Some(p.buffer);
+            }
             self.lsp.cancel(server, id);
+        }
+        if let Some(buffer) = symbols {
+            self.symbols_rerequest(buffer);
         }
     }
 
@@ -505,6 +513,9 @@ impl App {
         }
         if !self.request_current(&p) {
             tracing::debug!(request = ?p.request, "stale answer dropped");
+            if p.request == Request::DocumentSymbols {
+                self.symbols_rerequest(p.buffer);
+            }
             return;
         }
         let value = match result {
