@@ -81,7 +81,10 @@ impl App {
             return;
         };
         if other_kind(&buf.path).is_none() {
-            self.notify(Level::Info, "Switch Header/Source works on C and C++ files".into());
+            self.notify(
+                Level::Info,
+                "Switch Header/Source works on C, C++ and Objective-C files".into(),
+            );
             return;
         }
         buf.seal_undo();

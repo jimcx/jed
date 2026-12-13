@@ -16251,6 +16251,12 @@ mod switch_header_source {
         app.test_execute(Command::SwitchHeaderSource);
         assert!(app.settle(|a| active_path(a).as_deref() == Some(cpp.as_path())).await);
 
+        // Another server: method not found, so the folder too.
+        fake.fail("textDocument/switchSourceHeader", -32601, "method not found");
+        app.test_execute(Command::SwitchHeaderSource);
+        assert!(app.settle(|a| active_path(a).as_deref() == Some(h.as_path())).await);
+        open(&mut app, &cpp);
+
         // Nothing there: a message, the file stays.
         let lone = root.join("src/lone.cpp");
         open(&mut app, &lone);
