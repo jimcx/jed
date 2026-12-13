@@ -248,9 +248,11 @@ impl App {
     }
 
     /// Watches the git directory when the root's watch doesn't cover it (the workspace is a
-    /// subdirectory of the work tree), so staging and branch switches outside jed are seen.
+    /// subdirectory of the work tree, or the root isn't watched: a workspace at `$HOME` with
+    /// `~/.git`), so staging and branch switches outside jed are seen.
     pub(super) fn watch_git_dir(&mut self, git_dir: &Path) {
-        if git_dir.starts_with(&self.workspace.root) || self.git.watched.as_deref() == Some(git_dir) {
+        let covered = self.root_watched && git_dir.starts_with(&self.workspace.root);
+        if covered || self.git.watched.as_deref() == Some(git_dir) {
             return;
         }
         let Some(w) = &mut self.watcher else { return };

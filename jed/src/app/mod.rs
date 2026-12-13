@@ -435,6 +435,9 @@ pub struct App {
     watcher: Option<Watcher>,
     /// `start_watcher`'s blocking task hasn't reported yet.
     watcher_starting: bool,
+    /// The watcher covers the workspace root recursively (not at `$HOME`, `start_watcher`), so a
+    /// git directory inside it needs no watch of its own (`watch_git_dir`).
+    root_watched: bool,
     fs_pending: HashSet<PathBuf>,
     fs_deadline: Option<tokio::time::Instant>,
     listing: HashSet<PathBuf>,
@@ -736,6 +739,7 @@ impl App {
             startup_terminal: false,
             watcher: None,
             watcher_starting: false,
+            root_watched: false,
             fs_pending: HashSet::new(),
             fs_deadline: None,
             listing: HashSet::new(),
@@ -917,13 +921,20 @@ impl App {
     /// `$HOME` the first watch walks the whole tree for seconds) → `FileEvent::WatcherStarted`
     /// (`watcher_started`, which then checks the open files against disk for what changed
     /// meanwhile).
+    /// A workspace at `$HOME` isn't watched (only the config directory and the git directory,
+    /// in `watcher_started`): a recursive watch there would cover the user's whole home tree.
     fn start_watcher(&mut self) {
-        let root = self.workspace.root.clone();
+        let at_home = watcher::is_home(&self.workspace.root, std::env::home_dir().as_deref());
+        if at_home {
+            tracing::info!("workspace is the home directory: not watching it for file changes");
+        }
+        self.root_watched = !at_home;
+        let root = (!at_home).then(|| self.workspace.root.clone());
         let tx = self.tx.clone();
         self.watcher_starting = true;
         tokio::task::spawn_blocking(move || {
             let events = tx.clone();
-            let result = watcher::start(&root, move |paths| {
+            let result = watcher::start(root.as_deref(), move |paths| {
                 let _ = events.send(AppEvent::Files(files::FileEvent::FsChanged(paths)));
             })
             .map_err(|e| e.to_string());

@@ -108,9 +108,21 @@ fn out_of_instances(e: &notify::Error) -> bool {
     matches!(&e.kind, notify::ErrorKind::Io(io) if io.raw_os_error() == Some(24))
 }
 
-/// Watches `root` recursively. Blocking: call from spawn_blocking (the first watch walks the
-/// whole tree, which takes seconds on a large root).
-pub fn start(root: &Path, on_change: impl Fn(Vec<PathBuf>) + Send + Sync + 'static) -> notify::Result<Watcher> {
+/// Whether `root` is the user's home directory (`home`, normally `std::env::home_dir()`), compared
+/// after resolving symlinks: a workspace there isn't watched recursively, as that would watch
+/// everything under `$HOME` (and use up inotify watches on Linux).
+pub fn is_home(root: &Path, home: Option<&Path>) -> bool {
+    let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) else {
+        return false;
+    };
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    canon(root) == canon(home)
+}
+
+/// Watches `root` recursively, or, with `None` (the workspace is `$HOME`), nothing yet: further
+/// paths are added with `Watcher::watch` / `watch_dir`. Blocking: call from spawn_blocking (the
+/// first watch walks the whole tree, which takes seconds on a large root).
+pub fn start(root: Option<&Path>, on_change: impl Fn(Vec<PathBuf>) + Send + Sync + 'static) -> notify::Result<Watcher> {
     let on_change = std::sync::Arc::new(on_change);
     let errors = ErrorLog::default();
     let mut w = new_watcher(move |res: notify::Result<notify::Event>| match res {
@@ -118,7 +130,9 @@ pub fn start(root: &Path, on_change: impl Fn(Vec<PathBuf>) + Send + Sync + 'stat
         Ok(_) => {}
         Err(e) => errors.report(&e),
     })?;
-    w.watch(root, RecursiveMode::Recursive)?;
+    if let Some(root) = root {
+        w.watch(root, RecursiveMode::Recursive)?;
+    }
     Ok(Watcher { inner: w })
 }
 
@@ -196,7 +210,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let _w = start(&root, move |paths| {
+        let _w = start(Some(&root), move |paths| {
             let _ = tx.lock().unwrap().send(paths);
         })
         .unwrap();
@@ -209,6 +223,59 @@ mod tests {
                 .expect("no event for here.txt");
             assert!(!paths.iter().any(|p| p.ends_with("away.txt")), "{paths:?}");
             if paths.iter().any(|p| p.ends_with("here.txt")) {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn is_home_matches_only_the_home_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let sub = home.join("project");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert!(is_home(&home, Some(&home)));
+        assert!(
+            is_home(&home.join("project/.."), Some(&home)),
+            "compared after resolving"
+        );
+        assert!(!is_home(&sub, Some(&home)));
+        assert!(!is_home(dir.path(), Some(&home)), "an ancestor of home is not home");
+        assert!(!is_home(&home, None));
+        assert!(!is_home(&home, Some(Path::new(""))));
+    }
+
+    /// `start(None, ..)` watches no root: only what `watch_dir` adds later reports. The file in
+    /// the unwatched folder is written first, so an event for it (one inotify queue) would come
+    /// before the watched one's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn start_without_root_watches_only_added_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let watched = tmp.path().join("config");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&watched).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let mut w = start(None, move |paths| {
+            let _ = tx.lock().unwrap().send(paths);
+        })
+        .unwrap();
+        w.watch_dir(&watched).unwrap();
+        std::fs::write(other.join("away.txt"), "x").unwrap();
+        std::fs::write(tmp.path().join("top.txt"), "x").unwrap();
+        std::fs::write(watched.join("settings.toml"), "x").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let paths = rx
+                .recv_timeout(deadline - Instant::now())
+                .expect("no event for settings.toml");
+            assert!(
+                !paths.iter().any(|p| p.ends_with("away.txt") || p.ends_with("top.txt")),
+                "{paths:?}"
+            );
+            if paths.iter().any(|p| p.ends_with("settings.toml")) {
                 break;
             }
         }
