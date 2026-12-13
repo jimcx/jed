@@ -2493,8 +2493,8 @@ mod tests {
             Command::CloseTab => 17,
             Command::CloseOtherTabs => 195,
             Command::CloseAllTabs => 196,
-            Command::CloseSavedTabs => 199,
-            Command::OpenTab(_) => 200,
+            Command::CloseSavedTabs => 203,
+            Command::OpenTab(_) => 204,
             Command::ReopenClosedTab => 142,
             Command::NextTab => 18,
             Command::PrevTab => 19,
@@ -2557,7 +2557,7 @@ mod tests {
             Command::GoToReferences => 60,
             Command::RenameSymbol => 61,
             Command::FormatDocument => 62,
-            Command::SwitchHeaderSource => 199,
+            Command::SwitchHeaderSource => 205,
             Command::ReloadFromDisk => 63,
             Command::KeepMine => 64,
             Command::StageHunk => 65,
@@ -2680,7 +2680,7 @@ mod tests {
             Command::Spell(_) => 149,
         }
     }
-    const VARIANTS: u8 = 203;
+    const VARIANTS: u8 = 206;
 
     #[test]
     fn all_lists_every_variant() {
