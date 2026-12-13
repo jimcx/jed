@@ -137,6 +137,8 @@ mod indent;
 mod indentation;
 #[cfg(test)]
 mod indentation_tests;
+#[cfg(test)]
+mod injections_tests;
 mod ipc;
 #[cfg(test)]
 mod jed_touch_tests;

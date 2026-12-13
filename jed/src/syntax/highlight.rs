@@ -16,6 +16,7 @@
 use std::cmp::Reverse;
 use std::ops::Range;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use ropey::Rope;
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
@@ -97,6 +98,17 @@ pub const MARGIN: usize = 50;
 /// less: 80 rows of 200 bytes is 16 KB.
 const MAX_QUERY_BYTES: usize = 16 << 10;
 const MARGIN_BYTES: usize = 4 << 10;
+/// The most bytes of injected code parsed per `compute_in` call (all injections together; a block
+/// over what is left stays in the host's colour).
+const MAX_INJECT_BYTES: usize = 16 << 10;
+/// How deep injections nest (a language injected into an injected language, …).
+const MAX_INJECT_DEPTH: usize = 3;
+/// How long injected parses may take per `compute_in` call (as the inline parse's `INLINE_TIME`).
+const INJECT_TIME: Duration = if cfg!(debug_assertions) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_millis(8)
+};
 /// Cached regions per buffer (several views on one buffer, the Minimap).
 const MAX_REGIONS: usize = 4;
 
@@ -169,11 +181,92 @@ impl HighlightQuery {
     }
 }
 
+/// What a pattern of an injection query sets with `#set!`.
+#[derive(Debug, Default)]
+struct InjectionProps {
+    /// `(#set! injection.language "c")`.
+    language: Option<String>,
+    /// `(#set! injection.combined)`: all the pattern's matches are one injected document.
+    combined: bool,
+    /// `(#set! injection.include-children)`: the content's named child nodes stay in it (else they are cut out).
+    include_children: bool,
+}
+
+/// A compiled `injections.scm`: `@injection.content` marks the injected text, `@injection.language`
+/// names its language (or the pattern's `#set! injection.language` does).
+#[derive(Debug)]
+pub(super) struct InjectionQuery {
+    query: Query,
+    content: u32,
+    language: Option<u32>,
+    /// Per pattern.
+    props: Vec<InjectionProps>,
+}
+
+impl InjectionQuery {
+    /// Compiles `source` for `grammar`; `None` if it has no `@injection.content` capture. Other
+    /// `#set!` properties are logged once, at debug, and ignored.
+    /// Blocking: call off the UI thread.
+    pub(super) fn compile(
+        language: &str,
+        grammar: &tree_sitter::Language,
+        source: &str,
+    ) -> Result<Option<Self>, tree_sitter::QueryError> {
+        let query = Query::new(grammar, source)?;
+        let index = |name: &str| query.capture_names().iter().position(|n| *n == name).map(|i| i as u32);
+        let Some(content) = index("injection.content") else {
+            return Ok(None);
+        };
+        let language_capture = index("injection.language");
+        let props = (0..query.pattern_count())
+            .map(|p| {
+                let mut props = InjectionProps::default();
+                for setting in query.property_settings(p) {
+                    match &*setting.key {
+                        "injection.language" => props.language = setting.value.as_deref().map(str::to_owned),
+                        "injection.combined" => props.combined = true,
+                        "injection.include-children" => props.include_children = true,
+                        key => tracing::debug!(language, key, "injection property ignored"),
+                    }
+                }
+                props
+            })
+            .collect();
+        Ok(Some(Self {
+            query,
+            content,
+            language: language_capture,
+            props,
+        }))
+    }
+}
+
+/// The language's compiled injection query (none without one; a plugin's is not read yet).
+pub(super) fn injection_query(language: Language) -> Option<&'static InjectionQuery> {
+    static QUERIES: [OnceLock<Option<InjectionQuery>>; Language::BUILT_IN.len()] =
+        [const { OnceLock::new() }; Language::BUILT_IN.len()];
+    if language.injection_queries().is_empty() {
+        return None;
+    }
+    let i = Language::BUILT_IN.iter().position(|l| *l == language)?;
+    QUERIES[i]
+        .get_or_init(|| {
+            let grammar = language.grammar()?;
+            let source = language.injection_queries().join("\n");
+            match InjectionQuery::compile(language.id(), &grammar, &source) {
+                Ok(q) => q,
+                Err(e) => {
+                    tracing::error!(language = language.id(), %e, "bad injection query");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
 /// The language's compiled highlight query (a built-in's is compiled once, on first use, shared by
 /// all buffers; a plugin's is compiled by `plugin::load`, off the UI thread, so none until then).
 pub(super) fn query(language: Language) -> Option<&'static HighlightQuery> {
-    static QUERIES: [OnceLock<Option<HighlightQuery>>; Language::BUILT_IN.len()] =
-        [const { OnceLock::new() }; Language::BUILT_IN.len()];
     if let Language::Plugin(p) = language {
         return p.get().query.get();
     }
@@ -193,9 +286,28 @@ pub(super) fn query(language: Language) -> Option<&'static HighlightQuery> {
         .as_ref()
 }
 
+static QUERIES: [OnceLock<Option<HighlightQuery>>; Language::BUILT_IN.len()] =
+    [const { OnceLock::new() }; Language::BUILT_IN.len()];
+
+/// `query` only if it is compiled already (an injected language's: compiling one is `warm`'s job,
+/// off the UI thread, so a frame never waits for it).
+fn query_ready(language: Language) -> Option<&'static HighlightQuery> {
+    if let Language::Plugin(p) = language {
+        return p.get().query.get();
+    }
+    let i = Language::BUILT_IN.iter().position(|l| *l == language)?;
+    QUERIES[i].get()?.as_ref()
+}
+
 /// Compiles the language's query now (a few ms for C++): `ParseJob::run` calls it off the UI thread.
+/// A language with injections also compiles every built-in language's, which it may inject.
 pub fn warm(language: Language) {
     let _ = query(language);
+    if injection_query(language).is_some() {
+        for l in Language::BUILT_IN {
+            let _ = query(l);
+        }
+    }
 }
 
 /// The spans for the bytes `start..end` of `rope` (which `tree` must match): sorted,
@@ -226,31 +338,25 @@ pub fn compute_in(
     if start >= end {
         return Vec::new();
     }
-    let mut captures = Vec::new();
-    let mut cursor = QueryCursor::new();
-    cursor.set_byte_range(start.0..end.0);
-    let text = |node: Node| pos::bytes_in(rope, node.start_byte(), node.end_byte());
-    let mut matches = cursor.matches(&q.query, tree.root_node(), text);
-    while let Some(m) = matches.next() {
-        for c in m.captures() {
-            let Some(h) = q.highlights[c.index as usize] else {
-                continue;
-            };
-            let (s, e) = (c.node.start_byte(), c.node.end_byte());
-            if s.max(start.0) < e.min(end.0) {
-                captures.push((s, e, m.pattern_index, h));
-            }
-        }
-    }
-    // Paint outer nodes first, then inner ones over them; for the same node, later patterns last.
-    // Tree nodes nest or are disjoint, so length order is nesting order.
-    captures.sort_unstable_by_key(|&(s, e, p, _)| (Reverse(e - s), p));
     const NONE: u8 = u8::MAX;
     let key = |k: &str| highlight_for(k).expect("key in KEYS").0;
     let mut paint = vec![NONE; end.0 - start.0];
-    for (s, e, _, h) in captures {
-        paint[s.max(start.0) - start.0..e.min(end.0) - start.0].fill(h.0);
-    }
+    paint_captures(q, tree.root_node(), rope, start.0, end.0, start.0, &mut paint);
+    let mut budget = Budget {
+        bytes: MAX_INJECT_BYTES,
+        deadline: Instant::now() + INJECT_TIME,
+    };
+    inject(
+        language,
+        tree,
+        rope,
+        start.0,
+        end.0,
+        start.0,
+        &mut paint,
+        0,
+        &mut budget,
+    );
     if language == Language::GitCommit {
         git_commit_lines(tree, rope, start, end, &mut paint);
     }
@@ -289,13 +395,197 @@ pub fn compute_in(
     spans
 }
 
+/// Paints `q`'s captures under `root` onto `paint` (index 0 is the byte `base`), clipped to
+/// `lo..hi`. Overlaps: see `compute`.
+fn paint_captures(q: &HighlightQuery, root: Node, rope: &Rope, lo: usize, hi: usize, base: usize, paint: &mut [u8]) {
+    let mut captures = Vec::new();
+    let mut cursor = QueryCursor::new();
+    cursor.set_byte_range(lo..hi);
+    let text = |node: Node| pos::bytes_in(rope, node.start_byte(), node.end_byte());
+    let mut matches = cursor.matches(&q.query, root, text);
+    while let Some(m) = matches.next() {
+        for c in m.captures() {
+            let Some(h) = q.highlights[c.index as usize] else {
+                continue;
+            };
+            let (s, e) = (c.node.start_byte(), c.node.end_byte());
+            if s.max(lo) < e.min(hi) {
+                captures.push((s, e, m.pattern_index, h));
+            }
+        }
+    }
+    // Paint outer nodes first, then inner ones over them; for the same node, later patterns last.
+    // Tree nodes nest or are disjoint, so length order is nesting order.
+    captures.sort_unstable_by_key(|&(s, e, p, _)| (Reverse(e - s), p));
+    for (s, e, _, h) in captures {
+        paint[s.max(lo) - base..e.min(hi) - base].fill(h.0);
+    }
+}
+
+/// What the injected parses of one `compute_in` call may still use.
+struct Budget {
+    bytes: usize,
+    deadline: Instant,
+}
+
+/// One injection found by a query: the language and the byte ranges parsed as one document.
+struct Injected {
+    language: Language,
+    ranges: Vec<Range<usize>>,
+}
+
+/// The injection pass: for each injection match of `language`'s query overlapping `lo..hi` (one
+/// that starts above it too), parses its content in the injected language and paints that
+/// language's highlights over the host's bytes in `paint` (inner over outer; the content's own
+/// host colour goes first, as a standalone file has none), then the injected tree's own
+/// injections, to `MAX_INJECT_DEPTH`. Blocks over `budget` (bytes, time), in a language without
+/// grammar or query (a plugin not loaded yet) or that fail to parse keep the host's colour.
+#[allow(clippy::too_many_arguments)]
+fn inject(
+    language: Language,
+    tree: &Tree,
+    rope: &Rope,
+    lo: usize,
+    hi: usize,
+    base: usize,
+    paint: &mut [u8],
+    depth: usize,
+    budget: &mut Budget,
+) {
+    let Some(iq) = injection_query(language) else {
+        return;
+    };
+    if depth >= MAX_INJECT_DEPTH || lo >= hi {
+        return;
+    }
+    let found = injections(iq, tree, rope, lo, hi);
+    for Injected {
+        language: inner,
+        ranges,
+    } in found
+    {
+        let total: usize = ranges.iter().map(|r| r.len()).sum();
+        let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+            continue;
+        };
+        if first.start >= hi || last.end <= lo {
+            continue;
+        }
+        let Some(q) = query_ready(inner) else {
+            continue;
+        };
+        if total > budget.bytes || Instant::now() >= budget.deadline {
+            continue;
+        }
+        budget.bytes -= total;
+        let ts_ranges: Vec<tree_sitter::Range> = ranges
+            .iter()
+            .map(|r| tree_sitter::Range {
+                start_byte: r.start,
+                end_byte: r.end,
+                start_point: pos::ts_point(rope, ByteIdx(r.start)),
+                end_point: pos::ts_point(rope, ByteIdx(r.end)),
+            })
+            .collect();
+        let Some(inner_tree) = super::parse_ranges(inner, rope, &ts_ranges, budget.deadline) else {
+            continue;
+        };
+        for r in &ranges {
+            let (from, to) = (r.start.max(lo), r.end.min(hi));
+            if from >= to {
+                continue;
+            }
+            paint[from - base..to - base].fill(u8::MAX);
+            paint_captures(q, inner_tree.root_node(), rope, from, to, base, paint);
+            inject(inner, &inner_tree, rope, from, to, base, paint, depth + 1, budget);
+        }
+    }
+}
+
+/// The injections of `iq` whose content overlaps `lo..hi`, in tree order; matches of a `combined`
+/// pattern are one.
+fn injections(iq: &InjectionQuery, tree: &Tree, rope: &Rope, lo: usize, hi: usize) -> Vec<Injected> {
+    let mut found: Vec<Injected> = Vec::new();
+    let mut combined: Vec<(usize, usize)> = Vec::new(); // (pattern, index in `found`)
+    let mut cursor = QueryCursor::new();
+    cursor.set_byte_range(lo..hi);
+    let text = |node: Node| pos::bytes_in(rope, node.start_byte(), node.end_byte());
+    let mut matches = cursor.matches(&iq.query, tree.root_node(), text);
+    while let Some(m) = matches.next() {
+        let props = &iq.props[m.pattern_index];
+        let name = match (&props.language, iq.language) {
+            (Some(name), _) => name.clone(),
+            (None, Some(i)) => {
+                let Some(node) = m.nodes_for_capture_index(i).next() else {
+                    continue;
+                };
+                // A language name is short: don't read a long node.
+                let len = (node.end_byte() - node.start_byte()).min(64);
+                let bytes: Vec<u8> = pos::bytes_in(rope, node.start_byte(), node.start_byte() + len)
+                    .flatten()
+                    .copied()
+                    .collect();
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            (None, None) => continue,
+        };
+        let Some(inner) = Language::from_injection_name(&name) else {
+            continue;
+        };
+        let mut ranges = Vec::new();
+        for node in m.nodes_for_capture_index(iq.content) {
+            if props.include_children {
+                ranges.push(node.start_byte()..node.end_byte());
+                continue;
+            }
+            // Without `include-children` the content's named child nodes are cut out (a Markdown
+            // fence's `block_continuation`: the `> ` of a quote). Not the anonymous ones: a
+            // grammar's stray tokens (the `(` in a fence's code) are text.
+            let mut at = node.start_byte();
+            let mut walk = node.walk();
+            for child in node.named_children(&mut walk) {
+                if child.start_byte() > at {
+                    ranges.push(at..child.start_byte());
+                }
+                at = at.max(child.end_byte());
+            }
+            if node.end_byte() > at {
+                ranges.push(at..node.end_byte());
+            }
+        }
+        if ranges.is_empty() {
+            continue;
+        }
+        let slot = props
+            .combined
+            .then(|| combined.iter().find(|(p, _)| *p == m.pattern_index).map(|(_, i)| *i))
+            .flatten();
+        match slot {
+            Some(i) => found[i].ranges.extend(ranges),
+            None => {
+                if props.combined {
+                    combined.push((m.pattern_index, found.len()));
+                }
+                found.push(Injected {
+                    language: inner,
+                    ranges,
+                });
+            }
+        }
+    }
+    for f in &mut found {
+        f.ranges.sort_unstable_by_key(|r| r.start);
+    }
+    found
+}
+
 /// The subject's length (in graphemes) past which `overflow` colours it.
 const SUBJECT_WIDTH: usize = 50;
 
 /// The line pass for a git commit message, painted over the query's colours in `paint` (one
 /// highlight per byte of `start..end`): the subject's text past column 50 (`overflow`), text on
 /// line 2 (`invalid`: git wants it blank) and, below the scissors line of `git commit -v`, the diff
-/// by line kinds (the grammar has one `diff` node there; jed has no injections). O(the range).
+/// by line kinds (the grammar has one `diff` node there; not an injection: it is not a language). O(the range).
 fn git_commit_lines(tree: &Tree, rope: &Rope, start: ByteIdx, end: ByteIdx, paint: &mut [u8]) {
     let key = |k: &str| highlight_for(k).expect("key in KEYS").0;
     let mut put = |from: usize, to: usize, h: u8| {
@@ -969,8 +1259,8 @@ mod tests {
         );
     }
 
-    /// The block grammar only: headings, list and quote markers, code blocks, link definitions;
-    /// inline text stays plain.
+    /// The block grammar only: headings, list and quote markers, code blocks (a fence's code in
+    /// its info string's language), link definitions; inline text stays plain.
     #[test]
     fn markdown_spans() {
         let text = "# Title\n\nSome *text* with `code`.\n\n- item\n1. one\n\n> quote\n> more\n\n```rust\nfn x() {}\n```\n\n[ref]: http://x.y\n\n---\nSetext\n===\n";
@@ -983,7 +1273,11 @@ mod tests {
                 ("> ".into(), "markup.quote"),
                 ("> ".into(), "markup.quote"),
                 ("```rust".into(), "punctuation"),
-                ("\nfn x() {}\n".into(), "markup.raw"),
+                ("\n".into(), "markup.raw"),
+                ("fn".into(), "keyword"),
+                ("x".into(), "function"),
+                ("()".into(), "punctuation"),
+                ("{}".into(), "punctuation"),
                 ("```".into(), "punctuation"),
                 ("\n".into(), "markup.raw"),
                 ("[ref]".into(), "markup.link"),
@@ -2153,5 +2447,185 @@ use (
         let spans = buf.syntax.spans(&rope, 1..2).to_vec();
         assert_eq!((spans[0].start, spans[0].highlight.key()), (line, "type.builtin"));
         assert_eq!(spans.last().unwrap().end.0, line.0 + 5, "`x`");
+    }
+
+    /// The spans of `text` as `compute` gives them over the whole text.
+    fn whole(language: Language, text: &str) -> Vec<Span> {
+        warm(language);
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language.grammar().unwrap()).unwrap();
+        let tree = parser.parse(text, None).unwrap();
+        compute(language, &tree, &Rope::from_str(text), ByteIdx(0), ByteIdx(text.len()))
+    }
+
+    fn fence(info: &str, code: &str) -> String {
+        format!("# T\n\n```{info}\n{code}```\n\nafter\n")
+    }
+
+    const SNIPPETS: &[(&str, &str, &str)] = &[
+        ("cpp", "cpp", "int main() { return 0; }\n"),
+        ("c++", "cpp", "class A { int x; };\n"),
+        ("rust", "rust", "fn x() -> u32 { 1 }\n"),
+        ("python", "python", "def f(a):\n    return a\n"),
+    ];
+
+    /// A fence's code is coloured as a file of its language: the standalone spans, shifted.
+    #[test]
+    fn injection_fence_equals_the_standalone_highlight() {
+        for (info, lang, code) in SNIPPETS {
+            let text = fence(info, code);
+            let at = text.find(code).unwrap();
+            let spans = whole(Language::Markdown, &text);
+            let inner: Vec<_> = spans
+                .iter()
+                .filter(|s| s.start.0 >= at && s.end.0 <= at + code.len())
+                .map(|s| (s.start.0 - at, s.end.0 - at, s.highlight))
+                .collect();
+            let alone = whole(Language::from_id(lang).unwrap(), code);
+            let alone: Vec<_> = alone.iter().map(|s| (s.start.0, s.end.0, s.highlight)).collect();
+            assert!(alone.len() > 2, "{info}");
+            assert_eq!(inner, alone, "{info}");
+            // Nothing in the fence stays `markup.raw`.
+            assert!(!inner.iter().any(|(_, _, h)| h.key() == "markup.raw"), "{info}");
+        }
+    }
+
+    #[test]
+    fn injection_unknown_info_string_stays_raw() {
+        let code = "fn x() {}\n";
+        for info in ["nosuchlang", "html", ""] {
+            let text = fence(info, code);
+            let raw = whole(Language::Markdown, &text);
+            let at = text.find(code).unwrap();
+            assert!(
+                raw.iter()
+                    .any(|s| s.start.0 <= at && s.end.0 >= at + code.len() && s.highlight.key() == "markup.raw"),
+                "{info}: {raw:?}"
+            );
+        }
+    }
+
+    /// A fence opened above the range colours its visible part, as the whole-text spans do there.
+    #[test]
+    fn injection_fence_opened_above_the_range() {
+        let code = "fn x() -> u32 {\n    let y = 1;\n    y\n}\n";
+        let text = fence("rust", code);
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&Language::Markdown.grammar().unwrap()).unwrap();
+        let tree = parser.parse(&*text, None).unwrap();
+        let rope = Rope::from_str(&text);
+        warm(Language::Markdown);
+        let from = text.find("let y").unwrap();
+        let to = from + 10;
+        let part = compute(Language::Markdown, &tree, &rope, ByteIdx(from), ByteIdx(to));
+        let all = whole(Language::Markdown, &text);
+        let want: Vec<_> = all
+            .iter()
+            .filter(|s| s.end.0 > from && s.start.0 < to)
+            .map(|s| (s.start.0.max(from), s.end.0.min(to), s.highlight))
+            .collect();
+        let got: Vec<_> = part.iter().map(|s| (s.start.0, s.end.0, s.highlight)).collect();
+        assert_eq!(got, want);
+        assert!(got.iter().any(|(_, _, h)| h.key() == "keyword"), "{got:?}");
+    }
+
+    /// An edit inside a fence is seen by the next `compute`.
+    #[test]
+    fn injection_edit_inside_a_fence_recolours() {
+        let text = fence("rust", "let x = 1;\n");
+        let mut buf = buffer(Language::Markdown, &text);
+        let at = text.find("let").unwrap();
+        edit(&mut buf, at, at + 3, "fn");
+        settle(&mut buf);
+        let rope = buf.rope.clone();
+        let spans = buf.syntax.spans(&rope, 0..rope.len_lines(ropey::LineType::LF)).to_vec();
+        let s = spans.iter().find(|s| s.start.0 == at).unwrap();
+        assert_eq!((s.end.0, s.highlight.key()), (at + 2, "keyword"));
+        let whole = whole(Language::Markdown, &rope.to_string());
+        assert_eq!(spans, whole);
+    }
+
+    /// A block over `MAX_INJECT_BYTES` stays in the host's colour; the budget is for all blocks
+    /// of one call.
+    #[test]
+    fn injection_size_cap() {
+        let big = "let x = 1;\n".repeat(MAX_INJECT_BYTES / 10 + 1);
+        let text = fence("rust", &big);
+        let spans = whole(Language::Markdown, &text);
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.highlight.key() == "markup.raw" && s.end.0 - s.start.0 > big.len())
+        );
+        assert!(!spans.iter().any(|s| s.highlight.key() == "keyword"));
+        // Two blocks that fit alone, not together: the first colours, the second doesn't.
+        let half = "let x = 1;\n".repeat(MAX_INJECT_BYTES * 6 / 10 / 11);
+        let text = format!("{}{}", fence("rust", &half), fence("rust", &half));
+        let spans = whole(Language::Markdown, &text);
+        let first = text.find("let").unwrap();
+        let second = text.rfind("```rust").unwrap();
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.start.0 == first && s.highlight.key() == "keyword")
+        );
+        assert!(
+            !spans
+                .iter()
+                .any(|s| s.start.0 > second && s.highlight.key() == "keyword")
+        );
+    }
+
+    /// Injection names: ids, names, aliases, extensions; plugins by id.
+    #[test]
+    fn injection_names() {
+        use Language::*;
+        for (name, want) in [
+            ("cpp", Some(Cpp)),
+            ("C++", Some(Cpp)),
+            ("Rust", Some(Rust)),
+            ("rs", Some(Rust)),
+            ("py", Some(Python)),
+            ("sh", Some(ShellScript)),
+            ("bash", Some(ShellScript)),
+            ("zsh", Some(ShellScript)),
+            ("yml", Some(Yaml)),
+            ("hpp", Some(Cpp)),
+            ("golang", Some(Go)),
+            ("shell", Some(ShellScript)),
+            ("objc++", Some(ObjCpp)),
+            ("JavaScript", Some(JavaScript)),
+            ("nosuchlang", None),
+            ("", None),
+            ("a/b", None),
+        ] {
+            assert_eq!(Language::from_injection_name(name), want, "{name}");
+        }
+    }
+
+    /// Nesting stops at `MAX_INJECT_DEPTH`: Markdown in Markdown in Markdown in Markdown.
+    #[test]
+    fn injection_depth_cap() {
+        let mut text = String::from("let x = 1;\n");
+        let mut lang = "rust";
+        for _ in 0..4 {
+            text = format!("```{lang}\n{text}```\n");
+            lang = "markdown";
+        }
+        let spans = whole(Language::Markdown, &text);
+        let at = text.find("let").unwrap();
+        // Four fences deep: the innermost (depth 4 > cap) keeps its host colour.
+        assert!(
+            !spans.iter().any(|s| s.start.0 == at && s.highlight.key() == "keyword"),
+            "{spans:?}"
+        );
+        // Three deep colours.
+        let three = "```markdown\n```markdown\n```rust\nlet x = 1;\n```\n```\n```\n";
+        let at = three.find("let").unwrap();
+        let spans = whole(Language::Markdown, three);
+        assert!(
+            spans.iter().any(|s| s.start.0 == at && s.highlight.key() == "keyword"),
+            "{spans:?}"
+        );
     }
 }

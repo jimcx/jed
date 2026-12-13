@@ -443,6 +443,7 @@ pub fn highlight_text(language: Language, text: &str) -> Vec<Span> {
         return Vec::new();
     }
     let rope = Rope::from_str(text);
+    highlight::warm(language);
     let mut parser = new_parser(language);
     let never = AtomicBool::new(false);
     let Some(tree) = parse(&mut parser, &rope, None, Stop::Cancel(&never)) else {
@@ -512,6 +513,31 @@ fn new_parser(language: Language) -> Parser {
         parser.set_language(&grammar).expect("grammar ABI");
     }
     parser
+}
+
+thread_local! {
+    /// One parser per language per thread for injected parses (`parse_ranges`), so a frame's
+    /// injections allocate none.
+    static PARSERS: std::cell::RefCell<std::collections::HashMap<Language, Parser>> = Default::default();
+}
+
+/// A parse of only `ranges` of `rope` in `language` (tree-sitter's included ranges: the tree's
+/// positions are the rope's own, so nothing is remapped), from a per-thread cached parser; `None`
+/// without a grammar or when `deadline` passes first.
+pub(super) fn parse_ranges(
+    language: Language,
+    rope: &Rope,
+    ranges: &[tree_sitter::Range],
+    deadline: Instant,
+) -> Option<Tree> {
+    let grammar = language.grammar()?;
+    PARSERS.with(|parsers| {
+        let mut parsers = parsers.borrow_mut();
+        let parser = parsers.entry(language).or_default();
+        parser.set_language(&grammar).ok()?;
+        parser.set_included_ranges(ranges).ok()?;
+        parse(parser, rope, None, Stop::After(deadline))
+    })
 }
 
 /// When a parse gives up.

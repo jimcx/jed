@@ -105,6 +105,19 @@ fn grammars_load_and_queries_compile() {
 }
 
 #[test]
+fn injection_queries_compile() {
+    for l in Language::BUILT_IN {
+        let source = l.injection_queries().join("\n");
+        if source.is_empty() {
+            continue;
+        }
+        let q = super::highlight::InjectionQuery::compile(l.id(), &l.grammar().unwrap(), &source)
+            .unwrap_or_else(|e| panic!("{l:?}: {e}"));
+        assert!(q.is_some(), "{l:?}: no @injection.content");
+    }
+}
+
+#[test]
 fn parses_small_snippets() {
     let c = fresh(Language::C, "int main(void) { return 0; }\n");
     assert_eq!(

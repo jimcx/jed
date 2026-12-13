@@ -188,6 +188,46 @@ impl Language {
             .or_else(|| PluginId::find(id).map(Language::Plugin))
     }
 
+    /// The injection queries (`injections.scm`: `@injection.content`, `@injection.language`,
+    /// `#set! injection.language`), if the built-in language has any. A plugin's is read by
+    /// `plugin::load` (not yet).
+    pub fn injection_queries(self) -> &'static [&'static str] {
+        const MARKDOWN: &str = include_str!("queries/markdown.injections.scm");
+        match self {
+            Language::Markdown => &[MARKDOWN],
+            _ => &[],
+        }
+    }
+
+    /// The language an injection names (a Markdown fence's info string, `#set! injection.language`),
+    /// case-insensitively: an id, a name, an alias (`c++`, `rs`, `sh`, `yml`, …), then a file
+    /// extension (`hpp`). Plugins are found by id and name too.
+    pub fn from_injection_name(name: &str) -> Option<Self> {
+        let lower = name.trim().to_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
+        let all = Self::all();
+        if let Some(l) = all.iter().find(|l| l.id().eq_ignore_ascii_case(&lower)) {
+            return Some(*l);
+        }
+        if let Some(l) = all.iter().find(|l| l.name().eq_ignore_ascii_case(&lower)) {
+            return Some(*l);
+        }
+        if let Some((_, l)) = INJECTION_ALIASES.iter().find(|(a, _)| *a == lower) {
+            return Some(*l);
+        }
+        Self::from_injection_extension(&lower)
+    }
+
+    /// The language a file extension names (`hpp`), for `from_injection_name`.
+    fn from_injection_extension(lower: &str) -> Option<Self> {
+        if lower.contains(['/', '\\', ' ']) {
+            return None;
+        }
+        by_name(Path::new(&format!("x.{lower}")))
+    }
+
     /// The tree-sitter grammar, if the language has one (a plugin's is installed by `plugin::load`: none until then).
     pub fn grammar(self) -> Option<tree_sitter::Language> {
         Some(match self {
@@ -866,5 +906,40 @@ mod tests {
         assert_eq!(d("/ws/other/y.inc"), Language::PlainText);
         assert_eq!(d("/ws/a.x"), Language::PlainText);
         assert_eq!(d("/ws/a.conf"), Language::ShellScript);
+    }
+}
+
+/// Names an injection may use that no id, name or extension gives (`from_injection_name`).
+const INJECTION_ALIASES: &[(&str, Language)] = &[
+    ("python3", Language::Python),
+    ("shell", Language::ShellScript),
+    ("node", Language::JavaScript),
+    ("golang", Language::Go),
+    ("objc", Language::ObjC),
+    ("objc++", Language::ObjCpp),
+    ("objcpp", Language::ObjCpp),
+    ("make", Language::Makefile),
+    ("docker", Language::Dockerfile),
+    ("json5", Language::Jsonc),
+];
+
+#[cfg(test)]
+mod injection_alias_tests {
+    use super::*;
+
+    /// Every alias earns its place: id, name and extension don't already give it, and it
+    /// resolves to its language.
+    #[test]
+    fn aliases_are_not_reachable_otherwise() {
+        for (alias, want) in INJECTION_ALIASES {
+            let by_id = Language::BUILT_IN.iter().any(|l| l.id().eq_ignore_ascii_case(alias));
+            let by_name = Language::BUILT_IN.iter().any(|l| l.name().eq_ignore_ascii_case(alias));
+            let by_ext = Language::from_injection_extension(alias).is_some();
+            assert!(
+                !by_id && !by_name && !by_ext,
+                "{alias}: already an id, name or extension"
+            );
+            assert_eq!(Language::from_injection_name(alias), Some(*want), "{alias}");
+        }
     }
 }
