@@ -16238,10 +16238,7 @@ mod switch_header_source {
         app.test_execute(Command::SwitchHeaderSource);
         assert!(app.settle(|a| active_path(a).as_deref() == Some(hpp.as_path())).await);
         let asked = fake.requests("textDocument/switchSourceHeader");
-        assert_eq!(
-            asked[0]["textDocument"]["uri"],
-            crate::lsp::uri::from_path(&cpp).as_str()
-        );
+        assert_eq!(asked[0]["uri"], crate::lsp::uri::from_path(&cpp).as_str());
 
         // No answer: the same stem beside it.
         fake.respond("textDocument/switchSourceHeader", serde_json::Value::Null);
@@ -16269,6 +16266,50 @@ mod switch_header_source {
             said(&app)
         );
         assert_eq!(active_path(&app).as_deref(), Some(Path::new(&lone)));
+        app.shutdown_servers().await;
+    }
+
+    /// Real clangd finds a header in another folder (its index), which the folder search can't:
+    /// its answer is read, so the params are what it takes. Skipped without clangd.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_clangd_finds_a_header_in_another_folder() {
+        if crate::milestone9_tests::which("clangd").is_none() {
+            eprintln!("real_clangd_finds_a_header_in_another_folder: skipped, clangd isn't on PATH");
+            return;
+        }
+        let _one_at_a_time = crate::milestone9_tests::real_server_lock("clangd").await;
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            ("include/geo.h", "int area(int w, int h);\n"),
+            (
+                "src/geo.cpp",
+                "#include \"../include/geo.h\"\nint area(int w, int h) { return w * h; }\n",
+            ),
+        ];
+        let root = project(dir.path(), &files);
+        let mut app = open_app(&root, std::sync::Arc::new(crate::lsp::ProcessLauncher));
+        let (cpp, h) = (root.join("src/geo.cpp"), root.join("include/geo.h"));
+        open(&mut app, &cpp);
+        assert!(app.settle(|a| encoding(a, Language::Cpp).is_some()).await);
+        // Until clangd has built the file it may not know yet: the folder search's message, so
+        // ask again.
+        let mut found = false;
+        for _ in 0..20 {
+            app.message = None;
+            app.test_execute(Command::SwitchHeaderSource);
+            let done = |a: &App| active_path(a).as_deref() == Some(h.as_path()) || a.message.is_some();
+            assert!(app.settle(done).await);
+            if active_path(&app).as_deref() == Some(h.as_path()) {
+                found = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert!(
+            found,
+            "clangd's answer opened the header: {:?}",
+            app.message.as_ref().map(|m| &m.text)
+        );
         app.shutdown_servers().await;
     }
 }

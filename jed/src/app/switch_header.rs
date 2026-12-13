@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use lsp_types::Uri;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::files::FileEvent;
 use super::lsp::{Pending, Request};
@@ -88,13 +88,16 @@ impl App {
             return;
         }
         buf.seal_undo();
-        // clangd doesn't advertise it: another server answers "method not found".
+        // Its params are a bare `TextDocumentIdentifier` (`uri` at the top: clangd rejects the
+        // usual `textDocument` alone, which the manager adds too). clangd doesn't advertise it:
+        // another server answers "method not found".
+        let extra = json!({ "uri": crate::lsp::uri::from_path(&buf.path).as_str() });
         if !self.send_doc_request(
             (group, buffer, at),
             "textDocument/switchSourceHeader",
             |_| true,
             Request::SwitchHeader,
-            Value::Null,
+            extra,
         ) {
             self.switch_header_fallback(buffer);
         }
