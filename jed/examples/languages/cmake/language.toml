@@ -53,6 +53,11 @@ comment_kinds = ["bracket_comment", "line_comment"]
 string_kinds = ["quoted_argument", "bracket_argument"]
 code_kinds = ["variable_ref"]
 
+# Extra names another language's injection may use for this one (a Markdown fence's info string;
+# the id and name always work). Lowercase. Injections the other way round (this language holding
+# other languages' code) go in queries/injections.scm, see docs/syntax-plugins.md.
+# aliases = ["cmk"]
+
 [files]
 # File extensions (no dot, case-insensitive; `tar.gz` style multi-dot ones work). A plugin's
 # extension beats a built-in one. VS Code: `extensions` in `contributes.languages`.

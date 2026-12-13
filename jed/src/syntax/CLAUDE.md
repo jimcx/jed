@@ -3,7 +3,7 @@
 Language detection, parse trees and highlight spans. No drawing (the editor draws the spans). Summary only: [docs/dev/syntax.md](../../../docs/dev/syntax.md) has every type, state and rule — read the entry for the file you touch, and add detail there, not here.
 
 - `language.rs` — `Language` (`BUILT_IN`, `all()`, `Plugin(PluginId)`), detection by file name / extension / shebang, grammars and queries per language
-- `plugin.rs` — syntax plugins: manifests (`~/.config/jed/languages/<id>/language.toml`) and the global registry
+- `plugin.rs` — syntax plugins: manifests (`~/.config/jed/languages/<id>/language.toml`, `aliases`, `queries/injections.scm`) and the global registry
 - `build.rs` — building a plugin's grammar (blocking; `--check-language` shares it)
 - `authoring.rs` — `jed --new-language` / `--check-language`
 - `config.rs` — `LanguageConfig`: comments, brackets, auto-close and surround pairs, indent rules

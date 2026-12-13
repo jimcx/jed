@@ -88,6 +88,7 @@ pub fn new_language(languages_dir: &Path, id: &str) -> Result<String, String> {
          Next:\n\
          \x20 1. Copy the grammar repository's src/ (parser.c, scanner.c if it has one, tree_sitter/*.h)\n\
          \x20    into {d}/src/ and its queries/highlights.scm into {d}/queries/\n\
+         \x20    (optional: queries/injections.scm to nest other languages, see docs/syntax-plugins.md)\n\
          \x20 2. Edit {d}/{MANIFEST}: the file extensions, `line_comment`, `brackets`, `pairs`;\n\
          \x20    `symbol` if the grammar's C function is not tree_sitter_{sym}\n\
          \x20 3. Run: jed --check-language {id}\n",
@@ -240,7 +241,7 @@ pub fn check_language(languages_dir: &Path, id: &str, sample: Option<&Path>, too
     // 3. The library, its symbol and ABI; 4. the query.
     let _ = writeln!(out, "Load");
     if let Err(e) = plugin.load() {
-        if e.contains("highlight query") {
+        if e.contains("highlight query") || e.contains("injection query") {
             pass!("loaded {LIBRARY}");
             let _ = writeln!(out, "Query");
             fail!("{e}");
@@ -277,6 +278,46 @@ pub fn check_language(languages_dir: &Path, id: &str, sample: Option<&Path>, too
                 out,
                 "  - note: @{capture} maps to no theme key and paints nothing ({hint})"
             );
+        }
+    }
+
+    // 5b. Injections.
+    {
+        let path = plugin.get().dir.join("queries/injections.scm");
+        let _ = writeln!(out, "Injections");
+        match plugin.get().injections.get().and_then(Option::as_ref) {
+            Some(q) => {
+                pass!("queries/injections.scm compiled");
+                let (names, dynamic) = q.named();
+                for name in names {
+                    match Language::from_injection_name(name) {
+                        Some(l) => {
+                            let _ = writeln!(out, "  - injects `{name}` ({})", l.name());
+                        }
+                        None => {
+                            let _ = writeln!(
+                                out,
+                                "  - note: injects `{name}`, which is no built-in or registered language, id, name or alias (unresolved: it stays plain)"
+                            );
+                        }
+                    }
+                }
+                if dynamic {
+                    let _ = writeln!(
+                        out,
+                        "  - some patterns name the language by the text (@injection.language)"
+                    );
+                }
+            }
+            None if path.is_file() => {
+                let _ = writeln!(
+                    out,
+                    "  - note: queries/injections.scm has no @injection.content capture: nothing is injected"
+                );
+            }
+            None => {
+                let _ = writeln!(out, "  - none (no queries/injections.scm)");
+            }
         }
     }
 
@@ -616,6 +657,51 @@ mod tests {
             !ok && out.contains("no src/parser.c and no prebuilt") && failed(&out),
             "{out}"
         );
+    }
+
+    #[test]
+    fn syntax_plugins_check_lists_injected_languages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = unique("authoring_inj");
+        let Some(_) = made(tmp.path(), &id) else { return };
+        // No file: reported as none.
+        let (out, ok) = check(tmp.path(), &id);
+        assert!(
+            ok && out.contains("Injections") && out.contains("none (no queries/injections.scm)"),
+            "{out}"
+        );
+        let id = unique("authoring_inj");
+        let dir2 = made(tmp.path(), &id).unwrap();
+        std::fs::write(
+            dir2.join("queries/injections.scm"),
+            "((quoted_argument) @injection.content (#set! injection.language \"python\"))\n\
+             ((bracket_argument) @injection.content (#set! injection.language \"nosuchlang\"))\n\
+             ((line_comment) @injection.content @injection.language)\n",
+        )
+        .unwrap();
+        let (out, ok) = check(tmp.path(), &id);
+        assert!(ok, "{out}");
+        assert!(out.contains("queries/injections.scm compiled"), "{out}");
+        assert!(out.contains("injects `python` (Python)"), "{out}");
+        assert!(out.contains("`nosuchlang`") && out.contains("unresolved"), "{out}");
+        assert!(out.contains("@injection.language"), "{out}");
+
+        // A bad query fails the check with its position.
+        let id = unique("authoring_inj");
+        let dir3 = made(tmp.path(), &id).unwrap();
+        std::fs::write(
+            dir3.join("queries/injections.scm"),
+            "(source_file) @injection.content\n(nope) @x\n",
+        )
+        .unwrap();
+        let (out, ok) = check(tmp.path(), &id);
+        assert!(!ok && out.contains("injection query, line 2 column 2"), "{out}");
+        // Under "Query" (after the library loaded), not a Load failure.
+        let load = out.find("Load\n").expect("Load heading");
+        let query = out.find("Query\n").expect("Query heading");
+        let err = out.find("injection query, line").unwrap();
+        let loaded = out.find("loaded ").expect("loaded line");
+        assert!(load < loaded && loaded < query && query < err, "{out}");
     }
 
     #[test]

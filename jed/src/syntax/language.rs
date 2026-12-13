@@ -201,7 +201,7 @@ impl Language {
 
     /// The language an injection names (a Markdown fence's info string, `#set! injection.language`),
     /// case-insensitively: an id, a name, an alias (`c++`, `rs`, `sh`, `yml`, …), then a file
-    /// extension (`hpp`). Plugins are found by id and name too.
+    /// extension (`hpp`). Plugins are found by id, name and their manifest's `aliases` (before the built-in aliases).
     pub fn from_injection_name(name: &str) -> Option<Self> {
         let lower = name.trim().to_lowercase();
         if lower.is_empty() {
@@ -212,6 +212,12 @@ impl Language {
             return Some(*l);
         }
         if let Some(l) = all.iter().find(|l| l.name().eq_ignore_ascii_case(&lower)) {
+            return Some(*l);
+        }
+        if let Some(l) = all
+            .iter()
+            .find(|l| matches!(l, Language::Plugin(p) if p.get().aliases.contains(&lower)))
+        {
             return Some(*l);
         }
         if let Some((_, l)) = INJECTION_ALIASES.iter().find(|(a, _)| *a == lower) {

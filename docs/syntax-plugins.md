@@ -64,6 +64,7 @@ Everything but `id` is optional. A manifest is read leniently: an unknown key or
 | `insert_spaces` | `false` to indent with tabs whatever the user's setting says (Makefile-style). Default: the user's setting | `[language]` `editor.insertSpaces` |
 | `tree_tokens` | Whether the grammar's leaves are the language's tokens, so a bracket counts only as a token. `true` for nearly every grammar | |
 | `comment_kinds`, `string_kinds`, `code_kinds` | Node kinds that are comments, strings, or code inside a string (an interpolation). A kind whose name contains `comment` or `string` is recognised anyway. `--check-language` lists what jed sees | |
+| `aliases` | `["cmk"]`: extra names an injection may use for this language (a Markdown fence's info string); lowercased, matched case-insensitively. The id and name always work. See [Injections](#injections-queriesinjectionsscm) | |
 | `[files] extensions` | Extensions without the dot, case-insensitive; `tar.gz`-style works | `extensions` |
 | `[files] filenames` | Exact file names | `filenames` |
 | `[files] shebangs` | Program names in a `#!` line (`#!/usr/bin/env foo`), a version suffix allowed (`foo3`) | `firstLine` |
@@ -93,6 +94,24 @@ Rename captures in a copy of the query to get other colours; most upstream queri
 ### `jed.scm`: your additions
 
 `queries/jed.scm`, if present, is appended after `highlights.scm`. For the same node a later pattern wins, so put corrections there (recolour control keywords as `@keyword.control`, mark parameters) without editing the upstream file, which you can then update by copying.
+
+### Injections: `queries/injections.scm`
+
+A language can hold other languages' code (a Markdown fence, a template's script block). `queries/injections.scm`, if present (a missing file means none), is a tree-sitter injection query for your grammar:
+
+```scheme
+((fenced_code_block (code_fence_content) @injection.content)
+ (#set! injection.language "python"))
+```
+
+- `@injection.content` marks the text to highlight as another language.
+- The language is named by `(#set! injection.language "python")` in the pattern, or by the text of an `@injection.language` capture (a fence's info string).
+- A name is resolved like a Markdown fence's: lowercased, then a language id, a language name, a plugin's `aliases`, jed's built-in aliases (`c++`, `rs`, `sh`, `py`, `yml`, …), then a file extension (`hpp`). It may be a built-in or another plugin; one that resolves to nothing, or to a plugin whose grammar hasn't loaded yet, stays in your language's colours (it is coloured once the plugin loads).
+- Also supported: `(#set! injection.combined)` (all the pattern's matches are one document) and `(#set! injection.include-children)` (the content keeps its named child nodes; by default they are cut out). Other `#set!` properties are ignored (logged at debug); predicates such as `#eq?` are not evaluated.
+- The injected code is coloured as a file of that language, over yours, in the editor, diff views and the minimap. It nests up to 3 levels, and at most 16 KB of injected text is coloured per redraw of a region (a bigger block stays in your colours). Nothing else follows into the snippet: auto-close, indent, bracket matching, comment toggling and language servers use your language.
+- A compile error reads `<file>: injection query, line L column C: <message>` and fails the load like a highlight query's.
+
+`jed --check-language <id>` has an `Injections` section: the languages the patterns name with `#set!`, each resolved (`injects \`python\` (Python)`) or flagged `unresolved`, and a note when some patterns take the language from the text.
 
 ## 4. Building
 
@@ -148,6 +167,8 @@ A plugin is native code running inside jed. A library is never unloaded, and a g
 | `<lib>: no symbol \`tree_sitter_x\`` | `symbol` is wrong; find the exported name with `grep "TS_PUBLIC const TSLanguage" src/parser.c` |
 | `grammar ABI version N is not supported (jed accepts 13 to 15)` | See [ABI versions](#5-abi-versions) |
 | `<file>: highlight query, line L column C: <message>` | The query names a node or field the grammar doesn't have (a query written for another version of the grammar), or has a syntax error. `L` is within the named file (`highlights.scm` or `jed.scm`) |
+| `<file>: injection query, line L column C: <message>` | The same as a highlight query error, in `queries/injections.scm` |
+| `injects \`x\`, which is no built-in or registered language … (unresolved)` | A note: no language id, name, alias or extension is `x`; add an `aliases` entry to the plugin meant, or fix the name |
 | `@name maps to no theme key and paints nothing` | A note, not an error: rename the capture, see [captures](#3-how-captures-become-colours) |
 | `build failed: cannot read the sources: …` / `cannot install <lib>: …` / `cannot create …` / `built, but cannot write build.toml: …` | The plugin directory isn't readable or writable |
 | `<lib>: <the system loader's error>` | The library can't be opened: a prebuilt one for another platform or architecture, or a dependency missing. Delete it and copy in the sources |

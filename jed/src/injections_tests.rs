@@ -1,9 +1,12 @@
-//! End-to-end tests for the Nested languages task, injections-a (`injections`): a `.md` with
+//! End-to-end tests for the Nested languages task, injections-a and -b (`injections`): a `.md` with
 //! `cpp`, `rust`, `python` and `c++` fences colours each fence's code like a file of that
 //! language (in the editor and in a diff tab's sides), an unknown info string and a fence over
 //! the cap stay `markup.raw`, a fence opened above the viewport colours its visible part, and
-//! typing inside a fence re-colours it. Not covered yet: the minimap (the GUI's), plugins
-//! (injections-b).
+//! typing inside a fence re-colours it. injections-b (plugins, on the CMake test grammar): a plugin's
+//! own `queries/injections.scm` nests a built-in language and other plugins (by id and by alias),
+//! and a Markdown fence naming a plugin is coloured when the plugin loads after the first draw.
+//! (`--check-language`'s report is tested in `syntax/authoring.rs`.) Not covered: the minimap
+//! (the GUI's).
 
 use crossterm::event::{KeyCode as K, KeyModifiers as M};
 
@@ -154,4 +157,126 @@ async fn injections_typing_inside_a_fence_recolours_it() {
     let spans = editor_spans(&mut app);
     let kw = spans.iter().find(|s| s.start.0 == at).unwrap();
     assert_eq!((key(kw), kw.end.0), ("keyword", at + 3));
+}
+
+// ---- injections-b: plugins ----
+
+use crate::syntax::plugin::{self, PluginId};
+
+/// Registers CMake-grammar plugins in a fresh dir: `(id, ext, aliases, highlights, injections)`.
+/// `None` without a C compiler (the test is skipped).
+/// A plugin to register: id, extension, aliases, highlights, injections.
+type Spec<'a> = (&'a str, &'a str, &'a [&'a str], &'a str, Option<&'a str>);
+
+fn plugins(specs: &[Spec]) -> Option<(tempfile::TempDir, Vec<PluginId>)> {
+    let lib = plugin::test_lib::library(false)?;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut ids = Vec::new();
+    for (id, ext, aliases, highlights, injections) in specs {
+        plugin::test_lib::plugin_dir(tmp.path(), id, ext, "tree_sitter_cmake", lib, highlights);
+        if !aliases.is_empty() {
+            let list: Vec<String> = aliases.iter().map(|a| format!("\"{a}\"")).collect();
+            plugin::test_lib::add_manifest_lines(tmp.path(), id, &format!("aliases = [{}]", list.join(", ")));
+        }
+        if let Some(src) = injections {
+            plugin::test_lib::set_injections(tmp.path(), id, src);
+        }
+        ids.push(plugin::test_lib::register_dir(tmp.path(), id));
+    }
+    Some((tmp, ids))
+}
+
+fn ready(a: &App, id: &str) -> bool {
+    a.grammars
+        .iter()
+        .any(|(i, st)| i == id && matches!(st, crate::tools_view::GrammarState::Ready))
+}
+
+const INNER_HIGHLIGHTS: &str = "(identifier) @keyword\n";
+
+/// A plugin on the CMake grammar with its own `queries/injections.scm` nests a built-in language
+/// (a command's name as Python) and another plugin (an unquoted argument, by id; by alias in a
+/// second host), in the editor and in a diff side.
+#[tokio::test(flavor = "multi_thread")]
+async fn injections_plugin_nests_built_ins_and_other_plugins() {
+    let Some((_plugins, ids)) = plugins(&[
+        ("injb_in", "injbin", &["injb-al"], INNER_HIGHLIGHTS, None),
+        (
+            "injb_host_id",
+            "injbhid",
+            &[],
+            include_str!("syntax/queries/cmake.scm"),
+            Some(
+                "((normal_command (identifier) @injection.content) (#set! injection.language \"python\"))\n\
+                 ((unquoted_argument) @injection.content (#set! injection.language \"INJB_IN\"))\n",
+            ),
+        ),
+        (
+            "injb_host_alias",
+            "injbhal",
+            &[],
+            include_str!("syntax/queries/cmake.scm"),
+            Some("((unquoted_argument) @injection.content (#set! injection.language \"Injb-Al\"))\n"),
+        ),
+    ]) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let text = "set(abc)\n";
+    let root = project(dir.path(), &[("a.injbhid", text), ("b.injbhal", text)]);
+    let mut app = open_app(&root, FakeLauncher::new(FakeOptions::default()));
+    app.syntax_plugins = ids.clone();
+    app.test_execute(crate::command::Command::RebuildSyntaxPlugins);
+    open(&mut app, &root.join("a.injbhid"));
+    let all = |a: &App| {
+        ["injb_in", "injb_host_id", "injb_host_alias"]
+            .iter()
+            .all(|id| ready(a, id))
+    };
+    let done = app.settle(|a| all(a) && parsed(a)).await;
+    assert!(
+        done,
+        "no load or parse: {:?} {:?}",
+        app.grammars,
+        app.message.as_ref().map(|m| &m.text)
+    );
+    let spans = editor_spans(&mut app);
+    // `set` as Python (a built-in), `abc` as the other plugin's identifier.
+    let name = inside(&spans, 0, "set");
+    assert_eq!(name, standalone(Language::Python, "set"));
+    assert!(!name.is_empty());
+    assert_eq!(inside(&spans, 4, "abc"), [(0, 3, "keyword")], "{spans:?}");
+    // By alias, in the second host.
+    open(&mut app, &root.join("b.injbhal"));
+    assert!(app.settle(parsed).await, "no parse");
+    let spans = editor_spans(&mut app);
+    assert_eq!(inside(&spans, 4, "abc"), [(0, 3, "keyword")], "{spans:?}");
+    // A diff tab's side (`highlight_text`).
+    let side = highlight_text(Language::Plugin(ids[1]), text);
+    assert_eq!(inside(&side, 4, "abc"), [(0, 3, "keyword")]);
+    assert_eq!(inside(&side, 0, "set"), standalone(Language::Python, "set"));
+}
+
+/// A Markdown fence names a plugin by id or alias: coloured like a file of the plugin once it has
+/// loaded, also when it loads after the document was drawn (no edit needed).
+#[tokio::test(flavor = "multi_thread")]
+async fn injections_a_fence_naming_a_plugin_is_coloured_when_it_loads() {
+    let Some((_plugins, ids)) = plugins(&[("injb_fence", "injbfence", &["injb-fn"], INNER_HIGHLIGHTS, None)]) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let text = "```injb_fence\nabc\n```\n\n```INJB-FN\ndef\n```\n";
+    let mut app = md_app(dir.path(), text).await;
+    // Before the plugin loads: raw.
+    let spans = editor_spans(&mut app);
+    assert!(spans.iter().any(|s| key(s) == "markup.raw"), "{spans:?}");
+    assert!(!spans.iter().any(|s| key(s) == "keyword"), "{spans:?}");
+    // The plugin loads in the background, no edit.
+    app.syntax_plugins = ids;
+    app.test_execute(crate::command::Command::RebuildSyntaxPlugins);
+    assert!(app.settle(|a| ready(a, "injb_fence")).await, "no load");
+    let spans = editor_spans(&mut app);
+    let (a, d) = (text.find("abc").unwrap(), text.find("def").unwrap());
+    assert_eq!(inside(&spans, a, "abc"), [(0, 3, "keyword")], "{spans:?}");
+    assert_eq!(inside(&spans, d, "def"), [(0, 3, "keyword")], "{spans:?}");
 }

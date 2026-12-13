@@ -241,8 +241,23 @@ impl InjectionQuery {
     }
 }
 
-/// The language's compiled injection query (none without one; a plugin's is not read yet).
+impl InjectionQuery {
+    /// The languages the patterns name with `#set! injection.language` (sorted, deduplicated), and
+    /// whether some pattern takes the name from the text (`@injection.language`).
+    pub(super) fn named(&self) -> (Vec<&str>, bool) {
+        let mut names: Vec<&str> = self.props.iter().filter_map(|p| p.language.as_deref()).collect();
+        names.sort_unstable();
+        names.dedup();
+        (names, self.language.is_some())
+    }
+}
+
+/// The language's compiled injection query (none without one; a plugin's is compiled by
+/// `plugin::load`, so none until then).
 pub(super) fn injection_query(language: Language) -> Option<&'static InjectionQuery> {
+    if let Language::Plugin(p) = language {
+        return p.get().injections.get()?.as_ref();
+    }
     static QUERIES: [OnceLock<Option<InjectionQuery>>; Language::BUILT_IN.len()] =
         [const { OnceLock::new() }; Language::BUILT_IN.len()];
     if language.injection_queries().is_empty() {

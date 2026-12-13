@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 use super::config::{self, AutoPair, LanguageConfig};
-use super::highlight::HighlightQuery;
+use super::highlight::{HighlightQuery, InjectionQuery};
 use super::{Language, Scope};
 
 /// The manifest's file name inside a plugin's directory.
@@ -29,6 +29,8 @@ pub struct Manifest {
     pub id: String,
     pub name: String,
     pub symbol: String,
+    /// Extra names an injection may use (a Markdown fence's info string), lowercased.
+    pub aliases: Vec<String>,
     pub extensions: Vec<String>,
     pub filenames: Vec<String>,
     pub shebangs: Vec<String>,
@@ -51,6 +53,8 @@ pub struct Plugin {
     pub id: &'static str,
     pub name: &'static str,
     pub symbol: &'static str,
+    /// Lowercased names an injection may use besides the id and name.
+    pub aliases: Vec<String>,
     pub extensions: Vec<String>,
     pub filenames: Vec<String>,
     pub shebangs: Vec<String>,
@@ -62,6 +66,9 @@ pub struct Plugin {
     pub(super) grammar: OnceLock<tree_sitter::Language>,
     /// Installed by `load` before the grammar; `highlight::query` reads it.
     pub(super) query: OnceLock<HighlightQuery>,
+    /// Installed by `load` with the query: `None` without a `queries/injections.scm` (or a capture
+    /// of `@injection.content`).
+    pub(super) injections: OnceLock<Option<InjectionQuery>>,
 }
 
 static REGISTRY: RwLock<Vec<&'static Plugin>> = RwLock::new(Vec::new());
@@ -98,6 +105,7 @@ pub fn register(m: Manifest) -> Result<PluginId, String> {
         id: leak_str(&m.id),
         name: leak_str(&m.name),
         symbol: leak_str(&m.symbol),
+        aliases: m.aliases,
         extensions: m.extensions,
         filenames: m.filenames,
         shebangs: m.shebangs,
@@ -107,6 +115,7 @@ pub fn register(m: Manifest) -> Result<PluginId, String> {
         code_kinds: m.code_kinds,
         grammar: OnceLock::new(),
         query: OnceLock::new(),
+        injections: OnceLock::new(),
     }));
     registry.push(plugin);
     Ok(PluginId(registry.len() as u32 - 1))
@@ -171,6 +180,26 @@ impl Plugin {
         }
         Ok((source, files))
     }
+
+    /// Compiles `queries/injections.scm` (missing = none) for `grammar`; an error names the file,
+    /// line and column like the highlight query's.
+    fn injection_query_compiled(&self, grammar: &tree_sitter::Language) -> Result<Option<InjectionQuery>, String> {
+        let path = self.dir.join("queries/injections.scm");
+        let source = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        InjectionQuery::compile(self.id, grammar, &source).map_err(|e| {
+            format!(
+                "{}: injection query, line {} column {}: {}",
+                path.display(),
+                e.row + 1,
+                e.column + 1,
+                e.message
+            )
+        })
+    }
 }
 
 impl PluginId {
@@ -221,7 +250,9 @@ impl PluginId {
         })?;
         // The query first: a visible grammar always has its query. Two loads at once (two apps in
         // tests) open the same library, so whichever query and grammar win the `set`s match.
+        let injections = plugin.injection_query_compiled(&grammar)?;
         let _ = plugin.query.set(query);
+        let _ = plugin.injections.set(injections);
         let _ = plugin.grammar.set(grammar);
         // The grammar's tables live in the library: never unloaded from here on (trees, queries
         // and parsers point into it).
@@ -353,6 +384,7 @@ pub fn parse(text: &str, file: &str) -> (Option<Manifest>, Vec<String>) {
         id: String::new(),
         name: String::new(),
         symbol: String::new(),
+        aliases: Vec::new(),
         extensions: Vec::new(),
         filenames: Vec::new(),
         shebangs: Vec::new(),
@@ -428,6 +460,14 @@ pub fn parse(text: &str, file: &str) -> (Option<Manifest>, Vec<String>) {
             "comment_kinds" => m.comment_kinds = p.strings(&key, &value),
             "string_kinds" => m.string_kinds = p.strings(&key, &value),
             "code_kinds" => m.code_kinds = p.strings(&key, &value),
+            "aliases" => {
+                m.aliases = p
+                    .strings(&key, &value)
+                    .into_iter()
+                    .map(|a| a.trim().to_lowercase())
+                    .filter(|a| !a.is_empty())
+                    .collect();
+            }
             _ => p.error(format!("unknown key `{key}`")),
         }
     }
@@ -651,6 +691,19 @@ pub(crate) mod test_lib {
         std::fs::copy(lib, dir.join(LIBRARY)).unwrap();
         std::fs::write(dir.join("queries/highlights.scm"), highlights).unwrap();
         dir
+    }
+
+    /// Adds top-level manifest lines (`aliases = ["x"]`) to `<parent>/<id>/language.toml`, ahead
+    /// of its `[files]` table.
+    pub(crate) fn add_manifest_lines(parent: &Path, id: &str, lines: &str) {
+        let path = parent.join(id).join(MANIFEST);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{lines}\n{text}")).unwrap();
+    }
+
+    /// Writes `<parent>/<id>/queries/injections.scm`.
+    pub(crate) fn set_injections(parent: &Path, id: &str, source: &str) {
+        std::fs::write(parent.join(id).join("queries/injections.scm"), source).unwrap();
     }
 
     /// Registers the plugin in `<parent>/<id>`.
@@ -1173,6 +1226,72 @@ shebang = []
         std::fs::write(pid.get().dir.join("queries/jed.scm"), "(identifier) @variable\n").unwrap();
         pid.load().unwrap();
         assert!(l.grammar().is_some() && highlight::query(l).is_some());
+    }
+
+    #[test]
+    fn syntax_plugins_aliases_are_lowercased_and_found_by_injection_names() {
+        let id = unique("aliast");
+        let text = format!("id = \"{id}\"\nname = \"Alias T\"\naliases = [\"Als-One\", \" \", \"als-two\"]\n");
+        let m = ok(&text);
+        assert_eq!(m.aliases, ["als-one", "als-two"]);
+        let (_, errors) = parse("id = \"x\"\naliases = \"nope\"\n", "f");
+        assert!(
+            errors.iter().any(|e| e.contains("`aliases` must be an array")),
+            "{errors:?}"
+        );
+        let pid = register(m).unwrap();
+        for name in [id.as_str(), "ALS-ONE", "als-two", "alias t"] {
+            assert_eq!(
+                Language::from_injection_name(name),
+                Some(Language::Plugin(pid)),
+                "{name}"
+            );
+        }
+        assert_eq!(Language::from_injection_name("als-three"), None);
+    }
+
+    #[test]
+    fn syntax_plugins_load_reads_injections_scm() {
+        let Some((_tmp, pid)) = cmake_plugin(false, "tree_sitter_cmake", CMAKE_QUERY) else {
+            return;
+        };
+        let l = Language::Plugin(pid);
+        // Missing file: no injections, not an error.
+        pid.load().unwrap();
+        assert!(highlight::injection_query(l).is_none());
+        assert!(pid.get().injections.get().is_some_and(|q| q.is_none()));
+
+        // A second plugin with the file.
+        let Some((_tmp2, pid2)) = cmake_plugin(false, "tree_sitter_cmake", CMAKE_QUERY) else {
+            return;
+        };
+        let src = "((quoted_argument) @injection.content (#set! injection.language \"python\"))\n\
+                   ((line_comment) @injection.content (#set! injection.language \"nowhere\"))\n\
+                   ((bracket_argument) @injection.content @injection.language)\n";
+        std::fs::write(pid2.get().dir.join("queries/injections.scm"), src).unwrap();
+        pid2.load().unwrap();
+        let q = highlight::injection_query(Language::Plugin(pid2)).expect("compiled");
+        assert_eq!(q.named(), (vec!["nowhere", "python"], true));
+    }
+
+    #[test]
+    fn syntax_plugins_load_reports_a_broken_injection_query_with_its_position() {
+        let Some((_tmp, pid)) = cmake_plugin(false, "tree_sitter_cmake", CMAKE_QUERY) else {
+            return;
+        };
+        std::fs::write(
+            pid.get().dir.join("queries/injections.scm"),
+            "(source_file) @injection.content\n  (no_such_node) @y\n",
+        )
+        .unwrap();
+        let e = pid.load().unwrap_err();
+        assert!(e.contains("injections.scm: injection query, line 2 column 4:"), "{e}");
+        assert!(!pid.loaded());
+        // Fixed: the next load succeeds.
+        std::fs::write(pid.get().dir.join("queries/injections.scm"), "(source_file) @x\n").unwrap();
+        pid.load().unwrap();
+        // No `@injection.content`: nothing injected.
+        assert!(highlight::injection_query(Language::Plugin(pid)).is_none());
     }
 
     /// Two loads at once (two apps): both succeed and leave one grammar with its query.

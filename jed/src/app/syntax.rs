@@ -262,6 +262,9 @@ impl App {
                 for (_, buf) in self.buffers.iter_mut() {
                     if buf.syntax.language() == language {
                         buf.syntax.grammar_installed();
+                    } else {
+                        // A Markdown fence naming this plugin was plain until now.
+                        buf.syntax.injected_language_loaded();
                     }
                 }
                 if replaced_in_use {

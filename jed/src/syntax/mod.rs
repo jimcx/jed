@@ -179,6 +179,14 @@ impl Syntax {
         }
     }
 
+    /// A language that this buffer's language may inject has loaded (a plugin): forgets the cached
+    /// colours so the next draw recomputes them, for a language with injections only.
+    pub fn injected_language_loaded(&mut self) {
+        if highlight::injection_query(self.language).is_some() {
+            self.highlights.clear();
+        }
+    }
+
     /// The parse tree, only while it matches the text exactly.
     pub fn tree(&self) -> Option<&Tree> {
         current(&self.state)
