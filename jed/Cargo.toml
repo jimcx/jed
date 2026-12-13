@@ -11,6 +11,7 @@ testing = ["jterm/testing"]
 jtui = { path = "../crates/jtui" }
 jterm = { path = "../crates/jterm" }
 anyhow = "1.0.105"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 arboard = { workspace = true }
 crossterm = { workspace = true }
 futures-util = { workspace = true }

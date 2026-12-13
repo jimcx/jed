@@ -1592,6 +1592,8 @@ pub enum GroupContent {
     Hex,
     /// A Markdown preview (`group_markdown` gives its blocks; the frontend typesets them).
     Markdown,
+    /// An image tab (`active_image` gives its model; the frontend paints the frame).
+    Image,
     /// A shell tab (`group_shell` gives its rows).
     Shell,
 }
@@ -1699,6 +1701,8 @@ impl App {
             GroupContent::Hex
         } else if g.active_markdown().is_some() {
             GroupContent::Markdown
+        } else if g.active_image().is_some() {
+            GroupContent::Image
         } else {
             GroupContent::Shell
         })
@@ -1777,7 +1781,7 @@ impl App {
                 GroupContent::Diff => self.group_diff(group, area.width, area.height),
                 GroupContent::Hex => self.group_hex(group, area.width, area.height),
                 GroupContent::Shell => self.group_shell(group, area.width, area.height),
-                GroupContent::Splash | GroupContent::Markdown => None,
+                GroupContent::Splash | GroupContent::Markdown | GroupContent::Image => None,
             };
             let text = laid
                 .as_ref()

@@ -157,6 +157,10 @@ linux GitHistory PageUp GitHistory(PageUp)
 linux GitHistory Up GitHistory(Up)
 linux Hex Alt+E HexToggleByteOrder
 linux Hex Alt+P HexFollowPointer
+linux Image Ctrl+- ImageZoomOut
+linux Image Ctrl+0 ImageZoomFit
+linux Image Ctrl+1 ImageActualSize
+linux Image Ctrl+= ImageZoomIn
 linux Locations Down Locations(Down)
 linux Locations End Locations(Last)
 linux Locations Enter Locations(Open)
@@ -516,6 +520,10 @@ macos GitHistory PageUp GitHistory(PageUp)
 macos GitHistory Up GitHistory(Up)
 macos Hex Alt+E HexToggleByteOrder
 macos Hex Alt+P HexFollowPointer
+macos Image Cmd+- ImageZoomOut
+macos Image Cmd+0 ImageZoomFit
+macos Image Cmd+1 ImageActualSize
+macos Image Cmd+= ImageZoomIn
 macos Locations Down Locations(Down)
 macos Locations End Locations(Last)
 macos Locations Enter Locations(Open)

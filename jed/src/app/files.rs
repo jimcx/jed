@@ -86,6 +86,8 @@ pub(super) enum Loaded {
     /// Boxed: a `Buffer` is several times bigger than any other event.
     Text(Box<Buffer>),
     Binary(crate::hex::HexDoc),
+    /// An image file, sniffed by its bytes: the tab decodes it itself (`app/image.rs`).
+    Image(image::ImageFormat),
 }
 
 /// An open in flight: what to do once the buffer arrives. A later request for the same file
@@ -155,6 +157,11 @@ impl App {
         // on it, another group's hex tab's bytes in a new tab.
         let open = self.buffers.find_path(&path);
         let text_here = open.is_some_and(|id| self.group().find(id).is_some());
+        if (self.group().find_image(&path).is_some() || open.is_none()) && self.show_image(&path, focus) {
+            self.record_open(&path);
+            self.open_shown = self.next_open_seq();
+            return;
+        }
         let hex_here = self.group().find_hex(&path).is_some();
         if ((hex_here && !text_here) || open.is_none()) && self.show_hex(&path, focus) {
             // A hex tab already shown is a successful open.
@@ -269,9 +276,25 @@ impl App {
         let unopened = match &result {
             Err(e) => backup.take().map(|b| (b, e.to_string())),
             Ok(Loaded::Binary(_)) => backup.take().map(|b| (b, "binary file".to_string())),
+            Ok(Loaded::Image(_)) => backup.take().map(|b| (b, "image file".to_string())),
             Ok(Loaded::Text(_)) => None,
         };
         match result {
+            Ok(Loaded::Image(_)) if !edits.is_empty() => {
+                let what = edits[0].what;
+                self.notify(
+                    Level::Error,
+                    format!("{what} not applied to {}: image file", path.display()),
+                )
+            }
+            Ok(Loaded::Image(_)) if background => {}
+            Ok(Loaded::Image(format)) => {
+                if restore.is_some() || restore_lines.is_some() {
+                    let text = format!("{}: image file, its history entry not restored", path.display());
+                    self.notify(Level::Error, text);
+                }
+                self.add_image_tab(path.clone(), format, focus, superseded);
+            }
             Ok(Loaded::Binary(_)) if !edits.is_empty() => {
                 let what = edits[0].what;
                 self.notify(

@@ -106,6 +106,7 @@ pub enum TabKind {
     Text,
     Diff,
     Hex,
+    Image,
     Markdown,
     Shell,
 }
@@ -174,6 +175,14 @@ fn items<'a>(group: &'a Group, buffers: &'a Buffers) -> Vec<Item<'a>> {
                 title: h.name(),
                 path: Some(h.path.as_path()),
                 deleted: h.deleted,
+                dirty: false,
+                mark: None,
+            },
+            Tab::Image(i) => Item {
+                kind: TabKind::Image,
+                title: i.name(),
+                path: Some(i.path.as_path()),
+                deleted: i.deleted,
                 dirty: false,
                 mark: None,
             },

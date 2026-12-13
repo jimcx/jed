@@ -141,7 +141,7 @@ pub fn banner_buffer<'a>(
     match tab {
         Some(Tab::Text(t)) => buffers.get(t.buffer),
         Some(Tab::Diff(d)) if !d.pair.is_thread() => buffers.iter().find(|(_, b)| b.path == d.path).map(|(_, b)| b),
-        Some(Tab::Diff(_) | Tab::Hex(_) | Tab::Markdown(_) | Tab::Shell(_)) | None => None,
+        Some(Tab::Diff(_) | Tab::Hex(_) | Tab::Image(_) | Tab::Markdown(_) | Tab::Shell(_)) | None => None,
     }
 }
 

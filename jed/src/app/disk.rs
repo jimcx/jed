@@ -106,6 +106,15 @@ impl App {
         for path in hex {
             self.check_hex(path);
         }
+        let mut images: Vec<PathBuf> = Vec::new();
+        for i in self.groups.image_tabs() {
+            if filter(&i.path) && !images.contains(&i.path) {
+                images.push(i.path.clone());
+            }
+        }
+        for path in images {
+            self.check_image(path);
+        }
     }
 
     /// Reads a hex tab's file off the UI thread (`hex::check`, against the tabs' bytes) →

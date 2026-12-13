@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use crate::buffer::BufferId;
 use crate::diff_view::DiffTab;
 use crate::hex::HexTab;
+use crate::image_tab::ImageTab;
 use crate::layout::{DropSide, GroupId, SplitDir, SplitTree};
 use crate::markdown_tab::MarkdownTab;
 use crate::shell::ShellTab;
@@ -30,6 +31,8 @@ pub enum Tab {
     Hex(Box<HexTab>),
     /// A rendered Markdown preview of a text buffer (read only).
     Markdown(Box<MarkdownTab>),
+    /// A picture (`ImageTab`, read only).
+    Image(Box<ImageTab>),
     Shell(Box<ShellTab>),
 }
 
@@ -43,6 +46,7 @@ pub enum TabIdentity {
     Diff(u64),
     Hex(u64),
     Markdown(u64),
+    Image(u64),
     Shell(RunId),
 }
 
@@ -85,6 +89,20 @@ impl Tab {
     pub fn markdown_mut(&mut self) -> Option<&mut MarkdownTab> {
         match self {
             Tab::Markdown(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn image(&self) -> Option<&ImageTab> {
+        match self {
+            Tab::Image(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    pub fn image_mut(&mut self) -> Option<&mut ImageTab> {
+        match self {
+            Tab::Image(i) => Some(i),
             _ => None,
         }
     }
@@ -140,6 +158,7 @@ impl Tab {
             }
             (Tab::Hex(a), Tab::Hex(b)) => a.path == b.path,
             (Tab::Markdown(a), Tab::Markdown(b)) => a.source == b.source,
+            (Tab::Image(a), Tab::Image(b)) => a.path == b.path,
             _ => false,
         }
     }
@@ -151,6 +170,7 @@ impl Tab {
             Tab::Diff(d) => TabIdentity::Diff(d.id),
             Tab::Hex(h) => TabIdentity::Hex(h.id),
             Tab::Markdown(m) => TabIdentity::Markdown(m.id),
+            Tab::Image(i) => TabIdentity::Image(i.id),
             Tab::Shell(s) => TabIdentity::Shell(s.run.id),
         }
     }
@@ -267,6 +287,20 @@ impl Group {
 
     pub fn active_hex_mut(&mut self) -> Option<&mut HexTab> {
         self.tabs.get_mut(self.active).and_then(Tab::hex_mut)
+    }
+
+    /// The active tab, when it's an image.
+    pub fn active_image(&self) -> Option<&ImageTab> {
+        self.tabs.get(self.active).and_then(Tab::image)
+    }
+
+    pub fn active_image_mut(&mut self) -> Option<&mut ImageTab> {
+        self.tabs.get_mut(self.active).and_then(Tab::image_mut)
+    }
+
+    /// The image tab of `path`.
+    pub fn find_image(&self, path: &std::path::Path) -> Option<usize> {
+        self.tabs.iter().position(|t| t.image().is_some_and(|i| i.path == path))
     }
 
     /// The active tab, when it's a Markdown preview.
@@ -525,6 +559,18 @@ impl Groups {
             .flat_map(|g| g.tabs.iter_mut().filter_map(Tab::hex_mut))
     }
 
+    /// Every image tab, in any group.
+    pub fn image_tabs(&self) -> impl Iterator<Item = &ImageTab> {
+        self.map.values().flat_map(|g| g.tabs.iter().filter_map(Tab::image))
+    }
+
+    /// Every image tab, in any group.
+    pub fn image_tabs_mut(&mut self) -> impl Iterator<Item = &mut ImageTab> {
+        self.map
+            .values_mut()
+            .flat_map(|g| g.tabs.iter_mut().filter_map(Tab::image_mut))
+    }
+
     /// The group and index of the preview of `source`, if any group has one.
     pub fn find_markdown(&self, source: BufferId) -> Option<(GroupId, usize)> {
         // In group order, so the pick is the same every time.
@@ -653,6 +699,7 @@ impl Groups {
             Some(Tab::Diff(d)) => Some(Tab::Diff(Box::new(d.copy(diff_id)))),
             Some(Tab::Hex(h)) => Some(Tab::Hex(h.clone())),
             Some(Tab::Markdown(m)) => Some(Tab::Markdown(Box::new(m.copy()))),
+            Some(Tab::Image(i)) => Some(Tab::Image(Box::new(i.copy()))),
             // A shell can't be in two groups: the new one is left empty.
             Some(Tab::Shell(_)) => None,
             None => None,

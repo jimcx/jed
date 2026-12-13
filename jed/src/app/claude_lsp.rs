@@ -604,6 +604,7 @@ impl App {
         let why = match result {
             Err(e) => e.to_string(),
             Ok(Loaded::Binary(_)) => "binary file".to_string(),
+            Ok(Loaded::Image(_)) => "image file".to_string(),
             Ok(Loaded::Text(b)) if b.disk().is_none() => "no such file".to_string(),
             Ok(Loaded::Text(_)) => return false,
         };

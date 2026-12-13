@@ -26,6 +26,10 @@ use crate::view::View;
 /// Blocking: call from spawn_blocking.
 pub(super) fn load(path: &Path, raw: bool, indentation: Indentation) -> Result<Loaded, LoadError> {
     if !raw {
+        // An image file (by its first bytes, not its name) is decoded by its own tab.
+        if let Ok(Some(format)) = crate::image_tab::sniff(path) {
+            return Ok(Loaded::Image(format));
+        }
         // A big binary file is sniffed first, so it is never read whole.
         if hex::is_big_binary(path).map_err(LoadError::Io)? {
             return open_hex(path);
@@ -79,6 +83,12 @@ pub(super) enum ViewEvent {
     },
     /// A paged hex selection read for Cmd+C: its text, or why it couldn't be read.
     HexCopied { text: std::io::Result<String> },
+    /// An image tab's file was decoded (or checked) off the UI thread (`app/image.rs`): the
+    /// outcome for every image tab of `path`.
+    Image {
+        path: PathBuf,
+        outcome: crate::image_tab::Outcome,
+    },
     /// A big document's Markdown render (`MarkdownTab::id`, the generation asked for, the width
     /// and source revision it is for); an older generation's is dropped.
     MarkdownRendered {
@@ -110,6 +120,7 @@ impl App {
                 }
                 self.needs_redraw = true;
             }
+            ViewEvent::Image { path, outcome } => self.image_decoded(path, outcome),
             ViewEvent::MarkdownRendered {
                 tab,
                 generation,
@@ -183,7 +194,15 @@ impl App {
             buf.seal_undo();
         }
         let text = reopen.then(|| self.clean_text_tab(&path)).flatten();
+        let image = reopen.then(|| self.group().find_image(&path)).flatten();
         let tab = Tab::Hex(Box::new(HexTab::new(path.clone(), doc)));
+        if let (None, Some(i)) = (&text, image) {
+            self.replace_tab(i, tab, None);
+            if focus {
+                self.ui.focus = Focus::Editor;
+            }
+            return self.reveal_active();
+        }
         match text {
             Some((i, buffer)) => self.replace_tab(i, tab, Some(buffer)),
             None => match self.group().find_hex(&path) {
@@ -224,7 +243,7 @@ impl App {
 
     /// Puts `tab` at the active group's tab `i` and activates it; `old`: the buffer the replaced
     /// tab showed, dropped when no tab shows it any more.
-    fn replace_tab(&mut self, i: usize, tab: Tab, old: Option<BufferId>) {
+    pub(super) fn replace_tab(&mut self, i: usize, tab: Tab, old: Option<BufferId>) {
         let group = self.group_mut();
         group.tabs[i] = tab;
         group.active = i;
@@ -256,6 +275,21 @@ impl App {
     /// tab in its place. Refused while the buffer has unsaved edits (the bytes shown are the
     /// file's, not the buffer's).
     pub(super) fn reopen_as_hex(&mut self) {
+        if let Some(image) = self.group().active_image() {
+            let path = image.path.clone();
+            if self.show_hex_in_group(&path) || self.opening.contains_key(&path) {
+                return;
+            }
+            return self.start_open(
+                path,
+                OpenRequest {
+                    focus: true,
+                    raw: true,
+                    reopen: true,
+                    ..Default::default()
+                },
+            );
+        }
         let Some(id) = self.group().active_tab().map(|t| t.buffer) else {
             return;
         };
@@ -285,7 +319,7 @@ impl App {
     }
 
     /// The active group's hex tab of `path` shown, if it has one.
-    fn show_hex_in_group(&mut self, path: &Path) -> bool {
+    pub(super) fn show_hex_in_group(&mut self, path: &Path) -> bool {
         let Some(i) = self.group().find_hex(path) else {
             return false;
         };

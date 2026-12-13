@@ -129,6 +129,7 @@ pub fn kind_glyph(kind: jed::gui::TabKind) -> &'static str {
         TabKind::Text => "T",
         TabKind::Diff => "±",
         TabKind::Hex => "#",
+        TabKind::Image => "▣",
         TabKind::Markdown => "M",
         TabKind::Shell => ">",
     }

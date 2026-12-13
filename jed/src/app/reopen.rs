@@ -101,7 +101,7 @@ impl App {
         self.closed.pending = None;
         let gone = match result {
             Ok(super::files::Loaded::Text(buf)) => buf.disk().is_none(),
-            Ok(super::files::Loaded::Binary(_)) => false,
+            Ok(super::files::Loaded::Binary(_) | super::files::Loaded::Image(_)) => false,
             Err(_) => true,
         };
         let alone = self

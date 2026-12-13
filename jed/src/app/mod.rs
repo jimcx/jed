@@ -36,6 +36,7 @@ pub use git_history::StreamProbe;
 mod hex;
 mod history;
 mod hover;
+mod image;
 mod indentation;
 mod inline_rename;
 mod ipc;
@@ -877,6 +878,7 @@ impl App {
     /// language servers.
     pub(crate) fn start(&mut self) {
         self.sync_touch_layout();
+        self.start_image_jobs();
         self.start_tool_logs();
         self.load_grammars();
         if self.mode.is_single() {
@@ -1358,6 +1360,7 @@ impl App {
             Focus::Editor if self.group().active_diff().is_some() => Context::Diff,
             Focus::Editor if self.group().active_hex().is_some() => Context::Hex,
             Focus::Editor if self.group().active_markdown().is_some() => Context::Markdown,
+            Focus::Editor if self.group().active_image().is_some() => Context::Image,
             Focus::Editor if self.active_commit().is_some() => Context::Commit,
             Focus::Editor if self.group().active_shell().is_some() => Context::Shell,
             Focus::Terminal => Context::Shell,
@@ -1880,6 +1883,7 @@ impl App {
             Command::ConvertIndentationToTabs => self.convert_indentation(false),
             Command::ReopenAsHex => self.reopen_as_hex(),
             Command::ReopenAsText => self.reopen_as_text(),
+            Command::ReopenAsImage => self.reopen_as_image(),
             Command::HexToggleInspector => self.hex_toggle_inspector(),
             Command::HexToggleByteOrder => self.hex_toggle_byte_order(),
             Command::HexCycleGrouping => self.hex_cycle_grouping(),
@@ -1945,6 +1949,7 @@ impl App {
             _ if self.diff_command(cmd) => {}
             _ if self.hex_command(cmd) => {}
             _ if self.markdown_command(cmd) => {}
+            _ if self.image_command(cmd) => {}
             _ => {
                 if edit::is_edit(cmd) && !self.active_writable() {
                     return;
@@ -1963,7 +1968,7 @@ impl App {
         if self.composer_copy(cut) || self.diff_copy(cut) {
             return;
         }
-        if !cut && (self.hex_copy() || self.markdown_copy()) {
+        if !cut && (self.hex_copy() || self.markdown_copy() || self.image_copy()) {
             return;
         }
         if !cut && self.terminal_copy() {
@@ -2145,6 +2150,11 @@ impl App {
 
 #[cfg(test)]
 impl App {
+    /// Every open file and hex / image tab checked against disk now.
+    pub fn test_check_disk(&mut self) {
+        self.check_open_files(|_| true);
+    }
+
     /// A git status refresh now (after the test changed the repository).
     pub fn test_refresh_git(&mut self) {
         self.refresh_git(None);

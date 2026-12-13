@@ -399,6 +399,15 @@ pub enum Command {
     OpenMarkdownPreview,
     /// "View: Reopen as Text": a hex tab's file in a text tab in its place, unless it's binary.
     ReopenAsText,
+    /// "View: Reopen as Image": a hex tab's file in an image tab in its place (a file that
+    /// decodes).
+    ReopenAsImage,
+    /// "Image: Zoom In" / "Zoom Out": the next / previous level (10 % … 1600 %).
+    ImageZoomIn,
+    ImageZoomOut,
+    /// "Image: Zoom to Fit" (never past 100 %) / "Image: Actual Size" (100 %).
+    ImageZoomFit,
+    ImageActualSize,
     /// "Hex: Toggle Data Inspector": shows / hides the data inspector panel on hex tabs.
     HexToggleInspector,
     /// "Hex: Toggle Byte Order": the inspector reads little- or big-endian.
@@ -1399,7 +1408,13 @@ impl Command {
             Command::ConvertIndentationToSpaces,
             Command::ConvertIndentationToTabs,
         ]);
-        all.extend([Command::ReopenAsHex, Command::ReopenAsText]);
+        all.extend([Command::ReopenAsHex, Command::ReopenAsText, Command::ReopenAsImage]);
+        all.extend([
+            Command::ImageZoomIn,
+            Command::ImageZoomOut,
+            Command::ImageZoomFit,
+            Command::ImageActualSize,
+        ]);
         all.extend([
             Command::HexToggleInspector,
             Command::HexToggleByteOrder,
@@ -1863,6 +1878,11 @@ impl Command {
             Command::ReopenAsHex => "view.reopenAsHex".into(),
             Command::OpenMarkdownPreview => "markdown.openPreview".into(),
             Command::ReopenAsText => "view.reopenAsText".into(),
+            Command::ReopenAsImage => "view.reopenAsImage".into(),
+            Command::ImageZoomIn => "image.zoomIn".into(),
+            Command::ImageZoomOut => "image.zoomOut".into(),
+            Command::ImageZoomFit => "image.zoomFit".into(),
+            Command::ImageActualSize => "image.actualSize".into(),
             Command::HexToggleInspector => "hex.toggleInspector".into(),
             Command::HexToggleByteOrder => "hex.toggleEndianness".into(),
             Command::HexCycleGrouping => "hex.cycleGrouping".into(),
@@ -2338,6 +2358,11 @@ impl Command {
             Command::ReopenAsHex => "View: Reopen as Hex",
             Command::OpenMarkdownPreview => "Markdown: Open Preview to the Side",
             Command::ReopenAsText => "View: Reopen as Text",
+            Command::ReopenAsImage => "View: Reopen as Image",
+            Command::ImageZoomIn => "Image: Zoom In",
+            Command::ImageZoomOut => "Image: Zoom Out",
+            Command::ImageZoomFit => "Image: Zoom to Fit",
+            Command::ImageActualSize => "Image: Actual Size",
             Command::HexToggleInspector => "Hex: Toggle Data Inspector",
             Command::HexToggleByteOrder => "Hex: Toggle Byte Order",
             Command::HexCycleGrouping => "Hex: Cycle Byte Grouping",
@@ -2651,6 +2676,11 @@ mod tests {
             Command::ReopenAsHex => 105,
             Command::OpenMarkdownPreview => 139,
             Command::ReopenAsText => 106,
+            Command::ReopenAsImage => 206,
+            Command::ImageZoomIn => 207,
+            Command::ImageZoomOut => 208,
+            Command::ImageZoomFit => 209,
+            Command::ImageActualSize => 210,
             Command::HexToggleInspector => 172,
             Command::HexToggleByteOrder => 173,
             Command::HexCopyValue => 174,

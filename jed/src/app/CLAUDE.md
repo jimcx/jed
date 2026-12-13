@@ -55,6 +55,7 @@ Summary only: [docs/dev/app.md](../../../docs/dev/app.md) has each submodule in 
 - `diff_view.rs` — diff tabs (`app.diffs`): the caret's keys, mouse (`Drag::Diff`) and copy / cut, `open_diff(path, Pair)`, `sync_diffs`, `diff_command`, stage / revert hunks
 - `diff_edit.rs` — editing in diff tabs: `edit::run` on a scratch `View` at the caret's bytes of the file's buffer; a file not open opens in the background first (`DiffViews::pending`)
 - `hex.rs` — hex tabs: binary files' load (`Loaded::Binary`), one tab per path, Reopen as Hex / Text, `hex_command` / `hex_copy`, Go to Offset, `hex_mouse`, paged docs' page reads / copy (`sync_hex_pages`)
+- `image.rs` — image tabs (`Tab::Image`): `start_image_job` (decode off-thread → `ViewEvent::Image` → `image_decoded`; a first decode that fails opens the hex tab, a failed reload keeps the picture and warns), `add_image_tab` / `show_image`, `check_image` (changes on disk), Reopen as Image, `image_command` (zoom, arrows pan, Home resets) / `image_copy` (the path)
 - `markdown.rs` — Markdown preview tabs (`Tab::Markdown`): opening to the side, `markdown_command` / `markdown_copy` / `markdown_mouse`, `sync_markdown` (follows the source)
 - `commit_tabs.rs` — commit tabs: `sync_commit_tabs`, `fit_commit_tabs`, opening a stat row's diff
 - `scm.rs` — the Source Control view (`app.scm`): focus, keys, stage / unstage, opening diffs (a Merge Changes file opens the file)

@@ -15,6 +15,7 @@ mod editor;
 mod find;
 mod hex;
 mod hover;
+mod image;
 mod keys;
 mod markdown;
 mod palette;
@@ -286,7 +287,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         editor_area.height -= find_pad;
 
         // A text, diff, hex or shell tab keeps the editor's last column for its scroll bar.
-        let mut bar = if group.tabs.is_empty() {
+        let mut bar = if group.tabs.is_empty() || group.active_image().is_some() {
             None
         } else {
             scrollbar::take_column(&mut editor_area)
@@ -423,6 +424,11 @@ pub fn render(f: &mut Frame, app: &mut App) {
             }
         }
         let mut markdown_drawn = false;
+        let image_drawn = group.active_image().is_some();
+        if let Some(i) = group.active_image_mut() {
+            image::render(f, editor_area, i, &app.theme);
+            text = editor_area;
+        }
         if let Some(m) = group.active_markdown_mut() {
             markdown_drawn = true;
             text = markdown::render(f, editor_area, m, &app.theme, focused);
@@ -557,7 +563,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
                     ));
                 }
             }
-            None if diff_hit.is_some() || hex_drawn || markdown_drawn || shell_drawn => {}
+            None if diff_hit.is_some() || hex_drawn || image_drawn || markdown_drawn || shell_drawn => {}
             None => {
                 f.buffer_mut().set_style(editor_area, app.theme.get("editor"));
                 splash::render(f, editor_area, &app.theme);

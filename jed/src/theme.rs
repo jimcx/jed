@@ -7,6 +7,12 @@ use jtui::style::{Mods, Rgb, Style as Neutral};
 use jtui::theme::{ANSI_KEYS, rgb, rgb_of, squiggle, to_ansi256};
 pub use jtui::theme::{ANSI_RESET, terminal_has_truecolor};
 
+/// A picture's pixel as a terminal colour (24 bits with `truecolor`, else the nearest of 256):
+/// the one colour that comes from data, not from a theme key (`ui::image`).
+pub fn pixel(r: u8, g: u8, b: u8, truecolor: bool) -> ratatui::style::Color {
+    rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b), truecolor)
+}
+
 pub struct Theme {
     base: jtui::theme::Theme,
     /// `syntax::KEYS`' neutral styles in order, resolved once when the theme is built (indexed by
@@ -218,6 +224,9 @@ fn own_entries() -> Vec<(&'static str, Neutral)> {
         ("tab.lifted", fg_bg(0xFFFFFF, 0x0E639C)),
         // The 1 px separator between adjacent tabs (VS Code's `tab.border`).
         ("tab.border", Neutral::new().bg(c(0x252526))),
+        // The two greys of the checkerboard behind a picture's transparent pixels.
+        ("image.checkerLight", Neutral::new().bg(c(0x3C3C3C))),
+        ("image.checkerDark", Neutral::new().bg(c(0x2B2B2B))),
         ("editor", fg_bg(0xD4D4D4, 0x1E1E1E)),
         ("editor.lineHighlight", Neutral::new().bg(c(0x2A2D2E))),
         // The GUI's primary cursor (a terminal draws its own).

@@ -78,6 +78,9 @@ pub enum Context {
     /// The editor has the focus and its active tab is a Markdown preview; bindings not found
     /// here come from `Editor` (movement, selection, copy).
     Markdown,
+    /// The editor has the focus and its active tab is an image; bindings not found here come
+    /// from `Editor` (arrows pan, copy).
+    Image,
     /// The editor has the focus and its active tab is a shell: keys bound to nothing (here or
     /// globally) go to the shell's terminal.
     Shell,
@@ -90,7 +93,7 @@ pub enum Context {
 }
 
 impl Context {
-    pub(crate) const ALL: [(Context, &'static str); 26] = [
+    pub(crate) const ALL: [(Context, &'static str); 27] = [
         (Context::Editor, "editor"),
         (Context::Explorer, "explorer"),
         (Context::Palette, "palette"),
@@ -114,6 +117,7 @@ impl Context {
         (Context::Task, "task"),
         (Context::Hex, "hex"),
         (Context::Markdown, "markdown"),
+        (Context::Image, "image"),
         (Context::Shell, "shell"),
         (Context::TermSearch, "termSearch"),
         (Context::Composer, "composer"),
@@ -149,6 +153,7 @@ impl Context {
             Context::Task => "Task",
             Context::Hex => "Hex View",
             Context::Markdown => "Markdown Preview",
+            Context::Image => "Image Preview",
             Context::Shell => "Terminal",
             Context::TermSearch => "Terminal Find",
             Context::Composer => "Review Comment",
@@ -181,7 +186,8 @@ impl Context {
             | Context::Composer
             | Context::Commit
             | Context::Hex
-            | Context::Markdown => Some(Context::Editor),
+            | Context::Markdown
+            | Context::Image => Some(Context::Editor),
             _ => None,
         }
     }
@@ -837,6 +843,15 @@ fn defaults(platform: Platform) -> Vec<Binding> {
         (KeyCode::Char('p'), alt, Command::HexFollowPointer),
     ];
 
+    // An image tab (falls back to the editor's keys: arrows pan, Home resets the pan, copy):
+    // Cmd on macOS, Ctrl on Linux. Cmd+1 shadows Focus Group 1 there.
+    let image = [
+        (KeyCode::Char('='), cmd, Command::ImageZoomIn),
+        (KeyCode::Char('-'), cmd, Command::ImageZoomOut),
+        (KeyCode::Char('0'), cmd, Command::ImageZoomFit),
+        (KeyCode::Char('1'), cmd, Command::ImageActualSize),
+    ];
+
     // The Source Control view's list: the explorer's keys (Space too).
     let scm = [
         (KeyCode::Up, none, Sc::Up),
@@ -1050,6 +1065,7 @@ fn defaults(platform: Platform) -> Vec<Binding> {
     );
     out.extend(diff.into_iter().map(|(k, m, c)| bind(k, m, Some(Context::Diff), c)));
     out.extend(hex.into_iter().map(|(k, m, c)| bind(k, m, Some(Context::Hex), c)));
+    out.extend(image.into_iter().map(|(k, m, c)| bind(k, m, Some(Context::Image), c)));
     out.extend(
         scm.into_iter()
             .map(|(k, m, c)| bind(k, m, Some(Context::Scm), Command::Scm(c))),
@@ -1294,6 +1310,53 @@ mod tests {
             linux.lookup(&key(KeyCode::Char('s'), KeyModifiers::CONTROL), ed),
             Some(Command::Save)
         );
+    }
+
+    #[test]
+    fn image_zoom_keys_on_both_platforms_in_the_image_context_only() {
+        let mac = Keymap::default_for(Platform::MacOs);
+        let linux = Keymap::default_for(Platform::Linux);
+        let want = [
+            ('=', Command::ImageZoomIn),
+            ('-', Command::ImageZoomOut),
+            ('0', Command::ImageZoomFit),
+            ('1', Command::ImageActualSize),
+        ];
+        for (c, cmd) in want {
+            assert_eq!(
+                mac.lookup(&key(KeyCode::Char(c), KeyModifiers::SUPER), Context::Image),
+                Some(cmd)
+            );
+            assert_eq!(
+                linux.lookup(&key(KeyCode::Char(c), KeyModifiers::CONTROL), Context::Image),
+                Some(cmd)
+            );
+            // Not in the editor (Cmd+1 / Ctrl+1 stay Focus Group 1 there).
+            assert_ne!(
+                mac.lookup(&key(KeyCode::Char(c), KeyModifiers::SUPER), Context::Editor),
+                Some(cmd)
+            );
+            assert_ne!(
+                linux.lookup(&key(KeyCode::Char(c), KeyModifiers::CONTROL), Context::Editor),
+                Some(cmd)
+            );
+        }
+        // Cmd+1 / Ctrl+1 is Actual Size on an image tab and Focus Group 1 everywhere else.
+        assert_eq!(
+            mac.lookup(&key(KeyCode::Char('1'), KeyModifiers::SUPER), Context::Editor),
+            Some(Command::FocusGroup(1))
+        );
+        assert_eq!(
+            linux.lookup(&key(KeyCode::Char('1'), KeyModifiers::CONTROL), Context::Editor),
+            Some(Command::FocusGroup(1))
+        );
+        // The arrows and Home fall back to the editor's movement, Cmd+C to copy.
+        assert_eq!(
+            mac.lookup(&key(KeyCode::Home, KeyModifiers::NONE), Context::Image),
+            mac.lookup(&key(KeyCode::Home, KeyModifiers::NONE), Context::Editor)
+        );
+        assert_eq!(Context::parse("image"), Some(Context::Image));
+        assert_eq!(Context::Image.title(), "Image Preview");
     }
 
     #[test]

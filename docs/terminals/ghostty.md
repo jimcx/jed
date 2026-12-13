@@ -78,6 +78,9 @@ keybind = cmd+shift+e=unbind
 keybind = cmd+shift+f=unbind
 keybind = cmd+shift+h=unbind
 keybind = cmd+shift+j=unbind
+keybind = cmd+equal=unbind
+keybind = cmd+minus=unbind
+keybind = cmd+0=unbind
 keybind = cmd+1=unbind
 keybind = cmd+2=unbind
 keybind = cmd+3=unbind

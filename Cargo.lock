@@ -3293,6 +3293,7 @@ dependencies = [
  "grep-matcher",
  "grep-searcher",
  "ignore",
+ "image",
  "jterm",
  "jtui",
  "libc",

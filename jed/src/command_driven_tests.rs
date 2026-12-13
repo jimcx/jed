@@ -330,6 +330,7 @@ const COVERED: &[Context] = &[
     Context::FileHistory,
     Context::Hex,
     Context::Markdown,
+    Context::Image,
     Context::Shell,
     Context::TermSearch,
 ];
@@ -432,6 +433,19 @@ async fn command_driven_tests_route_hex() {
     app.test_open_file(root.join("bin.dat"));
     assert!(app.settle(|a| a.active_hex().is_some()).await, "bin.dat opened as hex");
     check_route(&mut app, Context::Hex);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_driven_tests_route_image() {
+    let (_d, mut app) = base();
+    let root = root_of(&app);
+    image::RgbaImage::new(4, 4).save(root.join("pic.png")).unwrap();
+    app.test_open_file(root.join("pic.png"));
+    assert!(
+        app.settle(|a| a.active_image().is_some()).await,
+        "pic.png opened as an image"
+    );
+    check_route(&mut app, Context::Image);
 }
 
 #[tokio::test(flavor = "multi_thread")]

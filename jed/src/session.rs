@@ -185,6 +185,15 @@ pub enum TabState {
         commit: String,
         rel: PathBuf,
     },
+    /// An image tab (dropped at restore when its file is gone; one that no longer decodes opens
+    /// as hex).
+    Image {
+        /// Relative to the root when inside it.
+        path: PathBuf,
+        /// The scale factor; `None`: zoom to fit.
+        #[serde(default)]
+        zoom: Option<f32>,
+    },
     /// A hex tab (dropped at restore when its file is gone).
     Hex {
         /// Relative to the root when inside it.
@@ -477,6 +486,7 @@ pub fn read(
             }
             // Kept (or not) once every group's text tabs are known, below.
             TabState::Markdown { .. } => true,
+            TabState::Image { path, .. } => resolve(root, path).is_file(),
             TabState::Hex { path, .. } => {
                 let path = resolve(root, path);
                 if open_hex.contains(&path) || hex_docs.iter().any(|(p, _)| *p == path) {

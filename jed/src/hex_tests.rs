@@ -515,6 +515,8 @@ async fn hex_editor_commands_leave_the_bytes_alone() {
                 | Command::OpenWorkspaceSettings
                 | Command::OpenLogFile
                 | Command::Tools(_)
+                // It swaps the hex tab for an image tab (`image_viewer_tests`).
+                | Command::ReopenAsImage
         )
     };
     for c in Command::all().into_iter().filter(|c| !skip(c)) {

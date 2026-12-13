@@ -52,6 +52,7 @@ local release = {
   { 'f', 'CMD|SHIFT' },
   { 'h', 'CMD|SHIFT' },
   { 'j', 'CMD|SHIFT' },
+  { '=', 'CMD' }, { '-', 'CMD' }, { '0', 'CMD' },
   { '1', 'CMD' }, { '2', 'CMD' }, { '3', 'CMD' }, { '4', 'CMD' }, { '5', 'CMD' },
   { '6', 'CMD' }, { '7', 'CMD' }, { '8', 'CMD' }, { 't', 'CMD' }, { 'y', 'CMD' },
   { '\\', 'CMD' }, { '\\', 'CMD|ALT' },

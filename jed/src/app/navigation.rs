@@ -100,6 +100,15 @@ impl App {
                 },
                 revision: 0,
             }),
+            // Path only, as a diff tab.
+            Tab::Image(i) => Some(Here {
+                entry: Entry {
+                    group: self.groups.active,
+                    path: i.path.clone(),
+                    place: None,
+                },
+                revision: 0,
+            }),
             // A shell isn't a place to come back to.
             Tab::Shell(_) => None,
         }
@@ -187,7 +196,7 @@ impl App {
                 .tabs
                 .iter()
                 .position(|t| t.diff().is_some_and(|d| d.path == entry.path && !d.pair.is_thread()));
-            let hex = g.find_hex(&entry.path);
+            let hex = g.find_hex(&entry.path).or_else(|| g.find_image(&entry.path));
             let preview = g.tabs.iter().position(|t| {
                 t.markdown()
                     .is_some_and(|m| m.path.as_deref() == Some(entry.path.as_path()))
@@ -202,7 +211,7 @@ impl App {
         let open = self.buffers.find_path(&entry.path);
         if let Some(i) = found {
             self.activate_tab(i);
-        } else if open.is_none() && self.show_hex(&entry.path, true) {
+        } else if open.is_none() && (self.show_hex(&entry.path, true) || self.show_image(&entry.path, true)) {
             // Another group's hex tab of it: its bytes in a new tab here.
         } else if let Some(id) = open {
             self.group_mut().open(id, View::new());
@@ -256,7 +265,7 @@ impl App {
         self.nav.navigating = true;
         let gone = match result {
             Ok(super::files::Loaded::Text(buf)) => buf.disk().is_none(),
-            Ok(super::files::Loaded::Binary(_)) => false,
+            Ok(super::files::Loaded::Binary(_) | super::files::Loaded::Image(_)) => false,
             Err(_) => true,
         };
         // Only when nothing else wanted the file meanwhile (a rename's edits, a restore).

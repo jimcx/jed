@@ -588,6 +588,7 @@ Review a Gitea, GitHub or GitLab merge request (MR) on its checked-out branch (t
 | Find / replace | Cmd+F / Cmd+Alt+F | Ctrl+F / Ctrl+H |
 | Toggle case / whole word / regex (find, search) | Cmd+Alt+C / W / R | Alt+C / W / R |
 | Toggle hex / ASCII find (hex view) | Cmd+Alt+X | Alt+X |
+| Image zoom in / out / to fit / actual size (image tab; Cmd+1 / Ctrl+1 there shadows Focus group 1) | Cmd+= / Cmd+- / Cmd+0 / Cmd+1 | Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+1 |
 | Next / previous search result | F4 / Shift+F4 | F4 / Shift+F4 |
 | Toggle search details (files to include / exclude) | Cmd+Shift+J | Ctrl+Shift+J |
 | Go to line | Ctrl+G | Ctrl+G |

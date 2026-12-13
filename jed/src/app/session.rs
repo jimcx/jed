@@ -9,6 +9,7 @@ use crate::diff_view::DiffTab;
 use crate::group::{self, Group, Groups, Tab, TextTab};
 use crate::hex::{HexDoc, HexTab};
 use crate::history::Snapshot;
+use crate::image_tab::{ImageTab, Zoom};
 use crate::layout::{MIN_SIDE_WIDTH, PanelTab};
 use crate::markdown_tab::MarkdownTab;
 use crate::selection::{Selection, Selections};
@@ -250,6 +251,11 @@ impl App {
                         tab.place(cursor, column, top);
                         tabs.push(Tab::Hex(Box::new(tab)));
                     }
+                    TabState::Image { path, zoom } => {
+                        let zoom = zoom.map_or(Zoom::Fit, Zoom::Scale);
+                        let path = session::resolve(&root, &path);
+                        tabs.push(Tab::Image(Box::new(ImageTab::loading(path, zoom))));
+                    }
                     TabState::Markdown { path, top } => {
                         previews.push((tabs.len(), session::resolve(&root, &path), top));
                     }
@@ -323,6 +329,7 @@ impl App {
             self.carry_tab(tab);
         }
         self.drop_unshown_buffers();
+        self.start_image_jobs();
 
         self.ui.side_visible = side.visible;
         self.ui.side_width = side.width.max(MIN_SIDE_WIDTH);
@@ -369,6 +376,12 @@ impl App {
         // The command line's binary file: the group's hex tab of it, as the session left it.
         if let Some(h) = tab.hex()
             && let Some(i) = group.find_hex(&h.path)
+        {
+            group.active = i;
+            return;
+        }
+        if let Some(img) = tab.image()
+            && let Some(i) = group.find_image(&img.path)
         {
             group.active = i;
             return;
@@ -467,6 +480,15 @@ impl App {
                                 cursor: h.cursor,
                                 column: h.column,
                                 top: h.top,
+                            });
+                        }
+                        Tab::Image(i) => {
+                            if !i.path.is_absolute() {
+                                continue;
+                            }
+                            tabs.push(TabState::Image {
+                                path: session::stored(root, &i.path),
+                                zoom: i.stored_zoom(),
                             });
                         }
                         Tab::Diff(d) => {

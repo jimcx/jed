@@ -271,6 +271,7 @@ impl App {
             }
             Tab::Diff(d) => json!({"kind": "diff", "path": d.path.display().to_string()}),
             Tab::Hex(h) => json!({"kind": "hex", "path": h.path.display().to_string()}),
+            Tab::Image(i) => json!({"kind": "image", "path": i.path.display().to_string()}),
             Tab::Markdown(m) => json!({
                 "kind": "markdown",
                 "name": m.name,

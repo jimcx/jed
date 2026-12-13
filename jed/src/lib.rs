@@ -133,6 +133,9 @@ mod history_view_tests;
 mod hover;
 #[cfg(test)]
 mod hscroll_tests;
+mod image_tab;
+#[cfg(test)]
+mod image_viewer_tests;
 mod indent;
 mod indentation;
 #[cfg(test)]
@@ -582,6 +585,8 @@ pub struct Loaded {
     trust_store: TrustStore,
     initial: Option<app::InitialFile>,
     initial_hex: Option<(PathBuf, hex::HexDoc)>,
+    /// The command line's file is an image: its tab (decoded after the start).
+    initial_image: Option<PathBuf>,
     identity: terminal::Identity,
     hint: Option<&'static str>,
     touch: bool,
@@ -622,6 +627,9 @@ impl Loaded {
         app.touch_flag = self.touch;
         if let Some((path, doc)) = self.initial_hex {
             app.open_initial_hex(path, doc);
+        }
+        if let Some(path) = self.initial_image {
+            app.open_initial_image(path);
         }
         app.tasks.user = self.user_tasks;
         app.lsp.builtins.user = self.user_servers;
@@ -669,6 +677,7 @@ impl Loaded {
             workspace,
             initial,
             initial_hex: None,
+            initial_image: None,
             identity,
             hint: None,
             touch: false,
@@ -968,6 +977,7 @@ impl Process {
             .with_user_lsp_idle_stop(self.user_lsp_idle_stop);
         // A binary file opens in a hex tab.
         let mut initial_hex = None;
+        let mut initial_image = None;
         let single_file = file
             .as_ref()
             .filter(|_| mode.is_single())
@@ -975,6 +985,11 @@ impl Process {
         let identity = terminal::Identity::new(APP, &workspace.root, single_file, &paths::home())
             .with_title(workspace.window_title().as_deref());
         let initial = match file {
+            // An image file (by its bytes) opens in an image tab.
+            Some((path, _)) if image_tab::sniff(&path).ok().flatten().is_some() => {
+                initial_image = Some(path);
+                None
+            }
             // A big binary file opens as a paged hex tab: it is never read whole into a buffer.
             Some((path, _)) if hex::is_big_binary(&path).unwrap_or(false) => match hex::read(&path) {
                 Ok(Some(doc)) => {
@@ -1006,6 +1021,7 @@ impl Process {
             trust_store: TrustStore::load(TrustStore::default_path()),
             initial,
             initial_hex,
+            initial_image,
             identity,
             hint,
             touch: self.touch,

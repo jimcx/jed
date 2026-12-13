@@ -87,7 +87,10 @@ Canonical spelling (the test parses the first column): modifiers in the order `c
 | `cmd+shift+f` | Search in workspace (Search view, seeded with the selection) | everywhere |
 | `cmd+shift+h` | Replace in workspace (Search view with its replace input) | everywhere |
 | `cmd+shift+j` | Toggle search details (the Search view's files to include / exclude) | search |
-| `cmd+1` | Focus group 1 | everywhere |
+| `cmd+=` | Image: zoom in | image |
+| `cmd+-` | Image: zoom out | image |
+| `cmd+0` | Image: zoom to fit | image |
+| `cmd+1` | Focus group 1 (image tab: Image: actual size) | everywhere |
 | `cmd+2` | Focus group 2 | everywhere |
 | `cmd+3` | Focus group 3 | everywhere |
 | `cmd+4` | Focus group 4 | everywhere |
