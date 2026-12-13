@@ -902,7 +902,10 @@ mod tests {
         let (_d, root) = tmp();
         fast_import(&root, 10, |_| true);
         let repo = Repo::discover(&root).unwrap();
-        let mut walker = Walker::new(&repo, Some(Path::new("target.txt"))).unwrap();
+        // A slice long enough that only the budget ends a step, however loaded the machine.
+        let mut walker = Walker::new(&repo, Some(Path::new("target.txt")))
+            .unwrap()
+            .with_slice(Duration::from_secs(3600));
         let first = walker.step(3).unwrap();
         assert_eq!(first.found.len(), 3);
         assert!(!first.done);

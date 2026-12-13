@@ -1094,7 +1094,12 @@ impl App {
         async move {
             match next {
                 Some((at, timer)) => {
-                    tokio::time::sleep_until(at).await;
+                    // A passed deadline is ready at once: a `Sleep` compares it with the timer
+                    // driver's last tick, which lags the clock when the driver hasn't turned
+                    // lately, so it could stay pending on `fire_due_timers`' single poll.
+                    if at > tokio::time::Instant::now() {
+                        tokio::time::sleep_until(at).await;
+                    }
                     timer
                 }
                 None => std::future::pending().await,
