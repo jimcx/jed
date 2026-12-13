@@ -521,7 +521,8 @@ fn inject(
 /// pattern are one.
 fn injections(iq: &InjectionQuery, tree: &Tree, rope: &Rope, lo: usize, hi: usize) -> Vec<Injected> {
     let mut found: Vec<Injected> = Vec::new();
-    let mut combined: Vec<(usize, usize)> = Vec::new(); // (pattern, index in `found`)
+    // (pattern, language, index in `found`): one document per pattern and language.
+    let mut combined: Vec<(usize, Language, usize)> = Vec::new();
     let mut cursor = QueryCursor::new();
     cursor.set_byte_range(lo..hi);
     let text = |node: Node| pos::bytes_in(rope, node.start_byte(), node.end_byte());
@@ -573,13 +574,18 @@ fn injections(iq: &InjectionQuery, tree: &Tree, rope: &Rope, lo: usize, hi: usiz
         }
         let slot = props
             .combined
-            .then(|| combined.iter().find(|(p, _)| *p == m.pattern_index).map(|(_, i)| *i))
+            .then(|| {
+                combined
+                    .iter()
+                    .find(|(p, l, _)| *p == m.pattern_index && *l == inner)
+                    .map(|(_, _, i)| *i)
+            })
             .flatten();
         match slot {
             Some(i) => found[i].ranges.extend(ranges),
             None => {
                 if props.combined {
-                    combined.push((m.pattern_index, found.len()));
+                    combined.push((m.pattern_index, inner, found.len()));
                 }
                 found.push(Injected {
                     language: inner,
@@ -2642,5 +2648,26 @@ use (
             spans.iter().any(|s| s.start.0 == at && s.highlight.key() == "keyword"),
             "{spans:?}"
         );
+    }
+
+    /// A combined pattern whose language comes from the text makes one document per language.
+    #[test]
+    fn combined_injections_are_one_document_per_language() {
+        let grammar: tree_sitter::Language = tree_sitter_md::LANGUAGE.into();
+        let iq = InjectionQuery::compile(
+            "markdown",
+            &grammar,
+            "(fenced_code_block (info_string (language) @injection.language) (code_fence_content) @injection.content (#set! injection.combined))",
+        )
+        .unwrap()
+        .unwrap();
+        let text = "```rust\nfn a() {}\n```\n\n```python\nx = 1\n```\n\n```rust\nfn b() {}\n```\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&grammar).unwrap();
+        let tree = parser.parse(text, None).unwrap();
+        let rope = Rope::from_str(text);
+        let found = injections(&iq, &tree, &rope, 0, text.len());
+        let langs: Vec<_> = found.iter().map(|f| (f.language, f.ranges.len())).collect();
+        assert_eq!(langs, [(Language::Rust, 2), (Language::Python, 1)]);
     }
 }
