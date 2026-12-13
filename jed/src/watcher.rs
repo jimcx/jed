@@ -170,6 +170,7 @@ pub fn start_file(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use std::sync::mpsc;
 
     use super::*;
