@@ -8217,3 +8217,225 @@ fn gui_macos_app_d_failed_first_url_does_not_quit_before_the_second_resolves(cx:
     windows_shows(cx, &only, "b.txt");
     assert_eq!(cx.update(crate::windows::quits), 0);
 }
+
+// image_viewer-c: image tabs painted natively. The group shows a `GroupContent::Image`: the core's
+// frame converted to BGRA once and painted centred at device resolution (`image::LaidImage`); the
+// zoom / pan live in the core's `ImageTab`, so the status bar agrees; Ctrl+wheel (Cmd on macOS) and
+// a pinch zoom around the pointer, the wheel and a drag pan.
+
+/// A window with a 4000 x 2000 PNG (half transparent) open in an image tab, drawn.
+fn open_image(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "x").unwrap();
+    let png = dir.path().join("pic.png");
+    image::RgbaImage::from_fn(4000, 2000, |x, y| {
+        image::Rgba([(x / 16) as u8, (y / 8) as u8, 90, if x < 2000 { 255 } else { 100 }])
+    })
+    .save(&png)
+    .unwrap();
+    let (root, mut cx) = open_dir(cx, dir.path(), &file);
+    root.update(&mut cx, |r, _| r.app.open_path(png.clone(), None));
+    until(&root, &mut cx, |a| {
+        a.active_image().is_some_and(|i| i.path == png && i.frame.is_some())
+    });
+    // A frame this big converts on a blocking thread: the group shows its status until then.
+    for _ in 0..30_000 {
+        pump_and_paint(&root, &mut cx);
+        if root.read_with(&cx, |r, _| !r.img.painted.is_empty()) {
+            return (root, cx, dir);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the picture was never painted");
+}
+
+/// The image group and where its picture was painted.
+fn image_painted(
+    root: &Entity<Root>,
+    cx: &VisualTestContext,
+) -> (jed::gui::GroupId, gpui::Bounds<Pixels>, gpui::Bounds<Pixels>) {
+    root.read_with(cx, |r, _| {
+        let g = r
+            .frame
+            .as_ref()
+            .unwrap()
+            .area
+            .groups
+            .iter()
+            .find(|g| g.content == jed::gui::GroupContent::Image)
+            .expect("a group shows the image");
+        let p = r.img.painted.get(&g.id).expect("the picture was painted");
+        assert_eq!(p.pixels, (4000, 2000));
+        (g.id, g.rect, p.picture)
+    })
+}
+
+fn zoom_label(root: &Entity<Root>, cx: &VisualTestContext) -> String {
+    root.read_with(cx, |r, _| r.app.active_image().unwrap().zoom_label())
+}
+
+fn ctrl_wheel(cx: &mut VisualTestContext, at: Point<Pixels>, lines: f32) {
+    let modifiers = if cfg!(target_os = "macos") {
+        Modifiers {
+            platform: true,
+            ..Default::default()
+        }
+    } else {
+        Modifiers {
+            control: true,
+            ..Default::default()
+        }
+    };
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Lines(point(0., lines)),
+        modifiers,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn gui_image_viewer_paints_the_picture_fitted_and_centred(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_image(cx);
+    let (_, rect, pic) = image_painted(&root, &cx);
+    // Fit: the 2:1 picture spans the view's width and is centred vertically.
+    assert!((pic.size.width - rect.size.width).abs() < px(1.), "{pic:?} in {rect:?}");
+    assert!((pic.size.width / pic.size.height - 2.0).abs() < 0.01);
+    assert!((pic.center().y - rect.center().y).abs() < px(1.));
+    assert!((pic.center().x - rect.center().x).abs() < px(1.));
+    // The status bar's zoom is the one painted.
+    let pct = (f32::from(pic.size.width) * cx.update(|w, _| w.scale_factor()) / 4000. * 100.).round();
+    assert_eq!(zoom_label(&root, &cx), format!("Fit ({pct}%)"));
+}
+
+/// The id of the converted image cached for group `g`.
+fn image_render_id(root: &Entity<Root>, cx: &VisualTestContext, g: jed::gui::GroupId) -> Option<usize> {
+    root.read_with(cx, |r, _| r.img.render_id(g))
+}
+
+#[gpui::test]
+fn gui_image_viewer_converts_each_frame_once(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_image(cx);
+    let (g, ..) = image_painted(&root, &cx);
+    let first = image_render_id(&root, &cx, g).expect("converted");
+    pump_and_paint(&root, &mut cx);
+    run(&root, &mut cx, Command::ImageActualSize);
+    assert_eq!(
+        image_render_id(&root, &cx, g),
+        Some(first),
+        "zooming reuses the conversion"
+    );
+    // The tab's closing drops it.
+    run(&root, &mut cx, Command::CloseTab);
+    for _ in 0..4 {
+        pump_and_paint(&root, &mut cx);
+    }
+    assert_eq!(image_render_id(&root, &cx, g), None);
+}
+
+#[gpui::test]
+fn gui_image_viewer_ctrl_wheel_zooms_around_the_pointer(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_image(cx);
+    let (_, rect, fit) = image_painted(&root, &cx);
+    let at = rect.center() + point(px(60.), px(20.));
+    // The picture's point under the pointer, as fractions of the picture.
+    let frac = |p: gpui::Bounds<Pixels>| ((at.x - p.left()) / p.size.width, (at.y - p.top()) / p.size.height);
+    let before = frac(fit);
+    ctrl_wheel(&mut cx, at, 20.);
+    let (_, _, zoomed) = image_painted(&root, &cx);
+    assert!(zoomed.size.width > fit.size.width * 2., "zoomed in: {zoomed:?}");
+    let after = frac(zoomed);
+    assert!(
+        (before.0 - after.0).abs() < 0.002 && (before.1 - after.1).abs() < 0.002,
+        "{before:?} {after:?}"
+    );
+    assert!(!zoom_label(&root, &cx).starts_with("Fit"), "{}", zoom_label(&root, &cx));
+    ctrl_wheel(&mut cx, at, -10.);
+    let (_, _, back) = image_painted(&root, &cx);
+    assert!(back.size.width < zoomed.size.width);
+}
+
+#[gpui::test]
+fn gui_image_viewer_pinch_zooms_around_the_pointer(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_image(cx);
+    let (_, rect, fit) = image_painted(&root, &cx);
+    let at = rect.center() + point(px(-40.), px(0.));
+    // (On an axis the picture still fits, it stays centred: the point under the pointer holds only
+    // where it can.)
+    let frac = |p: gpui::Bounds<Pixels>| ((at.x - p.left()) / p.size.width, (at.y - p.top()) / p.size.height);
+    let before = frac(fit);
+    for _ in 0..4 {
+        cx.simulate_event(gpui::PinchEvent {
+            position: at,
+            delta: 0.5,
+            ..Default::default()
+        });
+    }
+    cx.run_until_parked();
+    let (_, _, zoomed) = image_painted(&root, &cx);
+    assert!(zoomed.size.width > fit.size.width * 3., "{zoomed:?}");
+    let after = frac(zoomed);
+    assert!((before.0 - after.0).abs() < 0.002 && (before.1 - after.1).abs() < 0.002);
+}
+
+#[gpui::test]
+fn gui_image_viewer_drag_pans_with_the_grab_pointer_and_the_wheel_pans(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (root, mut cx, _dir) = open_image(cx);
+    run(&root, &mut cx, Command::ImageActualSize);
+    let (_, rect, big) = image_painted(&root, &cx);
+    assert!(big.size.width > rect.size.width, "100% is bigger than the view");
+    let sf = cx.update(|w, _| w.scale_factor());
+    let shape = |root: &Entity<Root>, cx: &VisualTestContext| root.read_with(cx, |r, _| r.pointer);
+    let at = rect.center();
+    pointer(&root, &mut cx, Pointer::Moved, at);
+    assert_eq!(shape(&root, &cx), jed::gui::Pointer::Named("grab"));
+    pointer(&root, &mut cx, Pointer::Down, at);
+    assert_eq!(shape(&root, &cx), jed::gui::Pointer::Named("grabbing"));
+    pointer(&root, &mut cx, Pointer::Drag, at + point(px(-50.), px(-30.)));
+    pump_and_paint(&root, &mut cx);
+    let (_, _, moved) = image_painted(&root, &cx);
+    // The picture followed the pointer (the vertical clamp may hold it: 1000 px fits the view).
+    assert!(
+        (moved.left() - big.left() + px(50.)).abs() < px(1. / sf),
+        "{big:?} -> {moved:?}"
+    );
+    pointer(&root, &mut cx, Pointer::Up, at + point(px(-50.), px(-30.)));
+    assert_eq!(shape(&root, &cx), jed::gui::Pointer::Named("grab"));
+    // The wheel pans: plain moves the picture vertically if it can; Shift sideways.
+    let x0 = moved.left();
+    // Plain wheel: a horizontal delta pans sideways (the picture is wider than the view at 100%).
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(-40.), px(0.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (_, _, plain) = image_painted(&root, &cx);
+    assert!(plain.left() < x0, "a horizontal wheel delta moved the picture left");
+    let (x0, y0) = (plain.left(), plain.top());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        modifiers: Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (_, _, panned) = image_painted(&root, &cx);
+    assert!(panned.left() < x0, "shift+wheel moved the picture sideways");
+    assert_eq!(panned.top(), y0);
+}

@@ -177,6 +177,15 @@ A binary file opens read-only as `hexdump -C` would print it, instead of being r
 - Theme keys: `hexEditor.offset` (dim, as line numbers), `hexEditor.nonPrintable` (the `.` stand-ins and their bytes' hex, dimmed a little, so text in a binary stands out — hexyl's idea, still hexdump's characters), `hexEditor.border` (the `|`s); selection, cursor and find matches reuse the editor's keys
 - Deferred: editing bytes (a writable hex editor: overwrite mode, insert / delete, undo, save) — the model keeps that door open (bytes behind one type, edits would be a byte `ChangeSet`); a regex in ASCII mode and `??` wildcards in hex mode (unbounded / variable-length matches need a different highlighting scheme); other column widths (offset base); `*` squeezing; a binary side in the diff view (it still says "binary")
 
+### Image viewer
+
+- When: a file whose first bytes are a PNG, JPEG, GIF (first frame), WebP, BMP or ICO (by content, not name) opens in a read-only image tab from anywhere a file opens (explorer, quick open, the command line, results, back / forward, sessions); one that fails to decode opens in the hex tab with a notice. "View: Reopen as Hex" / "View: Reopen as Image" swap them. Past 16384 px a side or 512 MB decoded the tab says "image too large (W × H)"
+- The tab appears at once ("Loading…"); the decode runs off the UI thread. The status bar shows `W × H`, the format, the file size and the zoom (`Fit (37%)`, `200%`)
+- Image: Zoom In / Zoom Out (steps 10 %–1600 %), Zoom to Fit (default; never past 100 %), Actual Size: Cmd+= / Cmd+- / Cmd+0 / Cmd+1 (macOS), Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+1 (Linux), on image tabs only. Arrows, Page Up / Down and the wheel pan; Home resets; Cmd+C copies the path
+- Changed on disk → re-decoded, zoom kept (a failed reload keeps the last picture and warns); deleted → marked, picture kept. Splits share the decoded frame; sessions keep path and zoom; back / forward entries are the path
+- Terminal: the kitty graphics protocol (Unicode placeholders) where the terminal answers its query at start-up (kitty, Ghostty), half blocks over a checkerboard elsewhere (jmux, tmux, jed's shell tabs). jed-gui paints the picture natively, with Cmd+wheel / Ctrl+wheel and pinch zoom around the pointer and drag panning
+- Deferred: [tasks/image_viewer.md](tasks/image_viewer.md)
+
 ### File history
 Go back to any earlier save of a file, independent of git.
 
@@ -724,7 +733,6 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - **Feature-based end-to-end test files** (`feature_test_files`): reorganize milestone test files into per-feature files — [tasks/feature_test_files.md](tasks/feature_test_files.md)
 - **Finding merge requests** (`review_find_mr`): the Code Review panel finds a fork's merge request on the upstream repository, shows a branch's merged or closed merge request, and maps an SSH host alias to its forge — [tasks/review_find_mr.md](tasks/review_find_mr.md)
 - **Fresh diagnostics for Claude** (`claude_diagnostics`): `get_diagnostics` says whether the servers have caught up with each file, can wait until they have and can cover a file that isn't open; a PostToolUse hook tells Claude the new errors in a file it just edited — [tasks/claude_diagnostics.md](tasks/claude_diagnostics.md)
-- **Image viewer** (`image_viewer`): image files open in a read-only image tab, drawn with the kitty graphics protocol (half blocks elsewhere) in the terminal and natively in jed-gui — [tasks/image_viewer.md](tasks/image_viewer.md)
 - **Keyboard resize of splits** (`keyboard_resize_splits`): resize the active group's split by keyboard — [tasks/keyboard_resize_splits.md](tasks/keyboard_resize_splits.md)
 - **Language server setup docs** (`language_server_docs`): docs for installing and configuring language servers — [tasks/language_server_docs.md](tasks/language_server_docs.md)
 - **Minimap** (`minimap`): a syntax-coloured, git-aware overview of the file beside the editor, in the TUI and the GUI — [tasks/minimap.md](tasks/minimap.md)
@@ -783,6 +791,7 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - ✅ **Hex view: large files and a data inspector** (`hex_more`): hex tabs open files of any size by reading only the pages on screen; a data inspector shows the bytes at the cursor as char / short / int / long / float values in either byte order, with word grouping, follow pointer and copy as C / Rust / Python / base64 — [tasks/hex_more.md](tasks/hex_more.md)
 - ✅ **Horizontal scrolling and its scroll bar** (`hscroll`): the wheel scrolls text tabs sideways, and text and diff tabs get a horizontal scroll bar — [tasks/hscroll.md](tasks/hscroll.md)
 - ✅ **I-beam pointer over text** (`text_pointer`): show the mouse pointer as an I-beam (OSC 22 `text`) over the editor text and the text inputs — [tasks/text_pointer.md](tasks/text_pointer.md)
+- ✅ **Image viewer** (`image_viewer`): image files open in a read-only image tab with zoom and pan, drawn with the kitty graphics protocol (half blocks elsewhere) in the terminal and natively in jed-gui — [tasks/image_viewer.md](tasks/image_viewer.md)
 - ✅ **Indent / outdent lines** (`indent_outdent`): Tab with a multi-line selection indents, Shift+Tab / Cmd+] / Cmd+[ outdent, one undo step — [tasks/indent_outdent.md](tasks/indent_outdent.md)
 - ✅ **Indentation** (`indentation`): detect spaces vs tabs and the indent size per buffer, switch between them, and convert a file's indentation — [tasks/indentation.md](tasks/indentation.md)
 - ✅ **Inline git blame** (`git_blame`): the cursor line's blame after its text, VS Code's inline blame — [tasks/git_blame.md](tasks/git_blame.md)

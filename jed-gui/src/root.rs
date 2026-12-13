@@ -119,6 +119,10 @@ pub struct Root {
     pub(crate) md: HashMap<GroupId, Rc<crate::markdown::MdLayout>>,
     pub(crate) md_x: HashMap<GroupId, Pixels>,
     md_drag: Option<GroupId>,
+    /// Each image group's converted frame and where it was painted (`image.rs`), and the group
+    /// a pan drag is in with the pointer's last position.
+    pub(crate) img: crate::image::ImageCache,
+    pub(crate) img_drag: Option<(GroupId, Point<Pixels>)>,
     /// Each group's pixel tab-strip scroll offset (the GUI keeps it; the TUI's `group.scroll` is
     /// the TUI's).
     pub(crate) tab_scroll: HashMap<GroupId, f32>,
@@ -198,6 +202,8 @@ impl Root {
             md: HashMap::new(),
             md_x: HashMap::new(),
             md_drag: None,
+            img: Default::default(),
+            img_drag: None,
             tab_scroll: HashMap::new(),
             tab_hover: None,
             tab_bar_hover: None,
@@ -596,6 +602,9 @@ impl Root {
             window.focus(&self.focus, cx);
         }
         if self.markdown_pointer(what, position, &modifiers, &frame, cx) {
+            return;
+        }
+        if self.image_pointer(what, position, &frame, cx) {
             return;
         }
         let (kind, click_count) = match what {
@@ -1557,6 +1566,17 @@ impl Root {
         true
     }
 
+    /// A pinch over the editor: zooms an image under the pointer.
+    pub fn pinch(&mut self, delta: f32, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.note_input();
+        let Some(frame) = self.frame.clone() else {
+            return;
+        };
+        if self.image_pinch(delta, position, &frame) {
+            self.turn(cx);
+        }
+    }
+
     /// The wheel over the editor: `dx` columns and `dy` rows in lines (positive: content down).
     pub fn wheel(&mut self, dx: f32, dy: f32, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
         self.note_input();
@@ -1564,6 +1584,10 @@ impl Root {
             return;
         };
         if self.markdown_wheel(dy, position, modifiers, &frame) {
+            self.turn(cx);
+            return;
+        }
+        if self.image_wheel(dx, dy, position, modifiers, &frame) {
             self.turn(cx);
             return;
         }

@@ -14,6 +14,7 @@ The native window: the same `App`, keymap and neutral row models as the terminal
 - `panel.rs`, `terminal.rs`, `status.rs` — the bottom panel, the terminal area (its own pixel split layout, border and tab bars) and the status bar (their `*State` geometry feeds the mouse).
 - `popups.rs`, `find.rs`, `dialog.rs`, `overlay.rs`, `menu.rs` — the editor popups, find widget, modal prompt, palette / cheat sheet / Keyboard Shortcuts view and context menu: the core's content, sized and placed in pixels here; their parts are own elements sending the shared `MouseTarget`s (under test each records its painted bounds, `overlay::Piece`, which tests press).
 - `markdown.rs` — a Markdown preview typeset with gpui text (layout cached per width, pointer selection).
+- `image.rs` — an image tab painted natively: the core's frame (`App::group_image`) converted to BGRA once per (tab, frame) (big ones on gpui's background pool), cached per group, painted at device resolution over a checkerboard, centred; drag / wheel pans, Ctrl (macOS: Cmd) + wheel and pinch zoom around the pointer (`App::image_zoom_at` / `image_pan_by`). Zoom and pan live in the core's `ImageTab` in device pixels.
 - `font.rs` — which installed family `font_family` means, ligatures off, the fixed-width check.
 - `cell_glyphs.rs` — block elements and straight box-drawing lines as pixel-snapped rectangles filling the cell (no seams), not font glyphs; `paint_text` paints them.
 - `gui_tests.rs` — every `#[gpui::test]`, `gui_<subtask>_*` (see `docs/dev/testing.md#the-gpui-window-harness-jed-gui`).

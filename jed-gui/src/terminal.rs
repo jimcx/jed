@@ -72,6 +72,7 @@ struct LaidGroup {
     id: jed::gui::GroupId,
     splash: Vec<(u16, u16, String, Style)>,
     md: Option<LaidMarkdown>,
+    image: Option<crate::image::LaidImage>,
 }
 
 /// What `prepaint` hands to `paint`.
@@ -191,7 +192,7 @@ impl Element for TerminalElement {
         let metrics = Metrics::measure(window, font, font_size);
         let origin = bounds.origin;
         let (now, reduce_motion) = (cx.background_executor().now(), cx.reduce_motion());
-        let state = self.root.update(cx, |root, _| {
+        let state = self.root.update(cx, |root, rcx| {
             let editor = root.app.theme.neutral("editor");
             let colors = ChromeColors::of(&root.app.theme);
             let cursor_style = root.app.settings.cursor_style;
@@ -234,6 +235,11 @@ impl Element for TerminalElement {
                 } else {
                     None
                 };
+                let image = if kind == GroupContent::Image {
+                    root.typeset_image(id, content, window, &tab_font, rcx)
+                } else {
+                    None
+                };
                 let splash = if kind == GroupContent::Splash {
                     splash_rows(&root.app, cols, rows, &editor)
                 } else {
@@ -242,7 +248,7 @@ impl Element for TerminalElement {
                 let mut geom = GroupGeom::new(id, chrome, kind, editor_cells, &metrics, origin);
                 geom.shell = shell;
                 geoms.push(geom);
-                laid_groups.push(LaidGroup { id, splash, md });
+                laid_groups.push(LaidGroup { id, splash, md, image });
             }
             let grab = (style::SASH_GRAB - style::SASH_WIDTH) / 2.;
             let state = TerminalState {
@@ -305,6 +311,7 @@ impl Element for TerminalElement {
                 continue;
             };
             match (&g.md, &geom.shell) {
+                _ if g.image.is_some() => g.image.as_ref().expect("checked").paint(window, cx),
                 (Some(md), _) => md
                     .layout
                     .paint(geom.rect, md.sx, md.sy, md.selection, md.colors, window, cx),

@@ -280,6 +280,21 @@ impl ImageTab {
         self.clamp_pan();
     }
 
+    /// Zooms by `factor` (continuous, the GUI's wheel and pinch) keeping the image point under
+    /// `at` fixed: `at` is the pointer's offset from the view's centre in screen pixels.
+    pub fn zoom_at(&mut self, factor: f32, at: (f32, f32)) {
+        // A gesture's closing event can carry no change: fit stays fit.
+        if (factor - 1.0).abs() < 1e-6 {
+            return;
+        }
+        let old = self.scale().max(f32::EPSILON);
+        self.set_scale(old * factor);
+        let new = self.scale().max(f32::EPSILON);
+        self.pan.0 += at.0 / old - at.0 / new;
+        self.pan.1 += at.1 / old - at.1 / new;
+        self.clamp_pan();
+    }
+
     pub fn actual_size(&mut self) {
         self.set_scale(1.0);
     }
@@ -476,6 +491,41 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         RgbaImage::new(w, h).write_to(&mut out, ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn zoom_at_keeps_the_point_under_the_pointer() {
+        let mut t = tab(1000, 1000, (200, 200));
+        t.set_scale(1.0);
+        t.pan = (100.0, -50.0);
+        let at = (40.0, 30.0);
+        // The image point under `at`, relative to the picture's centre.
+        let under = |t: &ImageTab| (t.pan.0 + at.0 / t.scale(), t.pan.1 + at.1 / t.scale());
+        let before = under(&t);
+        t.zoom_at(2.0, at);
+        assert!((t.scale() - 2.0).abs() < 1e-6);
+        let after = under(&t);
+        assert!((before.0 - after.0).abs() < 1e-3 && (before.1 - after.1).abs() < 1e-3);
+        t.zoom_at(0.5, at);
+        assert!((t.pan.0 - 100.0).abs() < 1e-3 && (t.pan.1 + 50.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn zoom_at_by_nothing_keeps_fit() {
+        let mut t = tab(1000, 1000, (200, 200));
+        t.zoom_at(1.0, (10.0, 10.0));
+        assert_eq!(t.zoom, Zoom::Fit);
+    }
+
+    #[test]
+    fn zoom_at_clamps_the_scale_and_the_pan() {
+        let mut t = tab(100, 100, (200, 200));
+        t.zoom_at(1000.0, (10.0, 10.0));
+        assert_eq!(t.zoom, Zoom::Scale(16.0));
+        t.zoom_at(0.0001, (10.0, 10.0));
+        assert_eq!(t.zoom, Zoom::Scale(0.1));
+        // Smaller than the view: centred.
+        assert_eq!(t.pan, (0.0, 0.0));
     }
 
     #[test]

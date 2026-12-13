@@ -1013,6 +1013,47 @@ impl App {
         })
     }
 
+    /// What group `group`'s active image tab shows, for the frontend to paint, after telling the
+    /// tab its view is `viewport` device pixels (scale is device pixels per image pixel, so the
+    /// status bar's `Fit (37%)` is what the window draws). `None` when the active tab is not an
+    /// image.
+    pub fn group_image(&mut self, group: GroupId, viewport: (u32, u32)) -> Option<ImageView> {
+        let t = self.groups.get_mut(group)?.active_image_mut()?;
+        t.set_viewport(viewport.0, viewport.1);
+        Some(ImageView {
+            tab: t.id,
+            state: t.state.clone(),
+            frame: t.frame.clone(),
+            scale: t.scale(),
+            pan: t.pan,
+            status: t.status(),
+        })
+    }
+
+    /// The frontend zooms group `group`'s picture by `factor` around the pointer, `at` pixels
+    /// from the view's centre (device pixels).
+    pub fn image_zoom_at(&mut self, group: GroupId, factor: f32, at: (f32, f32)) {
+        if let Some(t) = self.groups.get_mut(group).and_then(|g| g.active_image_mut()) {
+            t.zoom_at(factor, at);
+            self.needs_redraw = true;
+        }
+    }
+
+    /// The frontend moves group `group`'s picture by `dx`, `dy` device pixels (the picture
+    /// follows the pointer: positive moves it right / down).
+    pub fn image_pan_by(&mut self, group: GroupId, dx: f32, dy: f32) {
+        if let Some(t) = self.groups.get_mut(group).and_then(|g| g.active_image_mut()) {
+            t.pan_by(-dx, -dy);
+            self.needs_redraw = true;
+        }
+    }
+
+    /// A press in group `group`'s picture focuses the group.
+    pub fn image_press(&mut self, group: GroupId) {
+        self.focus_group(group);
+        self.needs_redraw = true;
+    }
+
     /// Group `group`'s preview's scroll in pixels.
     pub fn markdown_scroll(&self, group: GroupId) -> Option<f32> {
         self.groups.get(group)?.active_markdown().map(|m| m.scroll_px)
@@ -1577,6 +1618,21 @@ pub struct MarkdownView {
     pub follow: Option<usize>,
     /// The selection, (anchor, head) byte offsets into `blocks.plain_text()`.
     pub selection: Option<(usize, usize)>,
+}
+
+/// An image tab as the frontend paints it (`App::group_image`).
+#[derive(Debug, Clone)]
+pub struct ImageView {
+    /// `ImageTab::id`: with the frame's `Arc` pointer, the key of the painted copy.
+    pub tab: u64,
+    pub state: crate::image_tab::State,
+    pub frame: Option<std::sync::Arc<image::RgbaImage>>,
+    /// Device pixels per image pixel.
+    pub scale: f32,
+    /// The image point at the view's centre, relative to the picture's centre, in image pixels.
+    pub pan: (f32, f32),
+    /// The status text for a state with no picture ("Loading…", "image too large (W × H)", ...).
+    pub status: String,
 }
 
 /// What a group's editor area shows.

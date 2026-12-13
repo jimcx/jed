@@ -1093,12 +1093,12 @@ pub mod gui {
         pub use crate::markdown::{Span, SpanStyle};
         pub use crate::markdown_blocks::*;
     }
-    pub use crate::app::MarkdownView;
     pub use crate::app::{
         ActivityItem, App, BreadcrumbsRow, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent,
         GroupContentFrame, GroupHits, GroupLayout, GroupLayouts, GroupRows, HoverPop, ListPop, ListSurface, Mode,
         PanelPoint, PeekPop, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TabTipPop, Wake,
     };
+    pub use crate::app::{ImageView, MarkdownView};
     pub use crate::app::{TabDrop, WindowRequest, WindowRoots, can_dock};
     pub use crate::breadcrumbs::SEP as BREADCRUMB_SEP;
     pub use crate::buffer::Buffer;
@@ -1119,6 +1119,7 @@ pub mod gui {
     pub use crate::grouped::RowKey as SearchRowKey;
     pub use crate::hex_rows::HexRows;
     pub use crate::history_rows::{CommitParts, CommitText, EntryText, HistoryCells, HistoryRow, SideHistory};
+    pub use crate::image_tab::State as ImageState;
     pub use crate::layout::{
         ACTIVITY_WIDTH, CellPos, CellRect, DiffHit, HexHit, ListHit, MIN_EDITOR_HEIGHT, MIN_EDITOR_WIDTH,
         MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, PanelTab, ScrollTarget, SidePanel,

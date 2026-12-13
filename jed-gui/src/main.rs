@@ -15,6 +15,7 @@ mod find;
 mod font;
 #[cfg(test)]
 mod gui_tests;
+mod image;
 mod input;
 mod keys;
 mod markdown;

@@ -88,8 +88,8 @@ mod workspace_symbol_pick;
 
 pub use gui::{
     ActivityItem, BreadcrumbsRow, Deadline, EditorGrid, EventSource, GroupContent, GroupContentFrame, GroupHits,
-    GroupLayout, GroupLayouts, GroupRows, MarkdownView, PanelPoint, PopupArea, SideBar, SideExplorer, SidePoint,
-    SideScm, SideTools, Wake, WindowRequest, WindowRoots,
+    GroupLayout, GroupLayouts, GroupRows, ImageView, MarkdownView, PanelPoint, PopupArea, SideBar, SideExplorer,
+    SidePoint, SideScm, SideTools, Wake, WindowRequest, WindowRoots,
 };
 pub use gui_popups::{EditorPopups, HoverPop, ListPop, PeekPop, TabTipPop};
 pub use mode::Mode;

@@ -1071,7 +1071,14 @@ fn paint_ui(text: &str, x: Pixels, y: Pixels, f: &TabFont, color: Hsla, window: 
 }
 
 /// Paints `text` in the UI font centred in `bounds` (a tab's close button or dirty dot).
-fn paint_ui_centred(text: &str, bounds: Bounds<Pixels>, f: &TabFont, color: Hsla, window: &mut Window, cx: &mut App) {
+pub(crate) fn paint_ui_centred(
+    text: &str,
+    bounds: Bounds<Pixels>,
+    f: &TabFont,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let w = ui_width(window.text_system(), f, text);
     let line_h = f.size * style::UI_LINE_HEIGHT;
     let x = bounds.origin.x + (bounds.size.width - w) / 2.;
@@ -1137,6 +1144,12 @@ impl EditorElement {
                 });
             }
         });
+        let root = self.root.clone();
+        window.on_mouse_event(move |ev: &gpui::PinchEvent, phase, _window, cx| {
+            if phase == DispatchPhase::Bubble && whole.contains(&ev.position) {
+                root.update(cx, |r, cx| r.pinch(ev.delta, ev.position, cx));
+            }
+        });
         let (root, advance, line_height) = (self.root.clone(), metrics.advance, metrics.line_height);
         window.on_mouse_event(move |ev: &ScrollEvent, phase, _window, cx| {
             if phase == DispatchPhase::Bubble && whole.contains(&ev.position) {
@@ -1192,6 +1205,7 @@ struct LaidGroup {
     hex: Option<HexRows>,
     shell: Option<TermRows>,
     md: Option<LaidMarkdown>,
+    image: Option<crate::image::LaidImage>,
     splash: Vec<(u16, u16, String, Style)>,
 }
 
@@ -1285,7 +1299,7 @@ impl Element for EditorElement {
         let popup_ui = ui.popup();
         let this = self.root.clone();
         let (now, reduce_motion) = (cx.background_executor().now(), cx.reduce_motion());
-        let laid = self.root.update(cx, |root, _| {
+        let laid = self.root.update(cx, |root, rcx| {
             let editor = root.app.theme.neutral("editor");
             let colors = ChromeColors::of(&root.app.theme);
             let cursor_style = root.app.settings.cursor_style;
@@ -1424,6 +1438,11 @@ impl Element for EditorElement {
                 } else {
                     None
                 };
+                let image = if kind == GroupContent::Image {
+                    root.typeset_image(id, content, window, &tab_font, rcx)
+                } else {
+                    None
+                };
                 let splash = if kind == GroupContent::Splash {
                     splash_rows(&root.app, cols, rows, &editor)
                 } else {
@@ -1443,10 +1462,12 @@ impl Element for EditorElement {
                     hex,
                     shell,
                     md,
+                    image,
                     splash,
                 });
             }
             root.forget_markdown(&markdown);
+            root.img.sweep();
             // The hover's lines wrap at its box's width in each group, in the editor's font.
             let popups = root
                 .app
@@ -1548,6 +1569,7 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.root.update(cx, |root, _| root.img.release(window));
         // The pointer's shape over the whole window (the side, panel, status and terminal
         // elements only report where the pointer is; this element paints every frame).
         if let Some(cursor) = laid.cursor {
@@ -1595,6 +1617,7 @@ impl Element for EditorElement {
                 window.paint_quad(fill(geom.rect, g.cells_bg().map_or(editor_bg, hsla)));
             }
             match (&g.md, &g.rows, &g.diff, &g.hex, &g.shell) {
+                _ if g.image.is_some() => g.image.as_ref().expect("checked").paint(window, cx),
                 (Some(md), ..) => md
                     .layout
                     .paint(geom.rect, md.sx, md.sy, md.selection, md.colors, window, cx),
