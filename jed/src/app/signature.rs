@@ -110,6 +110,15 @@ impl App {
         let Some(rev) = self.buffers.get(buffer).map(|b| b.revision()) else {
             return false;
         };
+        // A content ask replacing a re-anchoring one still in flight (a nested `bar(` typed, then
+        // more before the answer) keeps that ask's anchor and re-anchoring.
+        let inherited = self
+            .signature
+            .ask
+            .as_ref()
+            .filter(|a| a.reanchor && (a.group, a.buffer) == (group, buffer))
+            .filter(|_| matches!(trigger, Trigger::Content))
+            .map(|a| a.anchor);
         self.signature.generation += 1;
         let generation = self.signature.generation;
         let shown = self
@@ -149,8 +158,9 @@ impl App {
             generation,
             group,
             buffer,
-            anchor: at,
-            reanchor: matches!(trigger, Trigger::Invoked | Trigger::Character { reanchor: true, .. }),
+            anchor: inherited.unwrap_or(at),
+            reanchor: inherited.is_some()
+                || matches!(trigger, Trigger::Invoked | Trigger::Character { reanchor: true, .. }),
             seen: (at, rev),
         });
         if let Some(p) = self.signature.popup.as_mut() {

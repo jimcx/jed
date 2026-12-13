@@ -102,6 +102,20 @@ fn flat(v: &Value) -> Option<(Symbol, Option<String>)> {
 
 /// Reads a `documentSymbol` answer (`DocumentSymbol[] | SymbolInformation[] | null`).
 pub fn document(result: &Value) -> Vec<Symbol> {
+    let mut symbols = document_in_server_order(result);
+    sort_by_start(&mut symbols);
+    symbols
+}
+
+/// Every level in document order (servers needn't answer in it; readers binary-search siblings).
+fn sort_by_start(symbols: &mut [Symbol]) {
+    symbols.sort_by_key(|s| s.range.0);
+    for s in symbols {
+        sort_by_start(&mut s.children);
+    }
+}
+
+fn document_in_server_order(result: &Value) -> Vec<Symbol> {
     let Value::Array(items) = result else {
         return Vec::new();
     };
@@ -255,6 +269,25 @@ mod tests {
     }
 
     #[test]
+    fn document_sorts_every_level_by_start() {
+        let answer = json!([
+            {"name": "b", "kind": 12, "range": r(8, 0, 11, 1), "selectionRange": r(8, 3, 8, 4)},
+            {"name": "a", "kind": 23, "range": r(5, 0, 7, 1), "selectionRange": r(5, 3, 5, 4),
+             "children": [
+                {"name": "y", "kind": 6, "range": r(6, 0, 6, 5), "selectionRange": r(6, 0, 6, 1)},
+                {"name": "x", "kind": 6, "range": r(5, 5, 5, 9), "selectionRange": r(5, 5, 5, 6)}
+             ]}
+        ]);
+        let got = document(&answer);
+        let names: Vec<&str> = got.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        let kids: Vec<&str> = got[0].children.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(kids, ["x", "y"]);
+        let flat: Vec<String> = flatten(&got).into_iter().map(|f| f.name).collect();
+        assert_eq!(flat, ["a", "x", "y", "b"]);
+    }
+
+    #[test]
     fn document_symbol_tree_keeps_children_detail_and_selection() {
         let answer = json!([
             {"name": "Shape", "kind": 23, "detail": "pub", "range": r(0, 0, 9, 1), "selectionRange": r(0, 11, 0, 16),
@@ -292,8 +325,8 @@ mod tests {
         let names: Vec<&str> = got.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
-            ["Shape", "sides", "run"],
-            "a container that isn't there: top level"
+            ["Shape", "run", "sides"],
+            "a container that isn't there: top level (in document order)"
         );
         let kids: Vec<&str> = got[0].children.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(kids, ["sides", "area"]);
@@ -313,7 +346,7 @@ mod tests {
         ]);
         let got = document(&answer);
         let names: Vec<&str> = got.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["Shape", "Shape", "orphan", "Later"]);
+        assert_eq!(names, ["Shape", "Shape", "Later", "orphan"]);
         assert_eq!(got[0].children.len(), 1);
         assert_eq!(got[0].children[0].name, "early");
         assert_eq!(got[1].children.len(), 1);

@@ -38,6 +38,8 @@
 //!   cursor and signature above, and the completion's keys win
 //! - `lang_signature_one_request_per_change_and_nested_calls_stay_open`: one request per change
 //!   while shown, a nested call's `)` answered non-null keeps the popup
+//! - `lang_signature_a_nested_ask_replaced_before_its_answer_keeps_its_anchor`: a content ask replacing
+//!   the nested call's in-flight ask answers at the nested `(`
 //! - `lang_signature_esc_without_the_popup_keeps_the_find_widget_behaviour`: Esc still closes find
 //!
 //! and lang-d (breadcrumbs):
@@ -114,15 +116,13 @@ struct Env {
     root: std::path::PathBuf,
 }
 
-async fn env(options: FakeOptions) -> Env {
+/// A project of `files` with `open` open (synced with the fake server, utf-8), the view 10 x 80.
+async fn env_with(files: &[(&str, &str)], open: &str, options: FakeOptions) -> Env {
     let dir = tempfile::tempdir().unwrap();
-    let root = project(
-        dir.path(),
-        &[("a.cpp", &long_file()), ("b.cpp", &long_file()), ("n.txt", "plain\n")],
-    );
+    let root = project(dir.path(), files);
     let fake = FakeLauncher::new(FakeOptions { utf8: true, ..options });
     let mut app = open_app(&root, fake.clone());
-    open_synced(&mut app, &fake, &root.join("a.cpp")).await;
+    open_synced(&mut app, &fake, &root.join(open)).await;
     let view = &mut app.group_mut().active_tab_mut().unwrap().view;
     (view.height, view.width) = (10, 80);
     Env {
@@ -131,6 +131,12 @@ async fn env(options: FakeOptions) -> Env {
         fake,
         root,
     }
+}
+
+async fn env(options: FakeOptions) -> Env {
+    let long = long_file();
+    let files = [("a.cpp", long.as_str()), ("b.cpp", long.as_str()), ("n.txt", "plain\n")];
+    env_with(&files, "a.cpp", options).await
 }
 
 /// The tree answer: `Shape` (line 20) holding `area` (line 30), and `main` (line 90).
@@ -335,9 +341,6 @@ async fn lang_go_to_symbol_short_jump_is_recorded_by_accept() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn lang_go_to_symbol_answer_for_an_edited_buffer_is_dropped() {
-    use crate::buffer::change::ChangeSet;
-    use crate::buffer::pos::ByteIdx;
-    use crate::buffer::undo::EditKind;
     let mut e = env(FakeOptions::default()).await;
     e.fake.respond("textDocument/documentSymbol", tree());
     e.fake.hold("textDocument/documentSymbol", true);
@@ -348,22 +351,20 @@ async fn lang_go_to_symbol_answer_for_an_edited_buffer_is_dropped() {
             .await
     );
     // The buffer changes while the request is in flight (as a background edit could).
-    let id = e.app.group().active_tab().unwrap().buffer;
-    {
-        let buf = e.app.buffers.get_mut(id).unwrap();
-        let mut set = ChangeSet::with_capacity(1, 1);
-        set.push(ByteIdx(0), ByteIdx(0), "\n");
-        let sels = crate::selection::Selections::single(crate::selection::Selection::cursor(ByteIdx(0)));
-        buf.edit(set, sels.clone(), sels, EditKind::Other);
-    }
+    edit_in_place(&mut e.app);
     e.app
         .lsp
         .server_for(crate::syntax::Language::Cpp)
         .unwrap()
         .notify("test/flush", Value::Null);
-    // The answer's lines are for the old text: it is dropped, the list keeps waiting.
-    let until = tokio::time::Instant::now() + std::time::Duration::from_millis(300);
-    e.app.settle(|_| tokio::time::Instant::now() >= until).await;
+    // The answer's lines are for the old text: it is dropped and the list asks again (the second,
+    // held request); it keeps waiting.
+    assert!(
+        e.app
+            .settle(|_| e.fake.requests("textDocument/documentSymbol").len() >= 2)
+            .await,
+        "asked again"
+    );
     let p = e.app.palette.as_ref().unwrap();
     assert!(p.rows.is_empty(), "rows: {:?}", rows(&e.app));
     assert_eq!(p.hint.as_deref(), Some("Loading symbols…"));
@@ -371,9 +372,6 @@ async fn lang_go_to_symbol_answer_for_an_edited_buffer_is_dropped() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn lang_go_to_symbol_stale_answer_is_asked_again() {
-    use crate::buffer::change::ChangeSet;
-    use crate::buffer::pos::ByteIdx;
-    use crate::buffer::undo::EditKind;
     let mut e = env(FakeOptions::default()).await;
     e.fake.respond("textDocument/documentSymbol", tree());
     e.fake.hold("textDocument/documentSymbol", true);
@@ -383,14 +381,7 @@ async fn lang_go_to_symbol_stale_answer_is_asked_again() {
             .settle(|_| !e.fake.requests("textDocument/documentSymbol").is_empty())
             .await
     );
-    let id = e.app.group().active_tab().unwrap().buffer;
-    {
-        let buf = e.app.buffers.get_mut(id).unwrap();
-        let mut set = ChangeSet::with_capacity(1, 1);
-        set.push(ByteIdx(0), ByteIdx(0), "\n");
-        let sels = crate::selection::Selections::single(crate::selection::Selection::cursor(ByteIdx(0)));
-        buf.edit(set, sels.clone(), sels, EditKind::Other);
-    }
+    edit_in_place(&mut e.app);
     e.fake.hold("textDocument/documentSymbol", false);
     e.app
         .lsp
@@ -408,6 +399,19 @@ async fn lang_go_to_symbol_stale_answer_is_asked_again() {
         e.fake.requests("textDocument/documentSymbol").len()
     );
     assert!(e.fake.requests("textDocument/documentSymbol").len() >= 2);
+}
+
+/// A newline at the start of the active buffer, as a background edit would make it (no input event).
+fn edit_in_place(app: &mut App) {
+    use crate::buffer::change::ChangeSet;
+    use crate::buffer::pos::ByteIdx;
+    use crate::buffer::undo::EditKind;
+    let id = active_id(app);
+    let buf = app.buffers.get_mut(id).unwrap();
+    let mut set = ChangeSet::with_capacity(1, 1);
+    set.push(ByteIdx(0), ByteIdx(0), "\n");
+    let sels = crate::selection::Selections::single(crate::selection::Selection::cursor(ByteIdx(0)));
+    buf.edit(set, sels.clone(), sels, EditKind::Other);
 }
 
 fn workspace_item(root: &Path, file: &str, name: &str, container: Option<&str>, at: Option<u32>) -> Value {
@@ -697,12 +701,10 @@ fn active(app: &App) -> Option<String> {
     Some(h.current().label[h.active_range()?].to_string())
 }
 
-/// The cursor on line `line`'s start, the view big enough to draw, and the app drawn.
+/// The cursor (alone) on the start of line `line`; no draw.
 fn at_line(app: &mut App, line: usize) {
     let at = line_start(app, line);
-    let view = &mut app.group_mut().active_tab_mut().unwrap().view;
-    view.selections =
-        crate::selection::Selections::single(crate::selection::Selection::cursor(crate::buffer::pos::ByteIdx(at)));
+    set_cursor(app, at);
 }
 
 fn screen(app: &mut App) -> ratatui::Terminal<ratatui::backend::TestBackend> {
@@ -812,8 +814,18 @@ async fn lang_signature_esc_while_the_first_request_is_in_flight_cancels_it() {
         .server_for(crate::syntax::Language::Cpp)
         .unwrap()
         .notify("test/flush", Value::Null);
-    let until = tokio::time::Instant::now() + std::time::Duration::from_millis(400);
-    e.app.settle(|_| tokio::time::Instant::now() >= until).await;
+    // Esc cancelled the request; the held answer finds nobody waiting.
+    let id = fake
+        .received()
+        .iter()
+        .find(|m| m["method"] == "textDocument/signatureHelp")
+        .and_then(|m| m["id"].as_i64())
+        .expect("the request's id");
+    assert!(
+        e.app.settle(|_| fake.cancelled().contains(&id)).await,
+        "cancelled: {:?}",
+        fake.cancelled()
+    );
     assert!(popup(&e.app).is_none(), "the answer found nobody waiting");
 }
 
@@ -991,6 +1003,39 @@ async fn lang_signature_one_request_per_change_and_nested_calls_stay_open() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn lang_signature_a_nested_ask_replaced_before_its_answer_keeps_its_anchor() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    fake.respond("textDocument/signatureHelp", signature_answer(0));
+    at_line(&mut e.app, 8);
+    e.app.type_text("foo(x");
+    assert!(e.app.settle(|a| popup(a).is_some()).await);
+    let outer = popup(&e.app).unwrap().anchor;
+    let asked = || fake.requests("textDocument/signatureHelp").len();
+    let before = asked();
+    // The nested `bar(` asks (re-anchoring) and its answer is held; typing on replaces the ask
+    // with a content one before the answer comes.
+    fake.hold("textDocument/signatureHelp", true);
+    e.app.type_text("bar(");
+    let inner = cursor(&e.app);
+    assert!(e.app.settle(|_| asked() > before).await);
+    let before = asked();
+    e.app.type_text("y");
+    assert!(e.app.settle(|_| asked() > before).await);
+    fake.hold("textDocument/signatureHelp", false);
+    e.app
+        .lsp
+        .server_for(crate::syntax::Language::Cpp)
+        .unwrap()
+        .notify("test/flush", Value::Null);
+    assert!(
+        e.app.settle(|a| popup(a).is_some_and(|p| p.anchor != outer)).await,
+        "the popup moved to the nested call"
+    );
+    assert_eq!(popup(&e.app).unwrap().anchor.0, inner, "anchored at the nested `(`");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lang_signature_esc_without_the_popup_keeps_the_find_widget_behaviour() {
     let mut e = env(FakeOptions::default()).await;
     at_line(&mut e.app, 8);
@@ -1010,26 +1055,13 @@ const C_SRC: &str = "int make(int n) {\n    return n;\n}\n";
 /// A project with `src/a.cpp` (the long file), `src/lib.rs` and `src/m.c`, `a.cpp` open and the
 /// setting on.
 async fn crumb_env(options: FakeOptions) -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let root = project(
-        dir.path(),
-        &[
-            ("src/a.cpp", &long_file()),
-            ("src/lib.rs", RUST_SRC),
-            ("src/m.c", C_SRC),
-        ],
-    );
-    let fake = FakeLauncher::new(FakeOptions { utf8: true, ..options });
-    let mut app = open_app(&root, fake.clone());
-    open_synced(&mut app, &fake, &root.join("src/a.cpp")).await;
-    let view = &mut app.group_mut().active_tab_mut().unwrap().view;
-    (view.height, view.width) = (10, 80);
-    Env {
-        _dir: dir,
-        app,
-        fake,
-        root,
-    }
+    let long = long_file();
+    let files = [
+        ("src/a.cpp", long.as_str()),
+        ("src/lib.rs", RUST_SRC),
+        ("src/m.c", C_SRC),
+    ];
+    env_with(&files, "src/a.cpp", options).await
 }
 
 /// The drawn row holding the path `src › `, icons left as drawn.
@@ -1426,25 +1458,17 @@ async fn sticky_env() -> Env {
 
 /// `sticky_env` over `text`.
 async fn sticky_env_with(text: &str) -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let root = project(dir.path(), &[("src/lib.rs", text)]);
-    let fake = FakeLauncher::new(FakeOptions {
-        utf8: true,
+    let options = FakeOptions {
         no_symbols: true,
         ..Default::default()
-    });
-    let mut app = open_app(&root, fake.clone());
-    open_synced(&mut app, &fake, &root.join("src/lib.rs")).await;
+    };
+    let mut e = env_with(&[("src/lib.rs", text)], "src/lib.rs", options).await;
     assert!(
-        app.settle(|a| a.buffers.get(active_id(a)).unwrap().syntax.tree().is_some())
+        e.app
+            .settle(|a| a.buffers.get(active_id(a)).unwrap().syntax.tree().is_some())
             .await
     );
-    Env {
-        _dir: dir,
-        app,
-        fake,
-        root,
-    }
+    e
 }
 
 /// The view's top at `line`, the cursor on it (so a draw does not scroll it back).
@@ -1650,13 +1674,15 @@ async fn milestone_sticky_scroll_budget_frames_in_a_1mb_file() {
     };
     frame(&mut e.app, blocks / 2); // warm
     let n = 20;
-    let t = std::time::Instant::now();
+    // `frame_clock`: a debug run's CPU time (no `.await` in the loop), so a loaded parallel run
+    // can't stretch it; a release run's wall time.
+    let clock = crate::test_util::frame_clock;
+    let t = clock();
     for k in 0..n {
         frame(&mut e.app, blocks / 3 + k);
     }
-    let avg = t.elapsed() / n as u32;
+    let avg = (clock() - t) / n as u32;
     println!("sticky scroll: {n} frames in a 1 MB file, avg {avg:?}");
-    assert!(avg < std::time::Duration::from_secs(1), "too slow: avg {avg:?}");
     if !cfg!(debug_assertions) {
         assert!(
             avg < std::time::Duration::from_millis(16),

@@ -428,6 +428,8 @@ pub fn layout(items: Vec<Item>, width: u16) -> View {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::buffer::Buffer;
 
@@ -480,6 +482,21 @@ mod tests {
         assert_eq!(names(at(1, 5)), ["Foo", "x"]);
         assert_eq!(enclosing(&[], at(0, 0)), []);
         assert_eq!(enclosing(&t, at(9, 6))[1].name_at, at(8, 7));
+    }
+
+    #[test]
+    fn enclosing_and_level_read_an_answer_with_out_of_order_siblings() {
+        let r = |a: u32, b: u32| json!({"start": {"line": a, "character": 0}, "end": {"line": b, "character": 1}});
+        let answer = json!([
+            {"name": "b", "kind": 12, "range": r(8, 11), "selectionRange": r(8, 8)},
+            {"name": "a", "kind": 12, "range": r(5, 7), "selectionRange": r(5, 5)}
+        ]);
+        let t = crate::symbols::document(&answer);
+        let names = |p| enclosing(&t, p).into_iter().map(|s| s.name).collect::<Vec<_>>();
+        assert_eq!(names(at(6, 0)), ["a"]);
+        assert_eq!(names(at(9, 0)), ["b"]);
+        let level: Vec<_> = level(&t, at(6, 0), 0).into_iter().map(|s| s.name).collect();
+        assert_eq!(level, ["a", "b"]);
     }
 
     #[test]
