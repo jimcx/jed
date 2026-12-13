@@ -1229,8 +1229,7 @@ impl App {
             return true;
         }
         if let Some(i) = g.active_image_mut() {
-            // A row is two screen pixels (half blocks).
-            i.pan_by(0.0, dy * 2.0);
+            i.pan_by(0.0, dy * i.cell.1 as f32);
             return true;
         }
         if let Some(h) = g.active_hex_mut() {
@@ -1265,7 +1264,7 @@ impl App {
         } else if let Some(m) = g.active_markdown_mut() {
             m.scroll_cols(cols);
         } else if let Some(i) = g.active_image_mut() {
-            i.pan_by(cols as f32, 0.0);
+            i.pan_by(cols as f32 * i.cell.0 as f32, 0.0);
         }
     }
 
@@ -1338,7 +1337,7 @@ impl App {
         } else if let Some(d) = group.active_diff_mut() {
             d.scroll_by(delta);
         } else if let Some(i) = group.active_image_mut() {
-            i.pan_by(0.0, delta as f32 * 2.0);
+            i.pan_by(0.0, delta as f32 * i.cell.1 as f32);
         } else if let Some(h) = group.active_hex_mut() {
             h.scroll_by(delta);
         } else if let Some(m) = group.active_markdown_mut() {

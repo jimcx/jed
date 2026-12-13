@@ -17,7 +17,7 @@ use image::{Frame, RgbaImage};
 use jed::gui::jtui::style::Rgb;
 use jed::gui::{GroupContent, GroupId, ImageState};
 
-use crate::editor::{Frame as UiFrame, TabFont, hsla, paint_ui_centred};
+use crate::editor::{Frame as UiFrame, Metrics, TabFont, hsla, paint_ui_centred};
 use crate::root::Root;
 
 /// Frames with more pixels than this convert on a blocking thread (about 8 MB of RGBA: a few ms).
@@ -206,13 +206,16 @@ impl Root {
         area: Bounds<Pixels>,
         window: &Window,
         font: &TabFont,
+        metrics: &Metrics,
         cx: &mut Context<Self>,
     ) -> Option<LaidImage> {
         let sf = window.scale_factor();
         self.img.scale_factor = sf;
         let device = |v: Pixels| (f32::from(v) * sf).round().max(0.0) as u32;
         let (vw, vh) = (device(area.size.width), device(area.size.height));
-        let view = self.app.group_image(g, (vw, vh))?;
+        let view = self
+            .app
+            .group_image(g, (vw, vh), (device(metrics.advance), device(metrics.line_height)))?;
         let theme = &self.app.theme;
         let mut laid = LaidImage {
             render: None,

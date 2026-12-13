@@ -715,3 +715,37 @@ async fn image_viewer_a_reload_failing_without_metadata_warns_once() {
     app.image_decoded(red, denied());
     assert!(app.message.is_some(), "warns again after a success");
 }
+
+/// Opens `big.png` (400 × 300) at 400 %, draws, presses Right then Down once, and returns the
+/// pan in image pixels.
+async fn arrow_pan(graphics: Option<(u32, u32)>) -> (f32, f32) {
+    let (_d, root, _s, mut app) = image_app(false).await;
+    if let Some(cell) = graphics {
+        graphics_on(&mut app);
+        app.graphics.cell = cell;
+    }
+    open_image(&mut app, &root.join("big.png")).await;
+    app.test_execute(Command::ImageActualSize);
+    app.test_execute(Command::ImageZoomIn);
+    app.test_execute(Command::ImageZoomIn);
+    let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    frame(&mut app, &mut term);
+    assert_eq!(image(&app).scale(), 4.0);
+    app.test_execute(Command::Move {
+        motion: Motion::Right,
+        select: false,
+    });
+    app.test_execute(Command::Move {
+        motion: Motion::Down,
+        select: false,
+    });
+    image(&app).pan
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_viewer_an_arrow_pans_four_columns_and_two_rows_of_cells() {
+    // Half blocks: a cell is 1 × 2 pixels: 4 and 4 screen pixels, at 400 %: 1 image pixel each.
+    assert_eq!(arrow_pan(None).await, (1.0, 1.0));
+    // Kitty with 9 × 18 pixel cells: 36 and 36 screen pixels: 9 image pixels each.
+    assert_eq!(arrow_pan(Some((9, 18))).await, (9.0, 9.0));
+}

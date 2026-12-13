@@ -1017,9 +1017,10 @@ impl App {
     /// tab its view is `viewport` device pixels (scale is device pixels per image pixel, so the
     /// status bar's `Fit (37%)` is what the window draws). `None` when the active tab is not an
     /// image.
-    pub fn group_image(&mut self, group: GroupId, viewport: (u32, u32)) -> Option<ImageView> {
+    pub fn group_image(&mut self, group: GroupId, viewport: (u32, u32), cell: (u32, u32)) -> Option<ImageView> {
         let t = self.groups.get_mut(group)?.active_image_mut()?;
         t.set_viewport(viewport.0, viewport.1);
+        t.set_cell(cell.0, cell.1);
         Some(ImageView {
             tab: t.id,
             state: t.state.clone(),

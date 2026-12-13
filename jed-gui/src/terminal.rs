@@ -236,7 +236,7 @@ impl Element for TerminalElement {
                     None
                 };
                 let image = if kind == GroupContent::Image {
-                    root.typeset_image(id, content, window, &tab_font, rcx)
+                    root.typeset_image(id, content, window, &tab_font, &metrics, rcx)
                 } else {
                     None
                 };

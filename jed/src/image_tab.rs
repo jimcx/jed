@@ -105,6 +105,10 @@ pub struct ImageTab {
     pub pan: (f32, f32),
     /// The view's size in screen pixels (set by drawing; 0 before the first frame).
     pub viewport: (u32, u32),
+    /// One terminal cell in the viewport's pixels (set by drawing, with `viewport`): 1 × 2 for
+    /// half blocks, the terminal's cell size for kitty, the editor's cell in device pixels in
+    /// jed-gui. Key and wheel pans move by whole cells.
+    pub cell: (u32, u32),
     /// The file was deleted on disk: the last picture stays.
     pub deleted: bool,
     pub raster: Option<Raster>,
@@ -131,6 +135,7 @@ impl ImageTab {
             zoom,
             pan: (0.0, 0.0),
             viewport: (0, 0),
+            cell: (1, 2),
             deleted: false,
             raster: None,
         }
@@ -151,6 +156,7 @@ impl ImageTab {
             zoom: self.zoom,
             pan: self.pan,
             viewport: self.viewport,
+            cell: self.cell,
             deleted: self.deleted,
             raster: None,
         }
@@ -280,18 +286,17 @@ impl ImageTab {
 
     pub fn zoom_out(&mut self) {
         let s = self.scale();
-        let next = LEVELS
-            .iter()
-            .rev()
-            .copied()
-            .find(|&l| l < s * 0.9999)
-            .unwrap_or(LEVELS[0]);
-        self.set_scale(next);
+        // Already below the lowest level (a big picture's fit): nothing smaller to go to.
+        if let Some(next) = LEVELS.iter().rev().copied().find(|&l| l < s * 0.9999) {
+            self.set_scale(next);
+        }
     }
 
-    /// Sets a scale factor (any value; the GUI's continuous zoom), clamped to the levels' range.
+    /// Sets a scale factor (any value; the GUI's continuous zoom), clamped to the levels' range
+    /// (down to the fit scale when that is below the lowest level).
     pub fn set_scale(&mut self, s: f32) {
-        let s = s.clamp(LEVELS[0], LEVELS[LEVELS.len() - 1]);
+        let low = LEVELS[0].min(self.fit_scale()).max(0.001);
+        let s = s.clamp(low, LEVELS[LEVELS.len() - 1]);
         self.zoom = Zoom::Scale(s);
         self.clamp_pan();
     }
@@ -344,6 +349,11 @@ impl ImageTab {
     pub fn clamp_pan(&mut self) {
         let (lx, ly) = self.pan_limit();
         self.pan = (self.pan.0.clamp(-lx, lx), self.pan.1.clamp(-ly, ly));
+    }
+
+    /// Sets the cell size in the viewport's pixels (drawing does, each frame).
+    pub fn set_cell(&mut self, w: u32, h: u32) {
+        self.cell = (w.max(1), h.max(1));
     }
 
     /// Sets the view's size in screen pixels (drawing does, each frame).
@@ -546,6 +556,36 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         RgbaImage::new(w, h).write_to(&mut out, ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn zoom_out_below_the_lowest_level_keeps_the_scale() {
+        // 2000 × 1000 in a 100 × 40 view fits at 4 %, below the 10 % level.
+        let mut t = tab(2000, 1000, (100, 40));
+        assert!(t.fit_scale() < LEVELS[0]);
+        let fit = t.fit_scale();
+        t.zoom_out();
+        assert_eq!(t.scale(), fit, "not enlarged to 10 %");
+        t.zoom_in();
+        assert_eq!(t.scale(), LEVELS[0], "zooming in goes to 10 %");
+    }
+
+    #[test]
+    fn zoom_at_out_from_a_fit_below_the_lowest_level_never_enlarges() {
+        let mut t = tab(2000, 1000, (100, 40));
+        let fit = t.fit_scale();
+        t.zoom_at(0.9, (10.0, 5.0));
+        assert!(t.scale() <= fit * 1.0001, "{} vs {fit}", t.scale());
+        t.zoom_at(1.05, (0.0, 0.0));
+        assert!(t.scale() > fit, "and zooming in works");
+    }
+
+    #[test]
+    fn cells_set_the_pan_step_unit() {
+        let mut t = tab(10, 10, (40, 40));
+        assert_eq!(t.cell, (1, 2));
+        t.set_cell(0, 0);
+        assert_eq!(t.cell, (1, 1), "never zero");
     }
 
     #[test]

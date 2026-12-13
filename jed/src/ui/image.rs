@@ -156,6 +156,11 @@ pub fn render(f: &mut Frame, area: Rect, tab: &mut ImageTab, theme: &Theme, grap
         (u32::from(area.width), u32::from(area.height) * 2)
     };
     tab.set_viewport(pw, ph);
+    if graphics.enabled {
+        tab.set_cell(graphics.cell.0, graphics.cell.1);
+    } else {
+        tab.set_cell(1, 2);
+    }
     let message = match &tab.state {
         State::Ready => None,
         _ => Some(tab.status()),

@@ -19,8 +19,8 @@ use crate::command::{Command, Motion};
 use crate::group::Tab;
 use crate::image_tab::{self, ImageTab, Outcome, State, Zoom};
 
-/// What an arrow key pans by, in screen pixels (a half block is one pixel wide and a half row tall).
-const KEY_PAN: f32 = 4.0;
+/// What an arrow key pans by, in cells (the tab's `cell` converts to pixels): 4 columns across, 2 rows down.
+const KEY_PAN: (f32, f32) = (4.0, 2.0);
 
 impl App {
     /// The active tab's image, if it is one.
@@ -234,11 +234,12 @@ impl App {
             Command::ImageActualSize => t.actual_size(),
             Command::Move { motion, .. } => {
                 let page = t.viewport.1 as f32 * 0.9;
+                let step = (KEY_PAN.0 * t.cell.0 as f32, KEY_PAN.1 * t.cell.1 as f32);
                 match motion {
-                    Motion::Left => t.pan_by(-KEY_PAN, 0.0),
-                    Motion::Right => t.pan_by(KEY_PAN, 0.0),
-                    Motion::Up => t.pan_by(0.0, -KEY_PAN),
-                    Motion::Down => t.pan_by(0.0, KEY_PAN),
+                    Motion::Left => t.pan_by(-step.0, 0.0),
+                    Motion::Right => t.pan_by(step.0, 0.0),
+                    Motion::Up => t.pan_by(0.0, -step.1),
+                    Motion::Down => t.pan_by(0.0, step.1),
                     Motion::PageUp => t.pan_by(0.0, -page),
                     Motion::PageDown => t.pan_by(0.0, page),
                     Motion::LineStart => t.reset_pan(),
