@@ -17,7 +17,7 @@ Summary only: [docs/dev/app.md](../../../docs/dev/app.md) has each submodule in 
 - `side.rs` — explorer commands, directory listings, file ops, fs-change batching (`flush_fs_changes`, which also reloads `.workspace`, `settings.toml` and `keybindings.toml`), the side panel
 - `navigation.rs` — back / forward (`app.nav`): `nav_begin` / `nav_end`, `nav_jump`, Go Back / Forward
 - `reopen.rs` — Reopen Closed Editor: the stack of closed file tabs (`app.closed`), reopening with cursor and scroll
-- `palette.rs` — opening, keys and accepting the command palette and its pickers; a command picked there is recorded in `mru` (`App::mru.commands`), and an empty query lists the recent commands and files first (`palette::command_rows_with_recent` / `file_rows_with_recent`)
+- `palette.rs` — opening, keys and accepting the command palette and its pickers; a command picked there is recorded in `mru` (`App::mru.commands`), and an empty query lists the recent commands and files first (`palette::command_rows_with_recent` / `file_rows_with_recent`); quick open lists open untitled buffers by name before the files (`quick_open_rows`)
 - `cheatsheet.rs` — the keyboard cheat sheet overlay (`app.cheat_sheet`): toggle, its keys (all swallowed) and mouse
 - `keys.rs` — the Keyboard Shortcuts view (`app.keys`, model `crate::keys`): toggle, search, record-keys mode, Enter's `keybindings.toml` stub, keys and mouse
 - `explorer_drag.rs` — dragging an Explorer row onto a folder (`Drag::Explorer`): the folder under the pointer shaded (`list.dropBackground`), a release moves it through `FileOp::Rename`, Esc cancels

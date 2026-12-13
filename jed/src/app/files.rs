@@ -207,6 +207,25 @@ impl App {
         );
     }
 
+    /// Shows open buffer `id` (an untitled one picked in quick open) in the active group, as
+    /// `open_file` shows an open file: its tab there activated, else a new one; focuses the editor.
+    pub(super) fn show_buffer(&mut self, id: BufferId) {
+        if self.buffers.get(id).is_none() {
+            return;
+        }
+        self.nav_jump();
+        match self.group().find(id) {
+            Some(i) => self.activate_tab(i),
+            None => {
+                let untouched = self.untouched_active_tab();
+                self.group_mut().open(id, View::new());
+                self.close_replaced(untouched);
+                self.reveal_active();
+            }
+        }
+        self.ui.focus = Focus::Editor;
+    }
+
     /// The next open request's number (`OpenRequest::seq`).
     pub(super) fn next_open_seq(&mut self) -> u64 {
         self.open_seq += 1;

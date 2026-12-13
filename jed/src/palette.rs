@@ -135,6 +135,8 @@ pub enum Action {
     Language(Language),
     /// An open text to compare (`Picker::Compare`, `Picker::CompareEditors`).
     CompareBuffer(crate::buffer::BufferId),
+    /// An open untitled buffer to show (quick open).
+    ShowBuffer(crate::buffer::BufferId),
     /// A format to copy a hex selection in (`Picker::HexCopyAs`).
     HexCopyAs(crate::hex::CopyFormat),
     /// A symbol of the active file (`Mode::Symbols`): its index in the flat list
@@ -367,7 +369,14 @@ fn recent_file_row(rel: &Path) -> Row {
 /// Quick open's rows with the `recent` files first (in that order), then the walk's `rows`
 /// without the files a recent row already shows; at most [`MAX_FILE_ROWS`] in all.
 pub fn file_rows_with_recent(rows: Vec<Row>, recent: &[PathBuf]) -> Vec<Row> {
-    let mut out: Vec<Row> = recent.iter().map(|rel| recent_file_row(rel)).collect();
+    file_rows_with_open(Vec::new(), rows, recent)
+}
+
+/// Quick open's rows: the `open` texts' rows (untitled buffers, which no walk finds) first, then
+/// [`file_rows_with_recent`]'s; at most [`MAX_FILE_ROWS`] in all.
+pub fn file_rows_with_open(open: Vec<Row>, rows: Vec<Row>, recent: &[PathBuf]) -> Vec<Row> {
+    let mut out = open;
+    out.extend(recent.iter().map(|rel| recent_file_row(rel)));
     out.extend(
         rows.into_iter()
             .filter(|row| !matches!(&row.action, Action::Open(rel) if recent.contains(rel))),
@@ -587,6 +596,18 @@ pub fn compare_rows(query: &str, texts: &[OpenText]) -> Vec<Row> {
             })
         })
         .collect()
+}
+
+/// Quick open's rows for the open untitled `texts` matching `query` by name, as
+/// [`compare_rows`] shows them; accepting one shows its tab.
+pub fn untitled_rows(query: &str, texts: &[OpenText]) -> Vec<Row> {
+    let mut rows = compare_rows(query, texts);
+    for row in &mut rows {
+        if let Action::CompareBuffer(id) = row.action {
+            row.action = Action::ShowBuffer(id);
+        }
+    }
+    rows
 }
 
 /// Rows for "Set Log Level", `current` marked.
