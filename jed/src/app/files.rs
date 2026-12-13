@@ -43,6 +43,8 @@ pub(super) enum FileEvent {
         result: std::io::Result<Vec<crate::explorer::Entry>>,
     },
     FsChanged(Vec<PathBuf>),
+    /// `App::start_watcher`'s recursive watch is in place, or failed.
+    WatcherStarted(Result<crate::watcher::Watcher, String>),
     OpDone {
         op: FileOp,
         result: Result<(), String>,
@@ -129,6 +131,7 @@ impl App {
             FileEvent::Opened { path, result } => self.opened(path, result),
             FileEvent::Listed { dir, ignored, result } => self.listed(dir, ignored, result),
             FileEvent::FsChanged(paths) => self.fs_changed(paths),
+            FileEvent::WatcherStarted(result) => self.watcher_started(result),
             FileEvent::OpDone { op, result } => self.file_op_done(op, result),
             FileEvent::Matched => self.files_matched(),
             FileEvent::Walked { generation } => self.files_walked(generation),

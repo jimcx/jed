@@ -50,6 +50,9 @@ fn open_dir_with(
         app.enable_file_watching();
     }
     app.begin();
+    if watch {
+        app.wait_for_watcher();
+    }
     let opening = cx.update(|cx| {
         cx.open_window(Default::default(), |window, cx| {
             let root = cx.new(|cx| Root::new(app, None, cx));

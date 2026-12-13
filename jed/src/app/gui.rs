@@ -141,6 +141,22 @@ impl App {
         self.watch_files = true;
     }
 
+    /// Waits (blocking, up to 30 s) until `start`'s file watcher is in place, handling the events
+    /// that come meanwhile: for a test that changes files right after starting.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn wait_for_watcher(&mut self) {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.watcher_starting && Instant::now() < deadline {
+            match self.rx.try_recv() {
+                Ok(msg) => self.handle_app_event(msg),
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+        assert!(!self.watcher_starting, "the file watcher didn't start in 30 s");
+    }
+
     /// Takes the background results' receiver out of the app: after this `pump_app_events` finds
     /// nothing and the caller feeds `Wake`s from the source to `handle_wake`.
     pub fn detach_events(&mut self) -> EventSource {

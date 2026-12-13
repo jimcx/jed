@@ -433,6 +433,8 @@ pub struct App {
     /// before `test_start`). Never in single file mode.
     pub startup_terminal: bool,
     watcher: Option<Watcher>,
+    /// `start_watcher`'s blocking task hasn't reported yet.
+    watcher_starting: bool,
     fs_pending: HashSet<PathBuf>,
     fs_deadline: Option<tokio::time::Instant>,
     listing: HashSet<PathBuf>,
@@ -733,6 +735,7 @@ impl App {
             gui: false,
             startup_terminal: false,
             watcher: None,
+            watcher_starting: false,
             fs_pending: HashSet::new(),
             fs_deadline: None,
             listing: HashSet::new(),
@@ -863,16 +866,9 @@ impl App {
         self.tasks.start(Arc::new(move |ev| {
             let _ = tx.send(AppEvent::Terminal(shell::TerminalEvent::Task(ev)));
         }));
-        let tx = self.tx.clone();
         if self.watch_files {
-            match watcher::start(&self.workspace.root, move |paths| {
-                let _ = tx.send(AppEvent::Files(files::FileEvent::FsChanged(paths)));
-            }) {
-                Ok(w) => self.watcher = Some(w),
-                Err(e) => self.notify(Level::Warning, format!("Not watching for file changes: {e}")),
-            }
+            self.start_watcher();
         }
-        self.watch_config_dir();
         self.start_ipc();
         self.start_terminal();
         self.refresh_git_head();
@@ -915,6 +911,37 @@ impl App {
         self.scan_backups();
         self.reveal_active();
         self.sync_syntax();
+    }
+
+    /// Starts the workspace's recursive watch in `spawn_blocking` (on a large root such as
+    /// `$HOME` the first watch walks the whole tree for seconds) → `FileEvent::WatcherStarted`
+    /// (`watcher_started`). Changes before it lands aren't seen.
+    fn start_watcher(&mut self) {
+        let root = self.workspace.root.clone();
+        let tx = self.tx.clone();
+        self.watcher_starting = true;
+        tokio::task::spawn_blocking(move || {
+            let events = tx.clone();
+            let result = watcher::start(&root, move |paths| {
+                let _ = events.send(AppEvent::Files(files::FileEvent::FsChanged(paths)));
+            })
+            .map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::Files(files::FileEvent::WatcherStarted(result)));
+        });
+    }
+
+    /// `FileEvent::WatcherStarted`: keeps the watcher and adds the watches `start` would have,
+    /// the config directory and a git directory outside the root.
+    pub(super) fn watcher_started(&mut self, result: Result<Watcher, String>) {
+        self.watcher_starting = false;
+        match result {
+            Ok(w) => self.watcher = Some(w),
+            Err(e) => self.notify(Level::Warning, format!("Not watching for file changes: {e}")),
+        }
+        self.watch_config_dir();
+        if let Some(git_dir) = self.git.status.as_ref().map(|s| s.repo.git_dir.clone()) {
+            self.watch_git_dir(&git_dir);
+        }
     }
 
     /// Watches the config dir's own files (not its subdirectories) so `settings.toml` and
@@ -2057,6 +2084,7 @@ impl App {
 
     pub fn test_start(&mut self) {
         self.start();
+        self.wait_for_watcher();
         // Production defers the full status walk until it's wanted; tests want it eagerly so
         // they can settle on `git.status` entries right after starting.
         self.refresh_git(None);
