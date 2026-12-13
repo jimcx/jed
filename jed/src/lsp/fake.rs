@@ -31,7 +31,7 @@
 //! `referencesProvider`, `renameProvider` (with `prepareProvider` unless
 //! `FakeOptions::no_prepare_rename`) and `documentFormattingProvider` (unless
 //! `FakeOptions::no_formatting`) and `codeActionProvider` (with `resolveProvider`, unless
-//! `FakeOptions::no_code_actions`) and, with `FakeOptions::semantic_tokens`, `semanticTokensProvider`; an unscripted `completionItem/resolve` or
+//! `FakeOptions::no_code_actions`), `signatureHelpProvider` (trigger `(`, retrigger `,`, unless `FakeOptions::no_signature_help`) and, with `FakeOptions::semantic_tokens`, `semanticTokensProvider`; an unscripted `completionItem/resolve` or
 //! `codeAction/resolve` answers with the item it got, any other unscripted request with
 //! MethodNotFound. `apply_edit_on(method, params)` makes it send `workspace/applyEdit` with
 //! `params` before answering each `method` request (a command's edit, as servers send it).
@@ -82,6 +82,8 @@ pub struct FakeOptions {
     pub no_symbols: bool,
     /// Don't advertise `codeActionProvider`.
     pub no_code_actions: bool,
+    /// Don't advertise `signatureHelpProvider`.
+    pub no_signature_help: bool,
     /// What `Launcher::locate` answers (the `xcrun --find` fallback for `sourcekit-lsp`).
     pub located: Option<String>,
     /// Advertise `semanticTokensProvider` (legend: types `variable`, `class`, `function`;
@@ -364,6 +366,12 @@ async fn serve(
                             },
                             "documentFormattingProvider": !options.no_formatting,
                         });
+                        if !options.no_signature_help {
+                            caps["signatureHelpProvider"] = json!({
+                                "triggerCharacters": ["("],
+                                "retriggerCharacters": [","],
+                            });
+                        }
                         if !options.no_code_actions {
                             caps["codeActionProvider"] = json!({
                                 "codeActionKinds": ["quickfix", "refactor", "source"],

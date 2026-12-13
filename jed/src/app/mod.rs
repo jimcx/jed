@@ -68,6 +68,7 @@ mod semantic;
 mod session;
 mod shell;
 mod side;
+pub(crate) mod signature;
 mod spell;
 mod spell_cmd;
 mod switch_header;
@@ -565,6 +566,8 @@ pub struct App {
     claude_lsp: claude_lsp::State,
     /// "Go to Symbol in Editor" while quick open's `@` mode is up (`symbol_pick`).
     symbol_pick: Option<symbol_pick::SymbolPick>,
+    /// The signature help popup (`app/signature.rs`).
+    pub(crate) signature: signature::State,
     /// "Go to Symbol in Workspace" while quick open's `#` mode is up (`workspace_symbol_pick`).
     workspace_pick: Option<workspace_symbol_pick::WorkspacePick>,
     /// When the user last did something, for stopping idle language servers (`app/lsp.rs`).
@@ -808,6 +811,7 @@ impl App {
             claude_apply: None,
             claude_lsp: Default::default(),
             symbol_pick: None,
+            signature: Default::default(),
             workspace_pick: None,
             lsp_idle: Default::default(),
             git_history: Default::default(),
@@ -1341,6 +1345,7 @@ impl App {
         match self.ui.focus {
             Focus::Editor if self.code_actions_shown() => Context::CodeActions,
             Focus::Editor if self.completion_shown() => Context::Suggest,
+            Focus::Editor if self.signature_cycles() => Context::ParameterHints,
             Focus::Editor if self.composer_active() => Context::Composer,
             Focus::Editor if self.group().active_diff().is_some() => Context::Diff,
             Focus::Editor if self.group().active_hex().is_some() => Context::Hex,
@@ -1404,6 +1409,7 @@ impl App {
         self.sync_views();
         self.refresh_find();
         self.check_completion();
+        self.check_signature();
         self.check_requests();
         self.check_hover();
         self.check_code_actions();
@@ -1517,6 +1523,7 @@ impl App {
                         edit::insert_char(buf, view, c, &settings);
                     }
                     self.completion_typed(c);
+                    self.signature_typed(c);
                 }
             }
             Event::FocusLost => {
@@ -1781,6 +1788,8 @@ impl App {
             Command::SwitchHeaderSource => self.switch_header_source(),
             Command::Locations(c) => self.locations_command(c),
             Command::TriggerSuggest => self.trigger_suggest(),
+            Command::TriggerParameterHints => self.trigger_parameter_hints(),
+            Command::Signature(c) => self.signature_command(c),
             Command::Suggest(c) => self.suggest_command(c),
             Command::QuickFix => self.quick_fix(),
             Command::CodeActions(c) => self.code_action_command(c),
@@ -1917,6 +1926,9 @@ impl App {
             Command::RestartServer => self.restart_server(),
             Command::RebuildSyntaxPlugins => self.rebuild_grammars(),
             // Esc in the editor closes the find widget before it drops cursors (VS Code).
+            Command::CancelSelection if self.signature_shown() && self.ui.focus == Focus::Editor => {
+                self.close_signature()
+            }
             Command::CancelSelection if self.find.visible && self.ui.focus == Focus::Editor => self.close_find(),
             // A diff or hex tab: its own movement keys; other editor commands do nothing.
             _ if self.diff_command(cmd) => {}
@@ -2109,6 +2121,7 @@ impl App {
         self.nav_end(here, false);
         self.refresh_find();
         self.check_completion();
+        self.check_signature();
         self.check_hover();
         self.check_code_actions();
         self.check_semantic();
@@ -2422,6 +2435,7 @@ impl App {
                     lsp::Request::ExecuteCommand { .. } => "execute command",
                     lsp::Request::DocumentSymbols => "document symbols",
                     lsp::Request::WorkspaceSymbols { .. } => "workspace symbols",
+                    lsp::Request::Signature { .. } => "signature help",
                     lsp::Request::Claude { .. } => "claude query",
                 };
                 (kind, p.at.0)

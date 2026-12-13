@@ -32,6 +32,7 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `hover.rs`, `completion.rs`, `code_action.rs` — the hover popup, the completion list, the code action list (the lightbulb is drawn in `mod.rs`)
 - `tab_tip.rs` — the tab tooltip (`app.tab_tip.shown`) at `popup_place::tip_rect`, in the hover popup's colours
 - `quick_diff.rs` — the gutter's peek (removed lines, Stage, `×` close), from `popup_rows::peek_view` (the TUI's placement; jed-gui uses `peek_content`)
+- `signature.rs` — the signature help popup, from `popup_rows::signature_view` (jed-gui uses `signature_content`)
 - `hex.rs` — a hex tab (paints `hex_rows::hex_rows`' rows, also jed-gui's): fitted (`HexTab::fit`), the visible rows as `hex::row` with the `hexEditor.*` keys, find matches, selection and cursor in both columns, placeholders for pages not loaded yet
 - `markdown.rs` — a Markdown preview tab: fitted to the width (laid out again), visible rows of the `markdown::Doc` styled by `Theme::markdown_style`, code rows on `markdown.codeblock`, selection and caret
 - `diff.rs` — a diff tab (paints `diff_rows::diff_rows`' neutral rows, also jed-gui's; the layout is in `diff_rows.rs`): the caret's selection (`editor.selection`, over the diff backgrounds, under token colours) and terminal cursor, `DiffHit::text_x` / `divider` for the mouse, header, side by side or inline rows, Stage / Revert buttons, syntax colours

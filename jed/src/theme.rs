@@ -528,6 +528,11 @@ fn own_entries() -> Vec<(&'static str, Neutral)> {
         ("editorHoverWidget.heading", Neutral::new().add_modifier(Mods::BOLD)),
         // A diagnostic's `source(code)` in the hover, dimmed (VS Code's descriptionForeground).
         ("editorHoverWidget.source", Neutral::new().fg(c(0x9D9D9D))),
+        // The active parameter in the signature help popup (Dark+'s highlightForeground).
+        (
+            "editorHoverWidget.highlightForeground",
+            Neutral::new().fg(c(0x2AAAFF)).add_modifier(Mods::BOLD),
+        ),
         ("textPreformat.foreground", Neutral::new().fg(c(0xD7BA7D))),
         // The completion list (Dark+'s suggest widget); the detail is Dark+'s
         // `descriptionForeground` (#CCCCCCB3) blended over the widget.

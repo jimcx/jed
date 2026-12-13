@@ -252,6 +252,7 @@ mod shell_integration;
 mod shell_tests;
 mod shift;
 mod side_sections;
+mod signature;
 #[cfg(test)]
 mod soft_wrap_tests;
 #[cfg(test)]

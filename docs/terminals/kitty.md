@@ -101,6 +101,7 @@ map --when-focus-on "var:jed or var:jmux" cmd+shift+page_up
 map --when-focus-on "var:jed or var:jmux" cmd+shift+page_down
 map --when-focus-on "var:jed or var:jmux" cmd+shift+p
 map --when-focus-on "var:jed or var:jmux" cmd+shift+o
+map --when-focus-on "var:jed or var:jmux" cmd+shift+space
 map --when-focus-on "var:jed or var:jmux" cmd+,
 map --when-focus-on "var:jed or var:jmux" cmd+alt+,
 map --when-focus-on "var:jed or var:jmux" cmd+p

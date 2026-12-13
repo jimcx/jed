@@ -1,5 +1,5 @@
 //! The rows of the editor's popups as data, with no drawing: the hover, the completion list, the
-//! code action list and the quick diff peek, cut into styled runs. The TUI's `*_view` builders
+//! code action list, the signature help and the quick diff peek, cut into styled runs. The TUI's `*_view` builders
 //! place them (`popup_place`) around the anchor cell in a group's editor area and clip them to
 //! cells; `ui::hover` / `ui::completion` / `ui::code_action` paint them. The `*_content` builders
 //! give the same rows unwrapped with their model anchor for jed-gui (`App::fill_popups`,
@@ -16,6 +16,7 @@ use crate::code_action::{self, Action};
 use crate::completion::{self, Filter};
 use crate::hover::{self, Kind};
 use crate::popup_place::{Side, place};
+use crate::signature;
 
 /// Some text in one style.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -351,6 +352,135 @@ pub fn hover_view(popup: &mut hover::Popup, anchor: (u16, u16), area: Rect) -> O
         more_above: popup.top > 0,
         more_below: popup.top + shown < all.len(),
     })
+}
+
+/// A part of a line: its byte range and theme key.
+type Seg = (std::ops::Range<usize>, Option<&'static str>);
+
+const SIGNATURE_ACTIVE: &str = "editorHoverWidget.highlightForeground";
+const SIGNATURE_COUNT: &str = "editorHoverWidget.source";
+
+/// The shown signature as one line of text, with the key of each part: "1/3 " first when there
+/// are several overloads (dimmed), the label with its active parameter in the highlight key.
+fn signature_text(help: &signature::Help) -> (hover::Line, Vec<Seg>) {
+    let label = &help.current().label;
+    let prefix = if help.signatures.len() > 1 {
+        format!("{}/{} ", help.active + 1, help.signatures.len())
+    } else {
+        String::new()
+    };
+    let n = prefix.len();
+    let mut segs = Vec::new();
+    if n > 0 {
+        segs.push((0..n, Some(SIGNATURE_COUNT)));
+    }
+    match help.active_range() {
+        Some(a) => {
+            segs.push((n..n + a.start, None));
+            segs.push((n + a.start..n + a.end, Some(SIGNATURE_ACTIVE)));
+            segs.push((n + a.end..n + label.len(), None));
+        }
+        None => segs.push((n..n + label.len(), None)),
+    }
+    (hover::Line::text(format!("{prefix}{label}")), segs)
+}
+
+/// The runs of `text[range]` split at the parts `segs` name.
+fn signature_runs(text: &str, range: std::ops::Range<usize>, segs: &[Seg]) -> Vec<PopupRun> {
+    runs(segs.iter().filter_map(|(r, key)| {
+        let (a, b) = (r.start.max(range.start), r.end.min(range.end));
+        (a < b).then(|| (&text[a..b], *key))
+    }))
+}
+
+/// The signature help for the anchor cell in the editor `area`: the signature (wrapped, the
+/// active parameter highlighted) and below a rule its documentation, above the anchor when it
+/// fits. `None` without room.
+pub fn signature_view(help: &signature::Help, anchor: (u16, u16), area: Rect) -> Option<HoverView> {
+    let (line, segs) = signature_text(help);
+    let doc = help.doc_lines();
+    let width = hover::width(&doc)
+        .max(hover::width(std::slice::from_ref(&line)))
+        .min(hover::MAX_WIDTH)
+        .min(area.width.saturating_sub(4) as usize);
+    if width == 0 {
+        return None;
+    }
+    let mut rows: Vec<HoverRow> = hover::wrap(std::slice::from_ref(&line), width)
+        .iter()
+        .map(|r| HoverRow::Text(signature_runs(&line.text, r.range.clone(), &segs)))
+        .collect();
+    if !doc.is_empty() {
+        rows.push(HoverRow::Rule);
+        for row in hover::wrap(&doc, width) {
+            let l = &doc[row.line];
+            rows.push(if l.kind == Kind::Rule {
+                HoverRow::Rule
+            } else {
+                HoverRow::Text(runs(hover_parts(l, row.range, Some(width))))
+            });
+        }
+    }
+    let all = rows.len();
+    let height = all.min(hover::MAX_HEIGHT) as u16 + 2;
+    let rect = place(area, anchor, width as u16 + 4, height, Side::Above)?;
+    let inner = Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2);
+    rows.truncate(inner.height as usize);
+    Some(HoverView {
+        rect,
+        inner,
+        chrome: HOVER,
+        more_below: rows.len() < all,
+        rows,
+        link: None,
+        more_above: false,
+    })
+}
+
+/// The signature help's content for jed-gui: the label line, a rule and the documentation's
+/// lines, in at most `hover::MAX_HEIGHT` wrapped rows (`rows_of` as for `hover_content`).
+pub fn signature_content(help: &signature::Help, mut rows_of: impl FnMut(&str, bool) -> usize) -> HoverContent {
+    let (label, segs) = signature_text(help);
+    let mut lines = vec![HoverLine {
+        rule: false,
+        link: false,
+        runs: signature_runs(&label.text, 0..label.text.len(), &segs),
+    }];
+    let mut total = rows_of(&label.text, false).max(1);
+    let doc = help.doc_lines();
+    if !doc.is_empty() {
+        lines.push(HoverLine {
+            rule: true,
+            link: false,
+            runs: Vec::new(),
+        });
+        total += 1;
+    }
+    for l in &doc {
+        total += if l.kind == Kind::Rule {
+            1
+        } else {
+            rows_of(&l.text, l.kind == Kind::Heading).max(1)
+        };
+        lines.push(HoverLine {
+            rule: l.kind == Kind::Rule,
+            link: false,
+            runs: if l.kind == Kind::Rule {
+                Vec::new()
+            } else {
+                runs(hover_parts(l, 0..l.text.len(), None))
+            },
+        });
+    }
+    let shown = total.min(hover::MAX_HEIGHT);
+    HoverContent {
+        chrome: HOVER,
+        lines,
+        skip: 0,
+        rows: shown,
+        more_above: false,
+        more_below: shown < total,
+    }
 }
 
 /// One line, control chars as spaces.

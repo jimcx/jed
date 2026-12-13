@@ -52,7 +52,7 @@ fn supports_completion(caps: &ServerCapabilities) -> bool {
 
 impl App {
     /// The editor's cursor while it has the keys: its group, buffer and primary cursor.
-    fn editor_cursor(&self) -> Option<(GroupId, BufferId, ByteIdx)> {
+    pub(super) fn editor_cursor(&self) -> Option<(GroupId, BufferId, ByteIdx)> {
         if self.ui.focus != Focus::Editor || self.palette.is_some() || self.prompt.is_some() {
             return None;
         }

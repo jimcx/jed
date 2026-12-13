@@ -71,6 +71,11 @@ impl Line {
         }
     }
 
+    /// A plain text line.
+    pub fn text(text: String) -> Self {
+        Self::new(Kind::Text, text)
+    }
+
     /// A rule between sections.
     pub fn rule() -> Self {
         Self::new(Kind::Rule, String::new())

@@ -6,7 +6,7 @@
 //! the `FindPart` the GUI hit-tests in pixels, both through `workspace_mouse`. Covers the "done when" of the popups: the hover's rows (the diagnostic's
 //! icon and source, the Quick Fix link, scrolling with the wheel), the completion list (kind
 //! icons, matched chars, the selected row's detail, scrolling, a click accepts) and code actions
-//! (the list, the lightbulb in the gutter and its click). jed-gui's `gui_h_*` tests cover the
+//! (the list, the lightbulb in the gutter and its click), and the signature help's content. jed-gui's `gui_h_*` tests cover the
 //! painting.
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
@@ -162,6 +162,34 @@ async fn gui_h_completion_wheel_scrolls() {
     let elsewhere = f.group(app.groups.active).unwrap().editor;
     mouse(&mut app, &f, MouseEventKind::ScrollDown, (elsewhere.x, elsewhere.y));
     assert!(app.completion.popup.is_none(), "the wheel elsewhere closes it");
+}
+
+/// The signature help as content: its label line with the active parameter's run in the
+/// highlight key, a rule, the documentation; anchored at the cell it was asked at.
+#[tokio::test(flavor = "multi_thread")]
+async fn gui_h_signature_help_is_content_with_the_active_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, fake, _root) = lsp_project(dir.path(), &[("a.cpp", "int main() {\n    \n}\n")], false).await;
+    fake.respond(
+        "textDocument/signatureHelp",
+        json!({"signatures": [{"label": "foo(int a, int b)", "documentation": "Adds.",
+            "parameters": [{"label": "int a"}, {"label": "int b"}]}], "activeParameter": 1}),
+    );
+    put_cursor(&mut app, 17);
+    app.test_execute(Command::TriggerParameterHints);
+    assert!(app.settle(|a| a.signature.popup.is_some()).await);
+    let f = frame(&mut app);
+    let v = f.popups.signature.clone().expect("the signature is content");
+    let key = Some("editorHoverWidget.highlightForeground");
+    let label = &v.content.lines[0].runs;
+    assert_eq!(
+        label.iter().map(|r| (r.text.as_str(), r.key)).collect::<Vec<_>>(),
+        [("foo(int a, ", None), ("int b", key), (")", None)]
+    );
+    assert!(v.content.lines[1].rule);
+    assert_eq!(v.content.lines[2].runs[0].text, "Adds.");
+    assert_eq!(v.content.rows, 3);
+    assert_eq!(v.at.0, 17);
 }
 
 /// The hover over a squiggle: the diagnostic's icon in its severity colour, its message, the

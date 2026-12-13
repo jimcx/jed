@@ -21,6 +21,8 @@ use crate::popup_rows::{self, HoverContent, ListContent, PeekContent};
 #[derive(Debug, Clone, Default)]
 pub struct EditorPopups {
     pub hover: Option<HoverPop>,
+    /// The signature help: drawn like the hover (above its anchor), no scrolling.
+    pub signature: Option<HoverPop>,
     pub completion: Option<ListPop>,
     pub code_actions: Option<ListPop>,
     /// The lightbulb: its group and its two cells over the gutter, local to the group's editor
@@ -149,6 +151,20 @@ impl App {
                     at: p.anchor,
                     cell,
                     content: popup_rows::hover_content(p, |text, heading| hover_rows(g.group, text, heading)),
+                });
+            }
+            if let Some(p) = self
+                .signature
+                .popup
+                .as_ref()
+                .filter(|p| p.group == g.group && p.buffer == tab.buffer)
+                && let Some(cell) = cell_of(&buf.rope, &mut tab.view, text, p.anchor, tab_width)
+            {
+                popups.signature = Some(HoverPop {
+                    group: g.group,
+                    at: p.anchor,
+                    cell,
+                    content: popup_rows::signature_content(&p.help, |text, heading| hover_rows(g.group, text, heading)),
                 });
             }
             if let Some(p) = self

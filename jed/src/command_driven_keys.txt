@@ -65,6 +65,7 @@ linux Editor Ctrl+Shift+K DeleteLine
 linux Editor Ctrl+Shift+L SelectAllMatches
 linux Editor Ctrl+Shift+Left Move { motion: WordLeft, select: true }
 linux Editor Ctrl+Shift+Right Move { motion: WordRight, select: true }
+linux Editor Ctrl+Shift+Space TriggerParameterHints
 linux Editor Ctrl+Shift+Up ColumnSelect(Up)
 linux Editor Ctrl+Shift+Z Redo
 linux Editor Ctrl+Space TriggerSuggest
@@ -170,6 +171,9 @@ linux Palette Esc Palette(Close)
 linux Palette PageDown Palette(PageDown)
 linux Palette PageUp Palette(PageUp)
 linux Palette Up Palette(Previous)
+linux ParameterHints Down Signature(Next)
+linux ParameterHints Esc Signature(Close)
+linux ParameterHints Up Signature(Previous)
 linux Problems Down Problems(Down)
 linux Problems End Problems(Last)
 linux Problems Enter Problems(Open)
@@ -402,6 +406,7 @@ macos Editor Cmd+Shift+K DeleteLine
 macos Editor Cmd+Shift+L SelectAllMatches
 macos Editor Cmd+Shift+Left Move { motion: LineStart, select: true }
 macos Editor Cmd+Shift+Right Move { motion: LineEnd, select: true }
+macos Editor Cmd+Shift+Space TriggerParameterHints
 macos Editor Cmd+Shift+Up Move { motion: DocStart, select: true }
 macos Editor Cmd+Shift+Z Redo
 macos Editor Cmd+U CursorUndo
@@ -525,6 +530,9 @@ macos Palette Esc Palette(Close)
 macos Palette PageDown Palette(PageDown)
 macos Palette PageUp Palette(PageUp)
 macos Palette Up Palette(Previous)
+macos ParameterHints Down Signature(Next)
+macos ParameterHints Esc Signature(Close)
+macos ParameterHints Up Signature(Previous)
 macos Problems Down Problems(Down)
 macos Problems End Problems(Last)
 macos Problems Enter Problems(Open)

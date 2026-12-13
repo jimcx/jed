@@ -221,6 +221,11 @@ pub enum Command {
     TriggerSuggest,
     /// The completion list's keys (only while it's shown).
     Suggest(SuggestCommand),
+    /// Cmd+Shift+Space: ask the language server for the signature help at the cursor
+    /// (`app/signature.rs`).
+    TriggerParameterHints,
+    /// The signature popup's keys (`Context::ParameterHints`, with several overloads).
+    Signature(SignatureCommand),
     /// Cmd+. (Ctrl+. on Linux): the code actions (quick fixes first) for the cursor / selection,
     /// in a list at the cursor.
     QuickFix,
@@ -1155,6 +1160,24 @@ impl SuggestCommand {
     ];
 }
 
+/// The signature help popup (`Context::ParameterHints`, while it's shown with several overloads).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignatureCommand {
+    /// Up / Down: the previous / next overload, wrapping round.
+    Previous,
+    Next,
+    /// Esc: close the popup.
+    Close,
+}
+
+impl SignatureCommand {
+    pub const ALL: [SignatureCommand; 3] = [
+        SignatureCommand::Previous,
+        SignatureCommand::Next,
+        SignatureCommand::Close,
+    ];
+}
+
 /// The code action list (`Context::CodeActions`, while it's shown).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CodeActionCommand {
@@ -1302,6 +1325,8 @@ impl Command {
         all.extend(LocationsCommand::ALL.map(Command::Locations));
         all.push(Command::TriggerSuggest);
         all.extend(SuggestCommand::ALL.map(Command::Suggest));
+        all.push(Command::TriggerParameterHints);
+        all.extend(SignatureCommand::ALL.map(Command::Signature));
         all.push(Command::QuickFix);
         all.extend(CodeActionCommand::ALL.map(Command::CodeActions));
         all.extend(ContextMenuCommand::ALL.map(Command::ContextMenu));
@@ -1663,6 +1688,15 @@ impl Command {
                 }
             ),
             Command::TriggerSuggest => "editor.triggerSuggest".into(),
+            Command::TriggerParameterHints => "editor.triggerParameterHints".into(),
+            Command::Signature(c) => format!(
+                "signature.{}",
+                match c {
+                    SignatureCommand::Previous => "previous",
+                    SignatureCommand::Next => "next",
+                    SignatureCommand::Close => "close",
+                }
+            ),
             Command::Suggest(c) => format!(
                 "suggest.{}",
                 match c {
@@ -2159,6 +2193,12 @@ impl Command {
                 LocationsCommand::FocusEditor => "Locations: Back to Editor",
             },
             Command::TriggerSuggest => "Trigger Suggest",
+            Command::TriggerParameterHints => "Trigger Parameter Hints",
+            Command::Signature(c) => match c {
+                SignatureCommand::Previous => "Signature Help: Show Previous Overload",
+                SignatureCommand::Next => "Signature Help: Show Next Overload",
+                SignatureCommand::Close => "Signature Help: Hide",
+            },
             Command::ContextMenu(c) => match c {
                 ContextMenuCommand::Up => "Context Menu: Select Previous",
                 ContextMenuCommand::Down => "Context Menu: Select Next",
@@ -2473,6 +2513,8 @@ mod tests {
             Command::GoToLine => 28,
             Command::GoToSymbol => 199,
             Command::GoToWorkspaceSymbol => 200,
+            Command::TriggerParameterHints => 201,
+            Command::Signature(_) => 202,
             Command::ManageWorkspaceTrust => 29,
             Command::OpenLogFile => 30,
             Command::SetLogLevel => 31,
@@ -2638,7 +2680,7 @@ mod tests {
             Command::Spell(_) => 149,
         }
     }
-    const VARIANTS: u8 = 201;
+    const VARIANTS: u8 = 203;
 
     #[test]
     fn all_lists_every_variant() {
@@ -2657,6 +2699,7 @@ mod tests {
         assert_eq!(count(54), ProblemsCommand::ALL.len());
         assert_eq!(count(57), LocationsCommand::ALL.len());
         assert_eq!(count(59), SuggestCommand::ALL.len());
+        assert_eq!(count(202), SignatureCommand::ALL.len());
         assert_eq!(count(104), CodeActionCommand::ALL.len());
         assert_eq!(count(76), ScmCommand::ALL.len());
         assert_eq!(count(121), MergeCommand::ALL.len());

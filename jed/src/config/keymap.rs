@@ -16,8 +16,8 @@ use crate::command::{
     CodeActionCommand as Ca, ColumnMotion, Command, CommitCommand as Cc, ContextMenuCommand as Cm,
     ExplorerCommand as X, FileHistoryCommand as Fh, FindCommand as F, GitHistoryCommand as G, LocationsCommand as L,
     MergeCommand as Mg, Motion, PaletteCommand as P, ProblemsCommand as Pr, ReviewCommand as Rv, ScmCommand as Sc,
-    SearchCommand as S, ShellCommand as Sh, SuggestCommand as Sg, TaskCommand as T, TermSearchCommand as Ts,
-    ToolsCommand as Tl,
+    SearchCommand as S, ShellCommand as Sh, SignatureCommand as Sn, SuggestCommand as Sg, TaskCommand as T,
+    TermSearchCommand as Ts, ToolsCommand as Tl,
 };
 
 pub const FILE_NAME: &str = "keybindings.toml";
@@ -45,6 +45,9 @@ pub enum Context {
     /// The editor has the focus and the completion list is shown; bindings not found here come
     /// from `Editor`.
     Suggest,
+    /// The editor has the focus and the signature help popup is shown with several overloads
+    /// (Up / Down cycle them); bindings not found here come from `Editor`.
+    ParameterHints,
     /// The editor has the focus and the code action list (Cmd+.) is shown; bindings not found
     /// here come from `Editor` (anything else they do closes the list).
     CodeActions,
@@ -87,7 +90,7 @@ pub enum Context {
 }
 
 impl Context {
-    pub(crate) const ALL: [(Context, &'static str); 25] = [
+    pub(crate) const ALL: [(Context, &'static str); 26] = [
         (Context::Editor, "editor"),
         (Context::Explorer, "explorer"),
         (Context::Palette, "palette"),
@@ -98,6 +101,7 @@ impl Context {
         (Context::Problems, "problems"),
         (Context::Locations, "locations"),
         (Context::Suggest, "suggest"),
+        (Context::ParameterHints, "parameterHints"),
         (Context::CodeActions, "codeActions"),
         (Context::ContextMenu, "contextMenu"),
         (Context::Diff, "diff"),
@@ -132,6 +136,7 @@ impl Context {
             Context::Problems => "Problems",
             Context::Locations => "Locations",
             Context::Suggest => "Suggestions",
+            Context::ParameterHints => "Parameter Hints",
             Context::CodeActions => "Code Actions",
             Context::ContextMenu => "Context Menu",
             Context::Diff => "Diff View",
@@ -170,6 +175,7 @@ impl Context {
             Context::Replace => Some(Context::Find),
             Context::SearchResults => Some(Context::Search),
             Context::Suggest
+            | Context::ParameterHints
             | Context::CodeActions
             | Context::Diff
             | Context::Composer
@@ -506,6 +512,8 @@ fn defaults(platform: Platform) -> Vec<Binding> {
         (KeyCode::Char('o'), alt, Command::SwitchHeaderSource),
         // Ctrl on macOS too, as in VS Code.
         (KeyCode::Char(' '), ctrl, Command::TriggerSuggest),
+        // VS Code's Trigger Parameter Hints (Ctrl+Shift+Space on Linux).
+        (KeyCode::Char(' '), cmd | shift, Command::TriggerParameterHints),
         (KeyCode::Char('.'), cmd, Command::QuickFix),
         // VS Code's `markdown.showPreviewToSide`.
         (KeyCode::Char('v'), cmd | alt, Command::OpenMarkdownPreview),
@@ -791,6 +799,12 @@ fn defaults(platform: Platform) -> Vec<Binding> {
         (KeyCode::Tab, none, Sg::Accept),
         (KeyCode::Esc, none, Sg::Close),
     ];
+    // The signature popup with several overloads (the completion list's keys win).
+    let parameter_hints = [
+        (KeyCode::Up, none, Command::Signature(Sn::Previous)),
+        (KeyCode::Down, none, Command::Signature(Sn::Next)),
+        (KeyCode::Esc, none, Command::Signature(Sn::Close)),
+    ];
     let code_actions = vec![
         (KeyCode::Up, none, Ca::Up),
         (KeyCode::Down, none, Ca::Down),
@@ -1018,6 +1032,11 @@ fn defaults(platform: Platform) -> Vec<Binding> {
         suggest
             .into_iter()
             .map(|(k, m, c)| bind(k, m, Some(Context::Suggest), Command::Suggest(c))),
+    );
+    out.extend(
+        parameter_hints
+            .into_iter()
+            .map(|(k, m, c)| bind(k, m, Some(Context::ParameterHints), c)),
     );
     out.extend(
         code_actions

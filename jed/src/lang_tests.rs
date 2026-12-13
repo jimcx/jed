@@ -24,6 +24,21 @@
 //! - `lang_workspace_symbols_hints`: loading, no provider (a server without the capability), no matches
 //! - `lang_workspace_symbols_failure_and_retry`: a cancelled / content-modified answer is asked again
 //!   after the debounce; a real error shows "Workspace symbols failed"
+//!
+//! and lang-c (signature help):
+//!
+//! - `lang_signature_typing_a_call_shows_it_and_follows_the_parameter`: `(` asks (trigger
+//!   character), the popup is drawn above the cursor with the active parameter highlighted, `,`
+//!   retriggers and the highlight moves, `)` answered with null closes it
+//! - `lang_signature_command_esc_and_leaving_the_call`: Cmd+Shift+Space asks as `Invoked`, Esc and
+//!   moving before the anchor close it, a text file says "No parameter hints."
+//! - `lang_signature_overloads_cycle_with_up_and_down`: Up / Down (the `ParameterHints` context)
+//!   cycle the overloads, "2/3" is drawn, one overload leaves the arrows to the cursor
+//! - `lang_signature_coexists_with_the_completion_list`: both drawn, completion below the
+//!   cursor and signature above, and the completion's keys win
+//! - `lang_signature_one_request_per_change_and_nested_calls_stay_open`: one request per change
+//!   while shown, a nested call's `)` answered non-null keeps the popup
+//! - `lang_signature_esc_without_the_popup_keeps_the_find_widget_behaviour`: Esc still closes find
 
 use std::path::Path;
 use std::sync::Arc;
@@ -569,4 +584,306 @@ async fn lang_workspace_symbols_retries_are_capped() {
         e.app.palette.as_ref().unwrap().hint.as_deref(),
         Some("Workspace symbols failed")
     );
+}
+
+// ---- lang-c: signature help ----
+
+fn signature_answer(active: u64) -> Value {
+    json!({
+        "signatures": [{
+            "label": "foo(int alpha, int beta)",
+            "documentation": {"kind": "markdown", "value": "Adds the **two**."},
+            "parameters": [{"label": "int alpha"}, {"label": [15, 23]}]
+        }],
+        "activeSignature": 0,
+        "activeParameter": active
+    })
+}
+
+fn popup(app: &App) -> Option<&crate::app::signature::Popup> {
+    app.signature.popup.as_ref()
+}
+
+fn active(app: &App) -> Option<String> {
+    let h = &popup(app)?.help;
+    Some(h.current().label[h.active_range()?].to_string())
+}
+
+/// The cursor on line `line`'s start, the view big enough to draw, and the app drawn.
+fn at_line(app: &mut App, line: usize) {
+    let at = line_start(app, line);
+    let view = &mut app.group_mut().active_tab_mut().unwrap().view;
+    view.selections =
+        crate::selection::Selections::single(crate::selection::Selection::cursor(crate::buffer::pos::ByteIdx(at)));
+}
+
+fn screen(app: &mut App) -> ratatui::Terminal<ratatui::backend::TestBackend> {
+    crate::shell_tests::draw(app, 100, 30)
+}
+
+/// The first cell of `needle` on the drawn screen.
+fn find_cell(term: &ratatui::Terminal<ratatui::backend::TestBackend>, needle: &str) -> Option<(u16, u16)> {
+    let buf = term.backend().buffer();
+    let area = buf.area;
+    (0..area.height).find_map(|y| {
+        let row: String = (0..area.width).map(|x| buf[(x, y)].symbol()).collect();
+        row.find(needle).map(|i| (row[..i].chars().count() as u16, y))
+    })
+}
+
+fn fg(term: &ratatui::Terminal<ratatui::backend::TestBackend>, at: (u16, u16)) -> Option<ratatui::style::Color> {
+    term.backend().buffer()[at].fg.into()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_signature_typing_a_call_shows_it_and_follows_the_parameter() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    at_line(&mut e.app, 5);
+    fake.respond("textDocument/signatureHelp", signature_answer(0));
+    e.app.type_text("foo(");
+    assert!(e.app.settle(|a| popup(a).is_some()).await, "{:?}", fake.methods());
+    let ctx = fake.requests("textDocument/signatureHelp")[0]["context"].clone();
+    assert_eq!(ctx["triggerKind"], 2);
+    assert_eq!(ctx["triggerCharacter"], "(");
+    assert_eq!(ctx["isRetrigger"], false);
+    assert_eq!(active(&e.app).as_deref(), Some("int alpha"));
+
+    // Drawn above the cursor's row, `alpha` in the highlight colour and the rest in the text's.
+    let term = screen(&mut e.app);
+    let (x, y) = find_cell(&term, "foo(int alpha").expect("the signature is drawn");
+    let dump = || {
+        let b = term.backend().buffer();
+        (0..12)
+            .map(|y| (0..60).map(|x| b[(x, y)].symbol().to_string()).collect::<String>())
+            .collect::<Vec<_>>()
+    };
+    let (_, cursor_y) = find_cell(&term, "foo(int f5").unwrap_or_else(|| panic!("the typed call: {:#?}", dump()));
+    assert!(y < cursor_y, "above the cursor row: {y} vs {cursor_y}");
+    let hl = e.app.theme.get("editorHoverWidget.highlightForeground").fg;
+    let normal = e.app.theme.get("editorHoverWidget.foreground").fg;
+    assert_ne!(hl, normal);
+    let at = |dx: u16| fg(&term, (x + dx, y));
+    assert_eq!(at(4), hl, "the `i` of `int alpha`");
+    assert_eq!(at(0), normal);
+    assert_eq!(at(15), normal, "`beta` is not active");
+    assert!(find_cell(&term, "Adds the two.").is_some(), "its documentation below");
+
+    // A comma retriggers: the server moves the active parameter.
+    fake.respond("textDocument/signatureHelp", signature_answer(1));
+    e.app.type_text("1,");
+    assert!(
+        e.app.settle(|a| active(a).as_deref() == Some("int beta")).await,
+        "{:?}",
+        active(&e.app)
+    );
+    let last = fake.requests("textDocument/signatureHelp").last().unwrap()["context"].clone();
+    assert_eq!(
+        (last["triggerCharacter"].clone(), last["isRetrigger"].clone()),
+        (json!(","), json!(true))
+    );
+    let term = screen(&mut e.app);
+    let (x, y) = find_cell(&term, "foo(int alpha").unwrap();
+    assert_eq!(fg(&term, (x + 15, y)), hl, "`beta` is highlighted now");
+    assert_eq!(fg(&term, (x + 4, y)), normal);
+
+    // Backspace over the comma goes back (a content-change retrigger).
+    fake.respond("textDocument/signatureHelp", signature_answer(0));
+    e.app.test_execute(Command::DeleteLeft);
+    assert!(e.app.settle(|a| active(a).as_deref() == Some("int alpha")).await);
+    assert_eq!(
+        fake.requests("textDocument/signatureHelp").last().unwrap()["context"]["triggerKind"],
+        3
+    );
+
+    // `)` leaves the call: the server answers null and the popup closes.
+    fake.respond("textDocument/signatureHelp", Value::Null);
+    e.app.type_text(")");
+    assert!(e.app.settle(|a| popup(a).is_none()).await);
+    assert!(find_cell(&screen(&mut e.app), "foo(int alpha").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_signature_command_esc_and_leaving_the_call() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    fake.respond("textDocument/signatureHelp", signature_answer(1));
+    at_line(&mut e.app, 8);
+    e.app.type_text("foo(1, ");
+    // Typing `(` already asked and the popup is up: close it, then ask by command.
+    assert!(e.app.settle(|a| popup(a).is_some()).await);
+    e.app.test_execute(Command::CancelSelection);
+    assert!(popup(&e.app).is_none(), "Esc closes it");
+
+    e.app.test_execute(Command::TriggerParameterHints);
+    assert!(e.app.settle(|a| popup(a).is_some()).await);
+    let ctx = fake.requests("textDocument/signatureHelp").last().unwrap()["context"].clone();
+    assert_eq!(
+        (ctx["triggerKind"].clone(), ctx["isRetrigger"].clone()),
+        (json!(1), json!(false))
+    );
+    assert_eq!(active(&e.app).as_deref(), Some("int beta"));
+    let anchor = popup(&e.app).unwrap().anchor.0;
+    assert_eq!(anchor, cursor(&e.app), "anchored where it was asked");
+
+    // Typing on and moving back within the call keeps it; before the anchor leaves the call.
+    let left = Command::Move {
+        motion: crate::command::Motion::Left,
+        select: false,
+    };
+    e.app.type_text("x");
+    e.app.test_execute(left);
+    assert!(
+        popup(&e.app).is_some(),
+        "inside the call ({anchor} vs {})",
+        cursor(&e.app)
+    );
+    e.app.test_execute(left);
+    assert!(popup(&e.app).is_none(), "the cursor before the anchor closes it");
+
+    // A text file has no server.
+    crate::milestone9_tests::open(&mut e.app, &e.root.join("n.txt"));
+    e.app.test_execute(Command::TriggerParameterHints);
+    assert!(
+        e.app
+            .settle(|a| a.message.as_ref().is_some_and(|m| m.text == "No parameter hints."))
+            .await
+    );
+}
+
+fn overloads() -> Value {
+    json!({
+        "signatures": [
+            {"label": "foo(int a)", "parameters": [{"label": "int a"}]},
+            {"label": "foo(int a, int b)", "parameters": [{"label": "int a"}, {"label": "int b"}]},
+            {"label": "foo(char c)", "parameters": [{"label": "char c"}]}
+        ],
+        "activeSignature": 1,
+        "activeParameter": 1
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_signature_overloads_cycle_with_up_and_down() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    fake.respond("textDocument/signatureHelp", overloads());
+    at_line(&mut e.app, 8);
+    e.app.type_text("foo(");
+    assert!(e.app.settle(|a| popup(a).is_some()).await);
+    assert_eq!(e.app.test_context(), crate::config::keymap::Context::ParameterHints);
+    assert!(find_cell(&screen(&mut e.app), "2/3 foo(int a, int b)").is_some());
+    assert_eq!(active(&e.app).as_deref(), Some("int b"));
+
+    let before = cursor(&e.app);
+    e.app
+        .press_bound(Command::Signature(crate::command::SignatureCommand::Next));
+    assert_eq!(popup(&e.app).unwrap().help.active, 2);
+    assert_eq!(active(&e.app), None, "the third has no second parameter");
+    assert!(find_cell(&screen(&mut e.app), "3/3 foo(char c)").is_some());
+    e.app
+        .press_bound(Command::Signature(crate::command::SignatureCommand::Next));
+    assert_eq!(popup(&e.app).unwrap().help.active, 0, "wraps round");
+    e.app
+        .press_bound(Command::Signature(crate::command::SignatureCommand::Previous));
+    assert_eq!(popup(&e.app).unwrap().help.active, 2);
+    assert_eq!(cursor(&e.app), before, "the cursor didn't move");
+
+    // Typing on keeps the overload cycled to while the server's list is the same.
+    e.app.type_text("x");
+    assert!(
+        e.app
+            .settle(|_| fake.requests("textDocument/signatureHelp").len() >= 2)
+            .await
+    );
+    e.app.pump();
+    assert_eq!(popup(&e.app).unwrap().help.active, 2);
+
+    // Esc in that context closes it.
+    e.app
+        .press_bound(Command::Signature(crate::command::SignatureCommand::Close));
+    assert!(popup(&e.app).is_none());
+
+    // One overload: Up / Down are the editor's.
+    fake.respond("textDocument/signatureHelp", signature_answer(0));
+    e.app.test_execute(Command::TriggerParameterHints);
+    assert!(e.app.settle(|a| popup(a).is_some()).await);
+    assert_eq!(e.app.test_context(), crate::config::keymap::Context::Editor);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_signature_coexists_with_the_completion_list() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    fake.respond("textDocument/signatureHelp", overloads());
+    fake.respond(
+        "textDocument/completion",
+        json!([{"label": "alpha"}, {"label": "beta"}, {"label": "gamma"}]),
+    );
+    at_line(&mut e.app, 12);
+    e.app.type_text("foo(");
+    assert!(e.app.settle(|a| popup(a).is_some()).await);
+    e.app.test_execute(Command::TriggerSuggest);
+    assert!(e.app.settle(|a| a.completion.popup.is_some()).await);
+    let term = screen(&mut e.app);
+    let (_, sig_y) = find_cell(&term, "foo(int a, int b)").expect("signature drawn");
+    let (_, call_y) = find_cell(&term, "foo(int f12").expect("the call");
+    let (_, list_y) = find_cell(&term, "alpha").expect("completion drawn");
+    assert!(sig_y < call_y && call_y < list_y, "{sig_y} {call_y} {list_y}");
+
+    // Completion's Up / Down win while its list is up; the signature's overload stays.
+    assert_eq!(e.app.test_context(), crate::config::keymap::Context::Suggest);
+    e.app
+        .press_bound(Command::Suggest(crate::command::SuggestCommand::Down));
+    assert_eq!(popup(&e.app).unwrap().help.active, 1);
+    // Esc closes the list first, then the signature.
+    e.app
+        .press_bound(Command::Suggest(crate::command::SuggestCommand::Close));
+    assert!(e.app.completion.popup.is_none() && popup(&e.app).is_some());
+    assert_eq!(e.app.test_context(), crate::config::keymap::Context::ParameterHints);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_signature_one_request_per_change_and_nested_calls_stay_open() {
+    let mut e = env(FakeOptions::default()).await;
+    let fake = e.fake.clone();
+    let asked = || fake.requests("textDocument/signatureHelp").len();
+    fake.respond("textDocument/signatureHelp", signature_answer(0));
+    at_line(&mut e.app, 8);
+    e.app.type_text("foo(");
+    assert!(e.app.settle(|a| popup(a).is_some()).await);
+    assert_eq!(asked(), 1, "only the `(` asked");
+    let outer = popup(&e.app).unwrap().anchor;
+
+    // One request per typed character while shown, none for events that change nothing.
+    e.app.type_text("x");
+    assert!(e.app.settle(|_| asked() == 2).await);
+    e.app.pump();
+    e.app.pump();
+    assert_eq!(asked(), 2);
+
+    // A nested call: its `(` asks and moves the anchor; its `)` is answered with the outer call
+    // (non-null), so the popup stays, anchored at the outer call's inner `(`.
+    e.app.type_text("bar(");
+    assert!(e.app.settle(|a| popup(a).is_some_and(|p| p.anchor != outer)).await);
+    let inner = popup(&e.app).unwrap().anchor;
+    e.app.type_text(")");
+    assert!(e.app.settle(|_| asked() == 7).await, "{}", asked());
+    e.app.pump();
+    assert!(popup(&e.app).is_some(), "still inside foo(");
+    assert_eq!(popup(&e.app).unwrap().anchor, inner);
+    let last = fake.requests("textDocument/signatureHelp").last().unwrap()["context"].clone();
+    assert_eq!(last["triggerKind"], 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_signature_esc_without_the_popup_keeps_the_find_widget_behaviour() {
+    let mut e = env(FakeOptions::default()).await;
+    at_line(&mut e.app, 8);
+    e.app.test_execute(Command::OpenFind);
+    assert!(e.app.find.visible);
+    // The widget stays up with the focus back in the editor (as after F3).
+    e.app.ui.focus = crate::app::Focus::Editor;
+    e.app.test_execute(Command::CancelSelection);
+    assert!(!e.app.find.visible, "Esc closes the find widget as before");
 }

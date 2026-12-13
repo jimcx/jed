@@ -302,6 +302,35 @@ pub fn elements(
         }
         out.push(placed(b, at.x, top, above, width, area, bounds.size.height).into_any_element());
     }
+    // The signature help: the hover's box above its anchor, nothing to press or scroll.
+    if let Some(h) = &popups.signature
+        && let Some(g) = groups.iter().find(|g| g.id == h.group)
+        && let Some(at) = anchor(g, h.cell)
+    {
+        let area = area_of(g);
+        let content = &h.content;
+        let width = hover_width(g.rect.size.width);
+        let (fg, bg, border) = box_colors(theme, &content.chrome);
+        let marks = usize::from(content.more_below);
+        let height = box_height(content.rows + marks, 0.);
+        let (top, above) = place_vertical(at.y, metrics.line_height, height, area);
+        let mut b = popup_box(ui, &metrics.font, (fg, bg), border, width, 0.).line_height(row_h);
+        let mut lines = div().flex().flex_col();
+        for line in &content.lines {
+            lines = lines.child(hover_line(theme, &metrics.font, content, line, fg, row_h));
+        }
+        b = b.child(
+            div()
+                .flex_none()
+                .h(row_h * content.rows as f32)
+                .overflow_hidden()
+                .child(lines),
+        );
+        if content.more_below {
+            b = b.child(ellipsis(row_h, border));
+        }
+        out.push(placed(b, at.x, top, above, width, area, bounds.size.height).into_any_element());
+    }
     for (pop, completion) in [(&popups.completion, true), (&popups.code_actions, false)] {
         if let Some(c) = pop
             && let Some(g) = groups.iter().find(|g| g.id == c.group)
@@ -399,7 +428,10 @@ fn hover_line(
     for run in &line.runs {
         let color = key_color(theme, &content.chrome, run.key, fg);
         let mut font = mono.clone();
-        if run.key == Some("editorHoverWidget.heading") {
+        if matches!(
+            run.key,
+            Some("editorHoverWidget.heading" | "editorHoverWidget.highlightForeground")
+        ) {
             font = font.bold();
         }
         text.push_str(&run.text);

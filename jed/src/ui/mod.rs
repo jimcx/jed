@@ -26,6 +26,7 @@ mod scrollbar;
 mod search;
 pub(crate) mod semantic;
 mod side;
+mod signature;
 mod splash;
 mod status;
 mod tab_tip;
@@ -690,6 +691,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     hits.find = active_editor.and_then(|area| find::render(f, area, app));
     hits.quick_diff = quick_diff::render(f, app, &hits.groups);
     hits.hover = hover::render(f, app, &hits.groups);
+    signature::render(f, app, &hits.groups);
     tab_tip::render(f, app, &hits.groups);
     hits.completion = completion::render(f, app, &hits.groups);
     hits.code_actions = code_action::render(f, app, &hits.groups);

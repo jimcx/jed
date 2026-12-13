@@ -107,6 +107,7 @@ Canonical spelling (the test parses the first column): modifiers in the order `c
 | `cmd+shift+pagedown` | Move the tab right in its group | everywhere |
 | `cmd+shift+p` | Command palette | everywhere |
 | `cmd+shift+o` | Go to symbol in editor | everywhere |
+| `cmd+shift+space` | Trigger parameter hints (signature help) | editor |
 | `cmd+,` | Open user settings | everywhere |
 | `cmd+alt+,` | Open workspace settings | everywhere |
 | `cmd+p` | Quick open (go to file) | everywhere |

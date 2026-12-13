@@ -35,6 +35,7 @@ Summary only: [docs/dev/app.md](../../../docs/dev/app.md) has each submodule in 
 - `hover.rs` — hover popup (command and mouse rest): the diagnostics there at once, the server's answer appended, closing
 - `tab_tip.rs` — the tab tooltip (500 ms rest on a tab, `Timer::TabTip`) and `path_text`, the one displayed-path helper shared with Copy Relative Path
 - `completion.rs` — completion: trigger / quick suggestions, answers, the list's keys, accepting
+- `signature.rs` — signature help: trigger / retrigger characters, Cmd+Shift+Space, the popup's anchor and closing rules, Up / Down overloads (`Context::ParameterHints`)
 - `context_menu.rs` — the context menu (`app.context_menu`): `open_context_menu`, `Context::ContextMenu` keys, mouse, dismissal
 - `code_action.rs` — code actions: Cmd+., the list, applying (resolve, edits, commands), server `workspace/applyEdit`, the lightbulb, the hover's quick fixes
 - `locations.rs` — go to definition and references, the Locations list

@@ -29,7 +29,7 @@
 //! - The guard (`command_driven_tests_guard_*`).
 //!
 //! Contexts that can't be set up headlessly (`NOT_SET_UP`, with reasons), and what's deferred:
-//! - `Suggest`, `CodeActions`: the lists come from a language server's answer to a request;
+//! - `Suggest`, `ParameterHints`, `CodeActions`: the lists come from a language server's answer to a request;
 //!   `completion_tests` / `code_action` tests script a fake server for that.
 //! - `ContextMenu`: it takes every key before the keymap, so no binding reaches the dispatch
 //!   (the special-case test `command_driven_tests_overlays_take_bound_keys_first` covers it).
@@ -62,6 +62,10 @@ const PLATFORMS: [Platform; 2] = [Platform::MacOs, Platform::Linux];
 /// Contexts the app-level suite can't set up headlessly, with the reason (see the `//!` doc).
 const NOT_SET_UP: &[(Context, &str)] = &[
     (Context::Suggest, "needs a language server's completion list"),
+    (
+        Context::ParameterHints,
+        "needs a language server's signature help with several overloads",
+    ),
     (Context::CodeActions, "needs a language server's code action list"),
     (Context::ContextMenu, "takes every key before the keymap"),
     (Context::Commit, "needs a git repository and its history walk"),
