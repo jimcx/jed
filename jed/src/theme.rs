@@ -476,6 +476,11 @@ fn own_entries() -> Vec<(&'static str, Neutral)> {
         // 80 % over the editor, `breadcrumb.focusForeground` for the symbol at the cursor).
         ("breadcrumb", fg_bg(0xA9A9A9, 0x1E1E1E)),
         ("breadcrumb.focusForeground", Neutral::new().fg(c(0xE0E0E0))),
+        // Sticky scroll's pinned lines (VS Code's `editorStickyScroll.background`, the editor's
+        // own in Dark+) and the band under the last one (`editorStickyScroll.border`, standing
+        // in for its shadow: a terminal has no soft edge).
+        ("editorStickyScroll.background", Neutral::new().bg(c(0x1E1E1E))),
+        ("editorStickyScroll.border", Neutral::new().bg(c(0x2D2D30))),
         ("statusBar.restricted", fg_bg(0x1E1E1E, 0xCCA700)),
         (
             "palette.highlight",

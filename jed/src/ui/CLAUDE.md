@@ -42,7 +42,7 @@ One line per widget or editor layer; [docs/dev/ui.md](../../../docs/dev/ui.md) h
 - `status.rs` — paints `status_rows::status_view`'s neutral row (the bar jed-gui also draws): Restricted badge, branch, file, merge conflict count, problem counts, progress, selection occurrences (find closed), position / language
 - `title.rs` — the title bar (`[window] title_bar`, off by default): `Identity::title_text` and the right-aligned `[[window.buttons]]` (`hits.title_buttons`)
 - `banner.rs` — the changed-on-disk banner and its buttons
-- `breadcrumbs.rs` — the breadcrumbs row over a text editor (`breadcrumbs::layout`'s crumbs; jed-gui paints the same `BreadcrumbsRow`)
+- `breadcrumbs.rs` — the breadcrumbs row over a text editor (`breadcrumbs::layout`'s crumbs; jed-gui paints the same `BreadcrumbsRow`); sticky scroll's rows come from `editor_rows` (`EditorRows::sticky`), painted by `editor.rs` over the first rows
 - `dialog.rs` — paints `dialog_rows::dialog_view`'s content (`dialog_cells` centres the box): the prompts
 - `splash.rs` — paints `crate::splash::items`: a group with no tabs
 - `scrollbar.rs` — `take_column`, `look`, `render`, `render_marks` (+ `take_row`, `render_row`: the editors' horizontal bar): every scrolled area's one-column bar; an editor group's marks column (left of the bar, always reserved) draws the changed lines' marks (computed in `scrollbar_rows`, with the neutral cells jed-gui paints)

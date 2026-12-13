@@ -58,6 +58,7 @@ impl ScrollKey {
         use MouseTarget as T;
         Some(match target {
             T::Editor(e) => Self::Group(e.group),
+            T::StickyLine(g, _) => Self::Group(*g),
             T::ScrollBar(bar) => match bar.target {
                 ScrollTarget::Group(g) | ScrollTarget::Columns(g) => Self::Group(g),
                 ScrollTarget::Side(_) => Self::Side,
@@ -1202,6 +1203,7 @@ impl App {
         }
         let group = match target {
             MouseTarget::Editor(e) => e.group,
+            MouseTarget::StickyLine(g, _) => *g,
             MouseTarget::ScrollBar(bar) => match bar.target {
                 ScrollTarget::Group(g) | ScrollTarget::Columns(g) => g,
                 _ => return false,
@@ -1283,6 +1285,7 @@ impl App {
             // Scrolls the group under the mouse, without focusing it (a shell tab
             // scrolls its scrollback). The wheel over one of its bars does the same.
             T::Editor(e) => self.wheel_group(e.group, delta),
+            T::StickyLine(g, _) => self.wheel_group(*g, delta),
             T::ScrollBar(bar) => match bar.target {
                 ScrollTarget::Group(g) | ScrollTarget::Columns(g) => self.wheel_group(g, delta),
                 ScrollTarget::Side(SidePanel::Explorer) => self.explorer.scroll_by(delta),
@@ -1439,6 +1442,7 @@ impl App {
                 }
             }
             T::Breadcrumbs(g, depth) => self.breadcrumb_click(*g, *depth),
+            T::StickyLine(g, line) => self.sticky_click(*g, *line),
             T::Banner(g, action) => {
                 self.focus_group(*g);
                 if let Some(a) = action {

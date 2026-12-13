@@ -583,6 +583,26 @@ impl View {
         }
     }
 
+    /// Scrolls up, if need be, so `head` is at least `margin` rows below the first shown row (the
+    /// rows sticky scroll covers); false when it moved nothing. A `head` above the view stays.
+    pub fn keep_below(&mut self, rope: &Rope, head: ByteIdx, margin: usize, tab_width: usize) -> bool {
+        let head = ByteIdx(rope.floor_char_boundary(head.0.min(rope.len())));
+        let line = pos::line_of(rope, head);
+        let before = (self.top_line, self.top_row);
+        if self.wrapping {
+            let row = self.wrapped_row(rope, line, head, tab_width);
+            if (line, row) >= before {
+                let (at, sub) = self.rows_up(rope, line, row, margin);
+                if (at, sub) < before {
+                    self.set_top(rope, at, sub);
+                }
+            }
+        } else if line >= self.top_line && line < self.top_line + margin {
+            self.set_top_line(rope, line.saturating_sub(margin));
+        }
+        (self.top_line, self.top_row) != before
+    }
+
     /// Shows `start..end`: if its first row is off screen, centres it vertically; scrolls
     /// sideways just enough to show its end (nothing while wrapping).
     pub fn reveal_in_center(&mut self, rope: &Rope, start: ByteIdx, end: ByteIdx, tab_width: usize) {
@@ -668,6 +688,30 @@ mod tests {
 
     fn cursor(at: usize) -> Selections {
         Selections::single(Selection::cursor(ByteIdx(at)))
+    }
+
+    /// `keep_below` scrolls up until the head has `margin` rows over it, by lines or wrapped rows,
+    /// and leaves a head already clear (or above the view) alone.
+    #[test]
+    fn keep_below_leaves_rows_above_the_head() {
+        let text: String = (0..30).map(|i| format!("{}\n", "x".repeat(25 + i % 2))).collect();
+        let buf = Buffer::from_str(&text);
+        let at = |line: usize| pos::line_start(&buf.rope, line);
+        for wrapping in [false, true] {
+            let mut v = View::new();
+            v.fit(10, 8, wrapping, 4, &buf.rope, buf.revision());
+            v.set_top_line(&buf.rope, 10);
+            // Wrapped, line 10 is 3 rows (10 columns); its first row is the head here.
+            assert!(!v.keep_below(&buf.rope, at(10), 0, 4), "wrapping {wrapping}: no margin");
+            assert!(v.keep_below(&buf.rope, at(10), 2, 4), "wrapping {wrapping}");
+            let top = (v.top_line(), v.top_row());
+            assert!(top < (10, 0));
+            if !wrapping {
+                assert_eq!(top, (8, 0));
+            }
+            assert!(!v.keep_below(&buf.rope, at(10), 2, 4), "already clear");
+            assert!(!v.keep_below(&buf.rope, at(2), 2, 4), "above the view: left alone");
+        }
     }
 
     /// `fit` writes the frame's size, scrolls to a pending reveal (range before pos before

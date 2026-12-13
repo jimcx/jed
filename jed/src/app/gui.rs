@@ -338,7 +338,12 @@ impl App {
         let blame = self.blame.on;
         let tab = self.groups.get_mut(group)?.active_tab_mut()?;
         let buf = self.buffers.get_mut(tab.buffer)?;
-        let overlay = Overlay::for_tab(focused, &self.find, true, tab.buffer, buf, whitespace, blame, wrapping);
+        let mut overlay = Overlay::for_tab(focused, &self.find, true, tab.buffer, buf, whitespace, blame, wrapping);
+        let (outlines, buffer) = (&self.breadcrumbs, tab.buffer);
+        let sticky = |b: &crate::buffer::Buffer, top: usize, max: usize| outlines.sticky_lines(buffer, b, top, max);
+        if self.settings.sticky_scroll {
+            overlay.sticky = Some(&sticky);
+        }
         tab.view.track_target();
         let mut editor = editor_rows(buf, &mut tab.view, &self.theme, &self.settings, overlay, cols, rows);
         // A scroll animation lays the rows out away from the model's target: back to it.
@@ -352,6 +357,7 @@ impl App {
                 rows: rows + usize::from(editor.top_frac > 0.0),
             },
             top_frac: editor.top_frac,
+            sticky: editor.sticky.iter().map(|r| r.line).collect(),
             blame_hash: editor.blame_hash.as_ref().map(|h| {
                 (
                     CellRect::new((editor.gutter_cols + h.col) as u16, h.row as u16, h.cells as u16, 1),
@@ -1264,6 +1270,15 @@ impl App {
                 return MouseTarget::Nothing;
             }
         }
+        // A line sticky scroll pinned over the text's top rows (left of the bars, checked above).
+        if row >= 0
+            && let Some(&line) = hit.sticky.get(row as usize)
+            && col >= 0
+            && col < i32::from(hit.grid.gutter_cols as u16 + hit.grid.text_cols as u16)
+            && self.any_group(group).is_some_and(|g| g.active_tab().is_some())
+        {
+            return MouseTarget::StickyLine(group, line);
+        }
         // An inline blame's hash opens its commit.
         let special = match &hit.blame_hash {
             Some((r, id)) if col >= 0 && row >= 0 && r.contains(CellPos::new(cell(col), cell(row))) => {
@@ -1592,6 +1607,9 @@ pub struct GroupHits {
     /// tab's or shell's own): the pixel frontend shifts the rows' hit tests by it (`grid.rows`
     /// counts the partial row; a diff's header and a hex tab's inspector stay put).
     pub top_frac: f32,
+    /// The lines sticky scroll pinned over the text's top rows (one row each, whole rows from
+    /// the editor's top, not shifted by `top_frac`).
+    pub sticky: Vec<usize>,
     /// The bars and marks column (`group_bar_views`' result, as `group_content` laid them out).
     pub bars: Option<GroupBarViews>,
     /// A text or review diff tab's inline blame hash cells (editor-local) and commit id.

@@ -195,6 +195,11 @@ const SETTINGS_KEYS: &[KeySchema] = &[
         "A row above each editor with the file's path and the symbols around the cursor",
     ),
     key(
+        "sticky_scroll",
+        ValueKind::Bool,
+        "Pin the enclosing scopes' first lines over the top of an editor while scrolling",
+    ),
+    key(
         "touch_layout",
         ValueKind::Bool,
         "The touch layout: padded 3-row tab bars for a touch screen",

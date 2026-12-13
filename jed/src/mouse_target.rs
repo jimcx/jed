@@ -471,6 +471,8 @@ pub enum MouseTarget {
     Banner(GroupId, Option<BannerAction>),
     /// The breadcrumbs row: a symbol crumb (its depth in the chain) or anywhere else on it.
     Breadcrumbs(GroupId, Option<usize>),
+    /// A line sticky scroll pinned over a text editor's top (its 0-based line).
+    StickyLine(GroupId, usize),
     Editor(EditorHit),
     ScrollBar(BarPoint),
     PanelBorder,

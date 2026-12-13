@@ -29,7 +29,7 @@ Summary only: [docs/dev/app.md](../../../docs/dev/app.md) has each submodule in 
 - `syntax.rs` — buffers' language detection and `sync_syntax` (incremental / background parses)
 - `diagnostics_pull.rs` — pull diagnostics (`textDocument/diagnostic`, `app.pull`): per-buffer `Doc`s, the 300 ms rest timer, `resultId`s, refresh, related documents; answers go into `Manager::publish`'s store
 - `semantic.rs` — semantic tokens (`app.semantic`): `full` / `full/delta` requests per buffer, decoded off-thread into `buf.semantic`; clangd's inactive regions
-- `breadcrumbs.rs` — the `breadcrumbs` setting: the server's `documentSymbol` outline per shown buffer (debounced, `Timer::Breadcrumbs`), the row's crumbs, a symbol crumb's click opening the `@` list with its siblings
+- `breadcrumbs.rs` — the `breadcrumbs` setting: the server's `documentSymbol` outline per shown buffer (debounced, `Timer::Breadcrumbs`), the row's crumbs, a symbol crumb's click opening the `@` list with its siblings; also `sticky_scroll`'s lines (`sticky_lines`) and a pinned row's click
 - `lsp.rs` — `sync_servers`, trust gating, `send_request` / `Pending` / `answer`, diagnostics into buffers, server notices
 - `indentation.rs` — the status bar's indentation item, Indent Using Spaces / Tabs, Change Tab Display Size (`Picker::IndentSize`), Detect Indentation from Content
 - `problems.rs` — the bottom panel and its Problems list (Cmd+J, F8 / Shift+F8)

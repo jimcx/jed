@@ -171,6 +171,7 @@ impl App {
             Hit::NewTab(g) => MouseTarget::NewTab(g),
             Hit::Banner(g, a) => MouseTarget::Banner(g, a),
             Hit::Breadcrumbs(g, d) => MouseTarget::Breadcrumbs(g, d),
+            Hit::Sticky(g, line) => MouseTarget::StickyLine(g, line),
             Hit::Editor(g) => MouseTarget::Editor(self.editor_hit(g, x, y)),
             Hit::ScrollBar(t) => self
                 .bar_point(t, x, y)

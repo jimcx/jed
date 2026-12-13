@@ -11,7 +11,7 @@ on PATH, so prefix every command with `export PATH="$HOME/.rustup/toolchains/1.1
 cargo fmt --all --check                      # rustfmt.toml: max_width = 120
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                       # ~3300 tests across jed, jmux and the crates (dependencies build at opt-level 2: Cargo.toml)
-cargo test --release milestone -- --nocapture --test-threads=1   # M1 and M6 (1 MB Cmd+Shift+L + typing; line/cursor commands at 61k selections; find + replace all) budgets: release only (M6 has coarse debug bounds); serial, since parallel tests nearly double the timings on a slow machine
+cargo test --release milestone -- --nocapture --test-threads=1   # M1 and M6 (1 MB Cmd+Shift+L + typing; line/cursor commands at 61k selections; find + replace all; sticky scroll's frames in a 1 MB file) budgets: release only (M6 has coarse debug bounds); serial, since parallel tests nearly double the timings on a slow machine
 cargo test --release search -- --nocapture      # so are the 1 MB find-all and 10 MB workspace-search budgets
 ```
 

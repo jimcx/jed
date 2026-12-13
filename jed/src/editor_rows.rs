@@ -43,7 +43,18 @@ pub struct Overlay<'a> {
     pub blame: bool,
     /// Long lines wrap at the text width (`App::word_wrap`), drawn on screen rows.
     pub wrapping: bool,
+    /// Sticky scroll (`sticky_scroll`): given the buffer, the first text line drawn and how many
+    /// lines at most, the lines of the enclosing scopes to pin over the top rows, outermost first.
+    /// Called once per layout, after the view is fitted.
+    pub sticky: Option<StickyLines<'a>>,
 }
+
+/// What `Overlay::sticky` calls: `(buffer, top line, most lines)` to the lines to pin.
+pub type StickyLines<'a> = &'a dyn Fn(&Buffer, usize, usize) -> Vec<usize>;
+
+/// Sticky scroll pins at most this many lines (VS Code's `maxLineCount`), and at most half the
+/// editor's rows.
+pub const STICKY_MAX: usize = 5;
 
 impl<'a> Overlay<'a> {
     /// The overlay for buffer `id`'s tab (`buf`): the find widget when it's `find_here` (this is the
@@ -71,6 +82,7 @@ impl<'a> Overlay<'a> {
             },
             blame,
             wrapping,
+            sticky: None,
         }
     }
 }
@@ -288,6 +300,9 @@ pub struct EditorRows {
     pub base: Style,
     /// The visible rows, top first (fewer than asked at the end of the buffer).
     pub rows: Vec<Row>,
+    /// Sticky scroll's pinned lines (outermost first), drawn over `rows[..sticky.len()]` at whole
+    /// row positions (not shifted by `top_frac`); empty when off. `cursor` is `None` under them.
+    pub sticky: Vec<Row>,
     /// How far the first row is scrolled up, as a fraction of a row (`View::top_frac`): a pixel
     /// frontend draws everything that far up and clips; `rows` then has one extra, partly
     /// visible, row at the bottom.
@@ -359,7 +374,28 @@ pub fn editor_rows(
 
     let wrapping = overlay.wrapping;
     let revision = buf.revision();
+    // What a reveal asks to show, to keep it clear of the pinned lines below.
+    let revealed = view
+        .reveal_range
+        .map(|r| r.0)
+        .or(view.reveal_pos)
+        .or_else(|| view.reveal_cursor.then(|| view.selections.primary().head));
     view.fit(text_cols, height, wrapping, tab, rope, revision);
+    // Sticky scroll's lines, from the fitted top line. A reveal scrolls further up while the
+    // pinned lines would cover what it showed (each step can pin more, so asked again).
+    let mut sticky_lines = Vec::new();
+    if let Some(lines) = overlay.sticky {
+        let max = (height / 2).min(STICKY_MAX);
+        sticky_lines = lines(buf, view.top_line(), max);
+        for _ in 0..=STICKY_MAX {
+            match revealed {
+                Some(at) if view.keep_below(rope, at, sticky_lines.len(), tab) => {
+                    sticky_lines = lines(buf, view.top_line(), max);
+                }
+                _ => break,
+            }
+        }
+    }
     // The rows to draw, top first: a wrapped line takes several. Their byte range is what the
     // byte-range overlays below look at, so nothing off screen is walked.
     let rows = visual_rows(rope, view, revision, wrapping, total, tab);
@@ -922,6 +958,18 @@ pub fn editor_rows(
         view.scroll_width.measure(widest);
     }
 
+    let sticky = sticky_rows(
+        buf,
+        &StickyGeom {
+            lines: &sticky_lines,
+            digits,
+            tab,
+            left,
+            width: view.width.min(text_cols),
+        },
+        theme,
+    );
+
     EditorRows {
         gutter_cols: gutter_w,
         digits,
@@ -939,11 +987,89 @@ pub fn editor_rows(
         },
         rulers,
         ruler_style: n("editorRuler.foreground"),
-        cursor: cursor_cell,
+        cursor: cursor_cell.filter(|&(_, row)| row >= sticky.len()),
+        sticky,
         widest,
         merge_buttons,
         blame_hash,
     }
+}
+
+/// Where sticky scroll's lines are drawn.
+struct StickyGeom<'a> {
+    lines: &'a [usize],
+    digits: usize,
+    tab: usize,
+    /// The first column shown (sideways scrolling) and how many.
+    left: usize,
+    width: usize,
+}
+
+/// Sticky scroll's rows: each pinned line as the editor draws it (line number, syntax colours; no
+/// selections or squiggles), on the `editorStickyScroll.background`, the last one on a band
+/// (`editorStickyScroll.border`). Only a scope's first row of a wrapped line is pinned: the line
+/// is cut at the text width.
+fn sticky_rows(buf: &mut Buffer, g: &StickyGeom, theme: &Theme) -> Vec<Row> {
+    let n = |key: &str| theme.neutral(key);
+    let token_styles = theme.token_neutral();
+    let mut out = Vec::with_capacity(g.lines.len());
+    for (i, &line) in g.lines.iter().enumerate() {
+        let mut row_style = n("editor").patch(n("editorStickyScroll.background"));
+        if i + 1 == g.lines.len() {
+            row_style = row_style.patch(n("editorStickyScroll.border"));
+        }
+        let rope = &buf.rope;
+        if line >= pos::line_count(rope) {
+            break;
+        }
+        let start = pos::line_start(rope, line);
+        let content = pos::line_cow(rope, line).into_owned();
+        let spans: Vec<(ByteIdx, ByteIdx, Style)> = buf
+            .syntax
+            .spans(&buf.rope, line..line + 1)
+            .iter()
+            .map(|s| (s.start, s.end, token_styles[s.highlight.index()]))
+            .collect();
+        let mut tokens = SortedWalk::new(&spans, |s| s.0, |s| s.1);
+        let gutter = n("gutter");
+        let number_style = match row_style.bg {
+            Some(bg) => gutter.bg(bg),
+            None => gutter,
+        };
+        let mut row = Row {
+            line,
+            sub: 0,
+            wrap_rows: 1,
+            style: row_style,
+            number: Some((format!(" {:>digits$} ", line + 1, digits = g.digits), number_style)),
+            marker: None,
+            runs: Vec::new(),
+        };
+        let (mut col, mut run_end) = (0, 0);
+        for (off, grapheme) in content.grapheme_indices(true) {
+            let (shown, w) = pos::display_grapheme(grapheme, DisplayCol(col), g.tab);
+            if col + w <= g.left {
+                col += w;
+                continue;
+            }
+            if col >= g.left + g.width {
+                break;
+            }
+            let mut style = row_style;
+            if let Some(token) = tokens.at(ByteIdx(start.0 + off)).map(|t| t.2) {
+                style = style.patch(token);
+            }
+            if col < g.left {
+                let visible = col + w - g.left;
+                push_cell(&mut row.runs, &mut run_end, 0, &" ".repeat(visible), visible, style);
+            } else {
+                push_cell(&mut row.runs, &mut run_end, col - g.left, &shown, w, style);
+            }
+            col += w;
+        }
+        out.push(row);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1021,6 +1147,7 @@ mod tests {
             whitespace: RenderWhitespace::None,
             blame: false,
             wrapping,
+            sticky: None,
         };
         editor_rows(&mut buf, view, &theme, &Settings::default(), overlay, cols, 6)
     }
@@ -1090,7 +1217,71 @@ mod tests {
         assert!(!first.runs[3].style.mods.contains(secondary.mods));
     }
 
+    /// Sticky scroll's lines become rows of their own (number, text, the band under the last),
+    /// asked once with the fitted top line and the cap, and cover the cursor row.
+    #[test]
+    fn sticky_lines_become_rows_and_hide_the_cursor_under_them() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        let pin = |_: &Buffer, top: usize, max: usize| {
+            calls.borrow_mut().push((top, max));
+            vec![0, 1]
+        };
+        let mut buf = Buffer::from_str("fn a() {\n    fn b() {\n        x\n        y\n    }\n}\n");
+        let theme = Theme::dark_plus(true);
+        let mut view = View::new();
+        view.set_top_line(&buf.rope, 2);
+        view.reveal_cursor = false;
+        view.selections = Selections::single(Selection::cursor(pos::line_start(&buf.rope, 2)));
+        let overlay = Overlay {
+            focused: true,
+            find: None,
+            whitespace: RenderWhitespace::None,
+            blame: false,
+            wrapping: false,
+            sticky: Some(&pin),
+        };
+        let l = editor_rows(&mut buf, &mut view, &theme, &Settings::default(), overlay, 40, 6);
+        assert_eq!(*calls.borrow(), [(2, 3)], "the top line, half of 6 rows");
+        assert_eq!(l.sticky.len(), 2);
+        assert_eq!(row_text(&l.sticky[0]), "fn a() {");
+        assert_eq!(row_text(&l.sticky[1]), "    fn b() {");
+        assert_eq!(l.sticky[1].number.as_ref().unwrap().0, "   2 ");
+        assert_ne!(l.sticky[0].style.bg, l.sticky[1].style.bg, "a band under the last");
+        assert_eq!(l.rows[0].line, 2, "the text rows are untouched");
+        assert_eq!(l.cursor, None, "the cursor on the first row is under the stack");
+    }
+
     /// Wrapped lines take several rows; a continuation row has no number and starts at its column.
+    /// A reveal scrolls up until the cursor is clear of the pinned lines (asked again for each
+    /// new top); without a reveal the view stays.
+    #[test]
+    fn a_reveal_scrolls_the_cursor_clear_of_the_pinned_lines() {
+        // Every line above the top is pinned, two at most here (the cap is the 6 rows' half: 3).
+        let pin = |_: &Buffer, top: usize, max: usize| (top.saturating_sub(2)..top).take(max).collect();
+        let text: String = (0..40).map(|i| format!("line {i}\n")).collect();
+        for (reveal, top) in [(true, 8), (false, 10)] {
+            let mut buf = Buffer::from_str(&text);
+            let theme = Theme::dark_plus(true);
+            let mut view = View::new();
+            view.set_top_line(&buf.rope, 10);
+            view.reveal_cursor = reveal;
+            view.selections = Selections::single(Selection::cursor(pos::line_start(&buf.rope, 10)));
+            let overlay = Overlay {
+                focused: true,
+                find: None,
+                whitespace: RenderWhitespace::None,
+                blame: false,
+                wrapping: false,
+                sticky: Some(&pin),
+            };
+            let l = editor_rows(&mut buf, &mut view, &theme, &Settings::default(), overlay, 40, 6);
+            assert_eq!(view.top_line(), top, "reveal {reveal}");
+            assert_eq!(l.sticky.len(), 2);
+            assert_eq!(l.cursor.is_some(), reveal, "reveal {reveal}: the cursor row shows");
+        }
+    }
+
     #[test]
     fn wrapped_lines_give_continuation_rows() {
         let mut view = View::new();

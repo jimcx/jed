@@ -55,6 +55,26 @@
 //! - `lang_breadcrumbs_turning_the_setting_off_drops_the_row`: the row and the outline go
 //! - `lang_breadcrumbs_group_content_carves_the_row_for_the_gui`: `App::group_content`'s row,
 //!   hit data and the click through `MouseTarget::Breadcrumbs`
+//!
+//! and lang-e (sticky scroll):
+//!
+//! - `lang_sticky_off_by_default_then_the_enclosing_lines_are_pinned_from_the_parse_tree`: nothing
+//!   pinned while off; on, `impl Foo {` and `fn bar` over the top rows with their line numbers and
+//!   the real text from the third row, no request to the server
+//! - `lang_sticky_scrolling_past_a_scope_unpins_it`: inside `baz` only `impl` and `baz`, past
+//!   the end of `impl` nothing, at the file's top nothing
+//! - `lang_sticky_click_on_a_pinned_row_goes_to_its_line`: the cursor moves, centred, recorded as a
+//!   jump (Back returns)
+//! - `lang_sticky_from_the_outline_asks_for_it_and_caps_the_stack`: only `sticky_scroll` on asks
+//!   the server once; seven nested scopes pin the innermost five, a short editor half its height
+//! - `lang_sticky_a_reveal_keeps_the_cursor_below_the_stack`: moving up from the row under the
+//!   stack, and typing there, scroll the cursor clear of it; a wheel scroll may leave it under
+//! - `lang_sticky_boundaries_name_line_end_line_and_shared_ends`: the top on a scope's name line,
+//!   its last line and the line after
+//! - `milestone_sticky_scroll_budget_frames_in_a_1mb_file`: release frame time with it on
+//! - `lang_sticky_gui_rows_hits_and_hidden_cursor`: `App::group_layout`'s `EditorRows::sticky`,
+//!   `GroupHits::sticky` and the click through `group_content_target`; the cursor under the stack
+//!   is not drawn
 
 use std::path::Path;
 use std::sync::Arc;
@@ -1298,4 +1318,371 @@ async fn lang_breadcrumbs_group_content_carves_the_row_for_the_gui() {
     }
     assert_eq!(e.app.palette.as_ref().unwrap().mode(), Mode::Symbols);
     assert_eq!(rows(&e.app).len(), 2);
+}
+
+// ---- lang-e: sticky scroll
+
+/// `impl Foo` (line 1) holding `bar` (2..=41, body lines `let v<N>`) and `baz` (42..=61), then
+/// `fn tail<N>() {}` lines.
+fn sticky_rust() -> String {
+    let mut text = String::from("struct Foo;\nimpl Foo {\n    fn bar(&self) {\n");
+    for i in 3..=40 {
+        text += &format!("        let v{i} = {i};\n");
+    }
+    text += "    }\n    fn baz() {\n";
+    for i in 43..=60 {
+        text += &format!("        let w{i} = {i};\n");
+    }
+    text += "    }\n}\n";
+    for i in 0..30 {
+        text += &format!("fn tail{i}() {{}}\n");
+    }
+    text
+}
+
+/// A project with `src/lib.rs` (`sticky_rust`) open, a server without `documentSymbol` (the parse
+/// tree answers).
+async fn sticky_env() -> Env {
+    sticky_env_with(&sticky_rust()).await
+}
+
+/// `sticky_env` over `text`.
+async fn sticky_env_with(text: &str) -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path(), &[("src/lib.rs", text)]);
+    let fake = FakeLauncher::new(FakeOptions {
+        utf8: true,
+        no_symbols: true,
+        ..Default::default()
+    });
+    let mut app = open_app(&root, fake.clone());
+    open_synced(&mut app, &fake, &root.join("src/lib.rs")).await;
+    assert!(
+        app.settle(|a| a.buffers.get(active_id(a)).unwrap().syntax.tree().is_some())
+            .await
+    );
+    Env {
+        _dir: dir,
+        app,
+        fake,
+        root,
+    }
+}
+
+/// The view's top at `line`, the cursor on it (so a draw does not scroll it back).
+fn scroll_to(app: &mut App, line: usize) {
+    at_line(app, line);
+    let id = active_id(app);
+    let rope = app.buffers.get(id).unwrap().rope.clone();
+    app.group_mut().active_tab_mut().unwrap().view.set_top_line(&rope, line);
+}
+
+fn screen_row(term: &ratatui::Terminal<ratatui::backend::TestBackend>, y: u16) -> String {
+    let buf = term.backend().buffer();
+    (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_sticky_off_by_default_then_the_enclosing_lines_are_pinned_from_the_parse_tree() {
+    let mut e = sticky_env().await;
+    assert!(!e.app.settings.sticky_scroll, "off by default");
+    scroll_to(&mut e.app, 10);
+    let term = screen(&mut e.app);
+    assert!(find_cell(&term, "impl Foo {").is_none(), "nothing pinned while off");
+    let y = find_cell(&term, "let v10").expect("the top line").1;
+
+    e.app.settings.sticky_scroll = true;
+    let term = screen(&mut e.app);
+    let (_, y0) = find_cell(&term, "impl Foo {").expect("impl pinned");
+    assert_eq!(y0, y, "over the editor's top row");
+    let (row0, row1, row2) = (
+        screen_row(&term, y0),
+        screen_row(&term, y0 + 1),
+        screen_row(&term, y0 + 2),
+    );
+    assert!(row0.contains(" 2 impl Foo {"), "{row0:?}");
+    assert!(row1.contains(" 3     fn bar(&self) {"), "{row1:?}");
+    assert!(
+        row2.contains("let v12 = 12;"),
+        "the text goes on below the stack: {row2:?}"
+    );
+    assert!(find_cell(&term, "let v10").is_none() && find_cell(&term, "let v11").is_none());
+    // The pinned rows are drawn with the band's style: last one on `editorStickyScroll.border`.
+    let theme_bg = |key: &str| e.app.theme.get(key).bg;
+    let cell = |y: u16| term.backend().buffer()[(60, y)].bg;
+    assert_eq!(Some(cell(y0)), theme_bg("editorStickyScroll.background"));
+    assert_eq!(Some(cell(y0 + 1)), theme_bg("editorStickyScroll.border"));
+    assert!(
+        e.fake.requests("textDocument/documentSymbol").is_empty(),
+        "the parse tree answers"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_sticky_scrolling_past_a_scope_unpins_it() {
+    let mut e = sticky_env().await;
+    e.app.settings.sticky_scroll = true;
+    let lines = |app: &mut App, top: usize| {
+        scroll_to(app, top);
+        let id = active_id(app);
+        let buf = app.buffers.get(id).unwrap();
+        app.breadcrumbs.sticky_lines(id, buf, top, 5)
+    };
+    assert_eq!(lines(&mut e.app, 45), [1, 42], "inside baz");
+    assert_eq!(lines(&mut e.app, 20), [1, 2], "inside bar");
+    assert_eq!(lines(&mut e.app, 41), [1], "bar ends under the stack: unpinned");
+    assert!(lines(&mut e.app, 62).is_empty(), "impl's last line: nothing pinned");
+    assert!(lines(&mut e.app, 70).is_empty(), "past it");
+    assert!(lines(&mut e.app, 0).is_empty(), "the file's top");
+    // Drawn: the stack follows the top line.
+    scroll_to(&mut e.app, 45);
+    let term = screen(&mut e.app);
+    assert!(find_cell(&term, "fn baz() {").is_some() && find_cell(&term, "fn bar").is_none());
+    scroll_to(&mut e.app, 70);
+    let term = screen(&mut e.app);
+    assert!(find_cell(&term, "impl Foo").is_none() && find_cell(&term, "fn baz").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_sticky_click_on_a_pinned_row_goes_to_its_line() {
+    let mut e = sticky_env().await;
+    e.app.settings.sticky_scroll = true;
+    let _ = screen(&mut e.app); // spends the open's pending reveal
+    scroll_to(&mut e.app, 20);
+    let term = screen(&mut e.app);
+    let (_, y0) = find_cell(&term, "impl Foo {").expect("pinned");
+    // The wheel over the stack scrolls the editor as anywhere else.
+    e.app.mouse(crossterm::event::MouseEventKind::ScrollDown, 60, y0);
+    assert!(top(&e.app) > 20, "scrolled, top {}", top(&e.app));
+    scroll_to(&mut e.app, 20);
+    let _ = screen(&mut e.app);
+    click_at(&mut e.app, (60, y0 + 1));
+    let line = |app: &App| {
+        let tab = app.group().active_tab().unwrap();
+        crate::buffer::pos::line_of(
+            &app.buffers.get(tab.buffer).unwrap().rope,
+            tab.view.selections.primary().head,
+        )
+    };
+    assert_eq!(line(&e.app), 2, "on `fn bar`");
+    assert_eq!(cursor(&e.app), line_start(&e.app, 2) + 4, "its first character");
+    let term = screen(&mut e.app);
+    assert!(top(&e.app) < 2 + 1, "scrolled up to show it, top {}", top(&e.app));
+    assert!(find_cell(&term, "fn bar(&self) {").is_some());
+    // A jump: Back returns to where the click came from.
+    e.app.test_execute(Command::NavBack);
+    assert_eq!(line(&e.app), 20);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_sticky_a_reveal_keeps_the_cursor_below_the_stack() {
+    let mut e = sticky_env().await;
+    e.app.settings.sticky_scroll = true;
+    let up = Command::Move {
+        motion: crate::command::Motion::Up,
+        select: false,
+    };
+    let down = Command::Move {
+        motion: crate::command::Motion::Down,
+        select: false,
+    };
+    // Moving up from the first row under the stack (top 20, two lines pinned, so line 22).
+    scroll_to(&mut e.app, 20);
+    at_line(&mut e.app, 22);
+    e.app.test_execute(up);
+    let term = screen(&mut e.app);
+    let (_, y0) = find_cell(&term, "impl Foo {").expect("pinned");
+    let (_, y) = find_cell(&term, "let v21 =").expect("the cursor line shows");
+    assert_eq!(y, y0 + 2, "right under the two pinned rows, not under them");
+    assert_eq!(top(&e.app), 19);
+    // Typing on the first row under the stack leaves it there; moving down scrolls nothing.
+    e.app.type_text("x");
+    e.app.test_execute(down);
+    let _ = screen(&mut e.app);
+    assert_eq!(top(&e.app), 19);
+    // Off, the same move scrolls only as far as the text's own top.
+    e.app.settings.sticky_scroll = false;
+    scroll_to(&mut e.app, 20);
+    at_line(&mut e.app, 20);
+    e.app.test_execute(up);
+    let _ = screen(&mut e.app);
+    assert_eq!(top(&e.app), 19, "without the stack the cursor line is the top one");
+    // A scroll by the wheel (no reveal) may leave the cursor under the stack.
+    e.app.settings.sticky_scroll = true;
+    scroll_to(&mut e.app, 30);
+    let _ = screen(&mut e.app);
+    assert_eq!(top(&e.app), 30);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_sticky_boundaries_name_line_end_line_and_shared_ends() {
+    let mut e = sticky_env().await;
+    e.app.settings.sticky_scroll = true;
+    let lines = |app: &mut App, top: usize| {
+        let id = active_id(app);
+        let buf = app.buffers.get(id).unwrap();
+        app.breadcrumbs.sticky_lines(id, buf, top, 5)
+    };
+    assert!(
+        lines(&mut e.app, 1).is_empty(),
+        "the top line on impl's name line: not pinned"
+    );
+    assert_eq!(lines(&mut e.app, 2), [1], "on bar's name line only impl");
+    assert_eq!(lines(&mut e.app, 3), [1, 2], "the first body line");
+    assert_eq!(lines(&mut e.app, 39), [1, 2], "two lines below bar's last body line");
+    assert_eq!(
+        lines(&mut e.app, 40),
+        [1],
+        "bar's last body line hides under the stack: unpinned"
+    );
+    assert_eq!(lines(&mut e.app, 41), [1], "bar's closing line");
+    assert_eq!(lines(&mut e.app, 42), [1], "baz's name line");
+    assert_eq!(lines(&mut e.app, 61), [1], "baz's closing line: impl alone");
+    assert!(lines(&mut e.app, 62).is_empty(), "impl's closing line");
+    assert!(lines(&mut e.app, 63).is_empty());
+}
+
+/// A frame with sticky scroll on, in a 1 MB Rust file of nested scopes (three deep, so three
+/// pinned lines), stays within a 60 Hz frame: the chain at the top line is a lookup in the tree,
+/// and only the pinned lines are laid out. Timings are asserted in release builds only:
+/// `cargo test --release milestone -- --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+async fn milestone_sticky_scroll_budget_frames_in_a_1mb_file() {
+    let size = if cfg!(debug_assertions) { 250_000 } else { 1_000_000 };
+    let mut text = String::new();
+    let mut blocks = 0;
+    while text.len() < size {
+        text += &format!("mod m{blocks} {{\n    impl S{blocks} {{\n        fn f{blocks}() {{\n");
+        for i in 0..20 {
+            text += &format!("            let value_{i} = compute({i}) + {blocks};\n");
+        }
+        text += "        }\n    }\n}\n";
+        blocks += 1;
+    }
+    let mut e = sticky_env_with(&text).await;
+    e.app.settings.sticky_scroll = true;
+    let _ = screen(&mut e.app);
+    let frame = |app: &mut App, block: usize| {
+        scroll_to(app, block * 26 + 8);
+        let term = screen(app);
+        assert!(
+            find_cell(&term, &format!("fn f{block}()")).is_some(),
+            "block {block} pinned"
+        );
+    };
+    frame(&mut e.app, blocks / 2); // warm
+    let n = 20;
+    let t = std::time::Instant::now();
+    for k in 0..n {
+        frame(&mut e.app, blocks / 3 + k);
+    }
+    let avg = t.elapsed() / n as u32;
+    println!("sticky scroll: {n} frames in a 1 MB file, avg {avg:?}");
+    assert!(avg < std::time::Duration::from_secs(1), "too slow: avg {avg:?}");
+    if !cfg!(debug_assertions) {
+        assert!(
+            avg < std::time::Duration::from_millis(16),
+            "frame too slow: avg {avg:?}"
+        );
+    }
+}
+
+/// `depth` nested symbols `n0` (lines 0..100) holding `n1` (1..100) and so on.
+fn nested(depth: u32) -> Value {
+    let mut level = json!([]);
+    for d in (0..depth).rev() {
+        level = json!([{"name": format!("n{d}"), "kind": 12, "range": rng(d, 0, 100, 1),
+                        "selectionRange": rng(d, 4, d, 6), "children": level}]);
+    }
+    level
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_sticky_from_the_outline_asks_for_it_and_caps_the_stack() {
+    let mut e = crumb_env(FakeOptions::default()).await;
+    e.fake.respond("textDocument/documentSymbol", nested(7));
+    e.app.settings.sticky_scroll = true;
+    assert!(
+        e.app
+            .settle(|a| a.breadcrumbs.test_outline(active_id(a)).is_some())
+            .await,
+        "only sticky_scroll on asks for the outline"
+    );
+    assert_eq!(e.fake.requests("textDocument/documentSymbol").len(), 1);
+    // The open's pending reveal is spent on a first frame (it would keep the cursor clear of
+    // the stack, which the view is about to be scrolled under).
+    let _ = screen(&mut e.app);
+    scroll_to(&mut e.app, 20);
+    let id = active_id(&e.app);
+    let lines = |app: &App, max: usize| {
+        let buf = app.buffers.get(id).unwrap();
+        app.breadcrumbs.sticky_lines(id, buf, 20, max)
+    };
+    assert_eq!(lines(&e.app, 5), [2, 3, 4, 5, 6], "the outermost two dropped");
+    assert_eq!(lines(&e.app, 3), [4, 5, 6]);
+    // Drawn: the top rows are the five scope lines (`int f2() {}` ...), then the text.
+    let term = screen(&mut e.app);
+    let (_, y0) = find_cell(&term, "int f2() {}").expect("pinned");
+    for (i, l) in (2..=6).enumerate() {
+        assert!(screen_row(&term, y0 + i as u16).contains(&format!("int f{l}() {{}}")));
+    }
+    assert!(
+        screen_row(&term, y0 + 5).contains("int f25() {}"),
+        "text below the stack"
+    );
+    // A short editor pins at most half its rows.
+    let id = e.app.groups.active;
+    let layout = e.app.group_layout(id, 80, 6).unwrap();
+    let crate::app::GroupRows::Text(rows) = &layout.rows else {
+        panic!("text rows")
+    };
+    assert_eq!(rows.sticky.iter().map(|r| r.line).collect::<Vec<_>>(), [4, 5, 6]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_sticky_gui_rows_hits_and_hidden_cursor() {
+    use crate::mouse_target::MouseTarget;
+    let mut e = sticky_env().await;
+    let id = e.app.groups.active;
+    scroll_to(&mut e.app, 20);
+    let rows_of = |app: &mut App| {
+        let layout = app.group_layout(id, 80, 12).unwrap();
+        let crate::app::GroupRows::Text(rows) = layout.rows else {
+            panic!("text rows")
+        };
+        (rows, layout.hit)
+    };
+    let (rows, hit) = rows_of(&mut e.app);
+    assert!(rows.sticky.is_empty() && hit.sticky.is_empty(), "off");
+    e.app.settings.sticky_scroll = true;
+    scroll_to(&mut e.app, 20);
+    let (rows, hit) = rows_of(&mut e.app);
+    assert_eq!(hit.sticky, [1, 2]);
+    let texts: Vec<String> = rows
+        .sticky
+        .iter()
+        .map(|r| r.runs.iter().map(|run| run.text.as_str()).collect())
+        .collect();
+    assert_eq!(texts, ["impl Foo {", "    fn bar(&self) {"]);
+    assert_eq!(rows.sticky[0].number.as_ref().unwrap().0.trim(), "2");
+    assert_eq!(rows.sticky[1].number.as_ref().unwrap().0.trim(), "3");
+    assert!(
+        rows.sticky[0].runs.iter().any(|r| r.style.fg.is_some()),
+        "syntax colours kept"
+    );
+    assert!(rows.cursor.is_none(), "the cursor on the top line is under the stack");
+    // The click as jed-gui resolves it: a cell in a pinned row.
+    let col = (hit.grid.gutter_cols + 3) as i32;
+    assert_eq!(
+        e.app.group_content_target(id, Some(&hit), col, 1),
+        MouseTarget::StickyLine(id, 2)
+    );
+    assert!(matches!(
+        e.app.group_content_target(id, Some(&hit), col, 2),
+        MouseTarget::Editor(_)
+    ));
+    // The cursor below the stack is drawn.
+    at_line(&mut e.app, 25);
+    let (rows, _) = rows_of(&mut e.app);
+    assert!(rows.cursor.is_some());
 }

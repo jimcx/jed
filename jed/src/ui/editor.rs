@@ -13,8 +13,19 @@ use crate::layout::MergeButtonHit;
 use crate::theme::Theme;
 use crate::view::View;
 
-/// Draws the editor and returns the text area (excluding the gutter), for mouse hit-testing,
-/// and the merge conflicts' action-row buttons it drew.
+/// What `render` drew that the mouse needs.
+pub struct Drawn {
+    /// The text area (excluding the gutter).
+    pub text: Rect,
+    /// The merge conflicts' action-row buttons.
+    pub buttons: Vec<MergeButtonHit>,
+    /// The inline blame's hash and the commit it opens.
+    pub hash: Option<(Rect, String)>,
+    /// The lines sticky scroll pinned over the top rows (one row each).
+    pub sticky: Vec<usize>,
+}
+
+/// Draws the editor and returns what the mouse hit-tests.
 pub fn render(
     f: &mut Frame,
     area: Rect,
@@ -23,7 +34,7 @@ pub fn render(
     theme: &Theme,
     s: &Settings,
     overlay: Overlay,
-) -> (Rect, Vec<MergeButtonHit>, Option<(Rect, String)>) {
+) -> Drawn {
     let layout = editor_rows(buf, view, theme, s, overlay, area.width as usize, area.height as usize);
     let truecolor = theme.truecolor();
     let gutter_w = layout.gutter_cols as u16;
@@ -53,6 +64,32 @@ pub fn render(
                 right.saturating_sub(x) as usize
             };
             out.set_stringn(x, y, &run.text, max, run.style.to_ratatui(truecolor));
+        }
+    }
+
+    // Sticky scroll's pinned lines over the top rows, as the rows above are drawn.
+    for (offset, row) in layout.sticky.iter().enumerate() {
+        let y = area.y + offset as u16;
+        out.set_style(Rect { y, height: 1, ..area }, row.style.to_ratatui(truecolor));
+        out.set_stringn(
+            area.x,
+            y,
+            " ".repeat(area.width as usize),
+            area.width as usize,
+            row.style.to_ratatui(truecolor),
+        );
+        if let Some((num, style)) = &row.number {
+            out.set_stringn(area.x, y, num, gutter_w as usize, style.to_ratatui(truecolor));
+        }
+        for run in &row.runs {
+            let x = text.x + run.col as u16;
+            out.set_stringn(
+                x,
+                y,
+                &run.text,
+                right.saturating_sub(x) as usize,
+                run.style.to_ratatui(truecolor),
+            );
         }
     }
 
@@ -93,5 +130,10 @@ pub fn render(
             h.id,
         )
     });
-    (text, buttons, hash)
+    Drawn {
+        text,
+        buttons,
+        hash,
+        sticky: layout.sticky.iter().map(|r| r.line).collect(),
+    }
 }

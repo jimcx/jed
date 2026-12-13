@@ -1,6 +1,7 @@
 //! Breadcrumbs (`breadcrumbs` setting): the row above each text editor with the file's path and
 //! the symbols enclosing the cursor (model: `breadcrumbs`; drawn by `ui/breadcrumbs.rs` and
-//! jed-gui from `crumbs`).
+//! jed-gui from `crumbs`). Sticky scroll (`sticky_scroll`) reads the same outlines
+//! (`State::sticky_lines`, called by `editor_rows` through `Overlay::sticky`; `sticky_click`).
 //!
 //! - Source of the symbols: the server's `documentSymbol` outline when the buffer's document is
 //!   open on a running server that offers it (`Doc::outline`, kept per buffer), else the parse
@@ -22,12 +23,13 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::lsp::{Pending, Request};
-use super::{App, claude_lsp};
+use super::{App, Focus, claude_lsp};
 use crate::breadcrumbs::{self, Item, Scope};
 use crate::buffer::pos::{self, ByteIdx, PosEncoding};
 use crate::buffer::{Buffer, BufferId};
 use crate::layout::GroupId;
 use crate::lsp::ServerId;
+use crate::selection::{Selection, Selections};
 use crate::symbols::{self, Symbol};
 use crate::syntax::Language;
 
@@ -85,6 +87,49 @@ impl State {
         Some(o.symbols.iter().map(|s| s.name.clone()).collect())
     }
 
+    /// The scopes enclosing `at` from the outline, else the parse tree (none without either),
+    /// outermost first; no state touched.
+    fn chain_at(&self, id: BufferId, buf: &Buffer, at: ByteIdx) -> Vec<Scope> {
+        if let Some(o) = self.docs.get(&id).and_then(|d| d.outline.as_ref()) {
+            return breadcrumbs::enclosing(&o.symbols, pos::lsp_pos(&buf.rope, at, o.encoding));
+        }
+        match buf.syntax.tree() {
+            Some(tree) => breadcrumbs::ts_chain(tree, &buf.rope, buf.syntax.language(), at),
+            None => Vec::new(),
+        }
+    }
+
+    /// Sticky scroll: the lines to pin over the top of `buf`'s editor whose first drawn line is
+    /// `top`, outermost first, at most `max` (the outermost dropped beyond it). They are the name
+    /// lines of the scopes holding the start of `top` that begin above it, one per line, and a
+    /// scope that ends before the first row left under the stack is not pinned. O(depth · log n).
+    pub fn sticky_lines(&self, id: BufferId, buf: &Buffer, top: usize, max: usize) -> Vec<usize> {
+        if max == 0 || top == 0 {
+            return Vec::new();
+        }
+        let at = pos::line_start(&buf.rope, top);
+        let mut scopes: Vec<(usize, usize)> = Vec::new();
+        for s in self.chain_at(id, buf, at) {
+            let first = s.name_at.line as usize;
+            let end = s.range.1;
+            let last = if end.character == 0 && end.line > s.range.0.line {
+                end.line - 1
+            } else {
+                end.line
+            } as usize;
+            if first < top && scopes.last().is_none_or(|&(l, _)| l < first) {
+                scopes.push((first, last));
+            }
+        }
+        // The rows under the stack are lines `top..top + len`: a scope over before the first
+        // one after them is unpinned (inner scopes end first, so popping from the end is stable).
+        while scopes.last().is_some_and(|&(_, last)| last < top + scopes.len()) {
+            scopes.pop();
+        }
+        let skip = scopes.len().saturating_sub(max);
+        scopes[skip..].iter().map(|&(first, _)| first).collect()
+    }
+
     /// The symbols enclosing `cursor` in `buf`, outermost first.
     fn chain(&mut self, id: BufferId, buf: &Buffer, cursor: ByteIdx) -> Vec<Scope> {
         if let Some(o) = self.docs.get(&id).and_then(|d| d.outline.as_ref()) {
@@ -134,6 +179,12 @@ impl State {
 }
 
 impl App {
+    /// Whether the buffers on show are asked for their outline: breadcrumbs and sticky scroll
+    /// both read it.
+    fn outlines_wanted(&self) -> bool {
+        self.settings.breadcrumbs || self.settings.sticky_scroll
+    }
+
     /// Whether group `group`'s editor shows the breadcrumbs row (the setting, a text tab).
     pub(crate) fn breadcrumbs_shown(&self, group: GroupId) -> bool {
         self.settings.breadcrumbs
@@ -155,7 +206,7 @@ impl App {
 
     /// After every event: the buffers on show follow their servers, and edits arm the debounce.
     pub(super) fn check_breadcrumbs(&mut self) {
-        if !self.settings.breadcrumbs || !self.lsp.started() {
+        if !self.outlines_wanted() || !self.lsp.started() {
             self.breadcrumbs.docs.clear();
             self.breadcrumbs.stale.clear();
             return;
@@ -262,6 +313,30 @@ impl App {
         {
             d.deadline = Some(Instant::now() + DELAY);
         }
+    }
+
+    /// A click on a pinned line of group `group`'s editor (`MouseTarget::StickyLine`): focuses
+    /// the group and takes the cursor to the line's first character (a recorded jump), centred
+    /// so it shows below the pinned rows.
+    pub(super) fn sticky_click(&mut self, group: GroupId, line: usize) {
+        self.focus_group(group);
+        let Some(tab) = self.group().active_tab() else { return };
+        let id = tab.buffer;
+        let Some(buf) = self.buffers.get(id) else { return };
+        if line >= pos::line_count(&buf.rope) {
+            return;
+        }
+        let at = pos::first_non_blank(&buf.rope, line);
+        let (rope, tab_width) = (buf.rope.clone(), self.settings.for_buffer(buf).tab_width);
+        self.nav_jump();
+        if let Some(tab) = self.group_mut().active_tab_mut() {
+            tab.view.selections = Selections::single(Selection::cursor(at));
+            tab.view.reveal_in_center(&rope, at, at, tab_width);
+        }
+        if let Some(buf) = self.buffers.get_mut(id) {
+            buf.seal_undo();
+        }
+        self.ui.focus = Focus::Editor;
     }
 
     /// A click on crumb `depth` of group `group`'s row (`None`: a path crumb): focuses the group

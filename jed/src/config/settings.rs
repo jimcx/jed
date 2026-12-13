@@ -8,6 +8,7 @@
 //! | `tabs_at_bottom`  | bool | false     | Dock each group's tab bar at the bottom of the group           |
 //! | `touch_layout`    | bool | false     | The touch layout: padded 3-row tab bars (`--touch` also sets it) |
 //! | `breadcrumbs`     | bool | false     | A row above each editor: the file's path and the symbols enclosing the cursor |
+//! | `sticky_scroll`  | bool | false     | The enclosing scopes' first lines pinned at an editor's top while scrolling |
 //! | `detect_indentation` | bool | true    | A file's own indentation (spaces / tabs, size) overrides the two above |
 //! | `syntax_max_bytes` | int  | 8388608   | No parse tree (no highlighting) past this size; 0: never parse |
 //! | `auto_close_pairs` | bool | true      | Brackets/quotes auto-close, type over, delete in pairs, wrap   |
@@ -99,6 +100,8 @@ pub struct SettingsOverrides {
     pub touch_layout: Option<bool>,
     /// The path and enclosing symbols row above each text editor.
     pub breadcrumbs: Option<bool>,
+    /// The enclosing scopes' first lines pinned at the top of each text editor.
+    pub sticky_scroll: Option<bool>,
     /// The cursor's shape (VS Code's `editor.cursorStyle`; `line` is its default bar).
     pub cursor_style: Option<CursorStyle>,
     /// The cursor blinks (VS Code's `editor.cursorBlinking`, here only on or off).
@@ -224,6 +227,9 @@ impl SettingsOverrides {
         }
         if let Some(on) = self.breadcrumbs {
             s.breadcrumbs = on;
+        }
+        if let Some(on) = self.sticky_scroll {
+            s.sticky_scroll = on;
         }
         if let Some(mode) = self.word_wrap {
             s.word_wrap = mode;
@@ -489,6 +495,7 @@ pub const TEMPLATE: &str = "\
 # tabs_at_bottom = false  # dock each group's tab bar at the bottom
 # touch_layout = false  # padded 3-row tab bars for a touch screen (jed --touch sets it too)
 # breadcrumbs = false  # a row above each editor: the file's path and the symbols around the cursor
+# sticky_scroll = false  # pin the enclosing scopes' first lines at an editor's top while scrolling
 # cursor_style = \"line\"  # line, block or underline
 # cursor_blinking = true
 # rulers = []  # columns that get a vertical line, e.g. [80, 120]; unset, git commit messages get 72 (set, even [], replaces it)
@@ -620,7 +627,7 @@ mod tests {
              detect_indentation = false\nauto_indent = false\nmatch_brackets = false\nselection_highlight = false\nsemantic_highlighting = \"off\"\nquick_suggestions = false\nword_based_suggestions = false\n\
              render_whitespace = \"trailing\"\n\
              cursor_style = \"block\"\ncursor_blinking = false\nhex_bytes_per_line = 16\nhex_group_bytes = 4\nhex_byte_order = \"big\"\nrulers = [80, 100]\n\
-             scrollback = 50\nword_wrap = \"on\"\ntabs_at_bottom = true\ntouch_layout = true\nbreadcrumbs = true\n\
+             scrollback = 50\nword_wrap = \"on\"\ntabs_at_bottom = true\ntouch_layout = true\nbreadcrumbs = true\nsticky_scroll = true\n\
              spell_check_scope = \"comments_and_strings\"\nspell_check_min_length = 4\nspell_check_problems = true\n\
              spell_check_language = \"en_AU\"\nspell_check_ignore_words = [\"a\"]\nspell_check_off_languages = [\"log\"]\n",
         );
@@ -657,6 +664,7 @@ mod tests {
                 tabs_at_bottom: Some(true),
                 touch_layout: Some(true),
                 breadcrumbs: Some(true),
+                sticky_scroll: Some(true),
                 spell_check_scope: Some(SpellScope::CommentsAndStrings),
                 spell_check_min_length: Some(4),
                 spell_check_problems: Some(true),
@@ -956,6 +964,7 @@ mod tests {
             tabs_at_bottom: Some(false),
             touch_layout: Some(false),
             breadcrumbs: Some(false),
+            sticky_scroll: Some(false),
             spell_check_scope: Some(SpellScope::All),
             spell_check_min_length: Some(3),
             spell_check_problems: Some(false),
@@ -1014,6 +1023,7 @@ mod tests {
         assert_eq!(s.tabs_at_bottom, d.tabs_at_bottom);
         assert_eq!(s.touch_layout, d.touch_layout);
         assert_eq!(s.breadcrumbs, d.breadcrumbs);
+        assert_eq!(s.sticky_scroll, d.sticky_scroll);
         assert_eq!(
             (
                 s.spell_check_scope,

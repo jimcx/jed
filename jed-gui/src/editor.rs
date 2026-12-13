@@ -2083,6 +2083,23 @@ fn paint_rows_in(rows: &EditorRows, area: Bounds<Pixels>, m: &Metrics, laid: &La
             paint_text(&run.text, run.col, &run.style, &rows.base, (text_x, y), m, window, cx);
         }
     }
+    // Sticky scroll's pinned lines over the top rows, at whole row positions (the rows above are
+    // shifted by `top_frac`; these are not), opaque over them.
+    for (i, row) in rows.sticky.iter().enumerate() {
+        let y = area.origin.y + m.line_height * i as f32;
+        let bounds = gpui::Bounds::new(point(area.origin.x, y), size(width, m.line_height));
+        window.paint_quad(fill(
+            bounds,
+            row.style.bg.or(rows.base.bg).map_or_else(Hsla::default, hsla),
+        ));
+        if let Some((text, style)) = &row.number {
+            let style = rows.base.patch(*style);
+            paint_text(text, 0, &style, &rows.base, (area.origin.x, y), m, window, cx);
+        }
+        for run in &row.runs {
+            paint_text(&run.text, run.col, &run.style, &rows.base, (text_x, y), m, window, cx);
+        }
+    }
     if laid.show_cursor
         && let Some((col, row)) = rows.cursor
     {

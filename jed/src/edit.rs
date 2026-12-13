@@ -67,6 +67,9 @@ pub struct Settings {
     /// A row above each text editor with the file's path and the symbols enclosing the cursor
     /// (`breadcrumbs`, `app/breadcrumbs.rs`): `[settings] breadcrumbs`.
     pub breadcrumbs: bool,
+    /// The enclosing scopes' first lines pinned over the top of a text editor while scrolling
+    /// (`sticky_scroll`, `editor_rows::sticky_rows`): `[settings] sticky_scroll`.
+    pub sticky_scroll: bool,
     /// The terminal cursor's shape (DECSCUSR, sent by `terminal::enter` and again when it
     /// changes) and secondary cursors' look (`ui::editor`): `[settings] cursor_style`.
     pub cursor_style: CursorStyle,
@@ -217,6 +220,7 @@ impl Default for Settings {
             tabs_at_bottom: false,
             touch_layout: false,
             breadcrumbs: false,
+            sticky_scroll: false,
             cursor_style: CursorStyle::Line,
             cursor_blinking: true,
             hex_bytes_per_line: 32,

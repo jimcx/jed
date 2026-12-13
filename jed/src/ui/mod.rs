@@ -333,6 +333,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         let mut marks_hit = None;
         let mut merge_buttons = Vec::new();
         let mut blame_hash = None;
+        let mut sticky_hit = None;
         // Only the focused group shows the terminal cursor.
         let focused = is_active
             && app.ui.focus == if terminal { Focus::Terminal } else { Focus::Editor }
@@ -466,7 +467,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         {
             Some((tab, buf)) => {
                 // Find highlights in the active group, when the widget's matches are for this text.
-                let overlay = editor::Overlay::for_tab(
+                let mut overlay = editor::Overlay::for_tab(
                     focused,
                     &app.find,
                     is_active,
@@ -476,11 +477,25 @@ pub fn render(f: &mut Frame, app: &mut App) {
                     app.blame.on,
                     wrapping,
                 );
-                let (drawn, buttons, hash) =
-                    editor::render(f, editor_area, buf, &mut tab.view, &app.theme, &app.settings, overlay);
-                text = drawn;
-                merge_buttons = buttons;
-                blame_hash = hash;
+                let (outlines, buffer) = (&app.breadcrumbs, tab.buffer);
+                let sticky =
+                    |b: &crate::buffer::Buffer, top: usize, max: usize| outlines.sticky_lines(buffer, b, top, max);
+                if app.settings.sticky_scroll {
+                    overlay.sticky = Some(&sticky);
+                }
+                let drawn = editor::render(f, editor_area, buf, &mut tab.view, &app.theme, &app.settings, overlay);
+                text = drawn.text;
+                merge_buttons = drawn.buttons;
+                blame_hash = drawn.hash;
+                if !drawn.sticky.is_empty() {
+                    sticky_hit = Some(crate::layout::StickyHit {
+                        area: Rect {
+                            height: drawn.sticky.len() as u16,
+                            ..editor_area
+                        },
+                        lines: drawn.sticky,
+                    });
+                }
                 if let Some((g, line)) = bulb
                     && g == id
                     && let Some(at) = crate::popup_place::bulb_rect(
@@ -592,6 +607,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             new_tab: tabs.new_tab,
             banner,
             breadcrumbs: crumbs,
+            sticky: sticky_hit,
             merge_buttons,
             blame_hash,
             diff: diff_hit,

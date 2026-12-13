@@ -545,6 +545,9 @@ pub struct GroupHit {
     pub banner: Option<BannerHit>,
     /// The breadcrumbs row above the editor (below the banner), when shown.
     pub breadcrumbs: Option<BreadcrumbsHit>,
+    /// The lines sticky scroll pinned over the editor's top rows (one row each, from the editor's
+    /// top, the whole width but the bars), when shown.
+    pub sticky: Option<StickyHit>,
     /// The merge conflicts' action-row buttons drawn in the editor.
     pub merge_buttons: Vec<MergeButtonHit>,
     /// The inline blame's hash drawn in the editor, with the full commit id a click opens.
@@ -694,6 +697,13 @@ pub struct BreadcrumbsHit {
     pub symbols: Vec<(CellRect, usize)>,
 }
 
+/// Sticky scroll's pinned rows: the rect they cover and each row's line.
+#[derive(Debug, Clone, Default)]
+pub struct StickyHit {
+    pub area: Rect,
+    pub lines: Vec<usize>,
+}
+
 /// A tab's x range and the x range of its close/dirty target (`close_x0..close_x1`: the marker's
 /// cell, three cells wide in the touch layout).
 #[derive(Debug, Clone, Copy)]
@@ -765,6 +775,8 @@ pub enum Hit {
     Banner(GroupId, Option<crate::disk::BannerAction>),
     /// The breadcrumbs row over a group's editor, on a symbol crumb (its depth) or not.
     Breadcrumbs(GroupId, Option<usize>),
+    /// A line pinned by sticky scroll over a group's editor (its 0-based line).
+    Sticky(GroupId, usize),
     Editor(GroupId),
     /// A scroll bar: a group's (`GroupHit::scrollbar`), the side bar's or the panel's list's
     /// (`HitMap::side_scrollbar` / `panel_scrollbar`).
@@ -938,6 +950,12 @@ impl HitMap {
             if g.hscrollbar.is_some_and(|s| s.track.contains(p)) {
                 return Hit::ScrollBar(ScrollTarget::Columns(g.id));
             }
+            if let Some(s) = &g.sticky
+                && s.area.contains(p)
+                && let Some(&line) = s.lines.get((p.y - s.area.y) as usize)
+            {
+                return Hit::Sticky(g.id, line);
+            }
             if g.editor.contains(p) {
                 return Hit::Editor(g.id);
             }
@@ -1105,6 +1123,7 @@ mod tests {
                     actions: vec![(CellRect::new(r.x + 2, r.y + 1, 6, 1), crate::disk::BannerAction::Reload)],
                 }),
                 breadcrumbs: None,
+                sticky: None,
                 diff: None,
                 merge_buttons: Vec::new(),
                 blame_hash: None,
