@@ -469,6 +469,8 @@ pub enum MouseTarget {
     TabArrow(GroupId, bool),
     NewTab(GroupId),
     Banner(GroupId, Option<BannerAction>),
+    /// The breadcrumbs row: a symbol crumb (its depth in the chain) or anywhere else on it.
+    Breadcrumbs(GroupId, Option<usize>),
     Editor(EditorHit),
     ScrollBar(BarPoint),
     PanelBorder,

@@ -170,6 +170,7 @@ impl App {
             Hit::TabArrow(g, f) => MouseTarget::TabArrow(g, f),
             Hit::NewTab(g) => MouseTarget::NewTab(g),
             Hit::Banner(g, a) => MouseTarget::Banner(g, a),
+            Hit::Breadcrumbs(g, d) => MouseTarget::Breadcrumbs(g, d),
             Hit::Editor(g) => MouseTarget::Editor(self.editor_hit(g, x, y)),
             Hit::ScrollBar(t) => self
                 .bar_point(t, x, y)

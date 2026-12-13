@@ -4,6 +4,7 @@ mod activity;
 pub(crate) use activity::icon as activity_icon;
 mod banner;
 pub mod borders;
+mod breadcrumbs;
 mod cheatsheet;
 mod code_action;
 mod completion;
@@ -248,6 +249,27 @@ pub fn render(f: &mut Frame, app: &mut App) {
                 ..editor_area
             };
             banner = Some(banner::render(f, row, &buf.name(), buf.has_edits(), &app.theme));
+            editor_area.y += 1;
+            editor_area.height -= 1;
+        }
+
+        // The breadcrumbs row (the `breadcrumbs` setting) takes the next row of a text tab's
+        // editor, leaving it at least one.
+        let mut crumbs = None;
+        if app.settings.breadcrumbs
+            && !terminal
+            && editor_area.height >= 2
+            && let Some(tab) = group.active_tab()
+            && let Some(buf) = app.buffers.get(tab.buffer)
+        {
+            let row = Rect {
+                height: 1,
+                ..editor_area
+            };
+            let items =
+                app.breadcrumbs
+                    .crumbs(tab.buffer, buf, tab.view.selections.primary().head, &app.workspace.root);
+            crumbs = Some(breadcrumbs::render(f, row, items, &app.theme));
             editor_area.y += 1;
             editor_area.height -= 1;
         }
@@ -569,6 +591,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             tab_arrows: tabs.arrows,
             new_tab: tabs.new_tab,
             banner,
+            breadcrumbs: crumbs,
             merge_buttons,
             blame_hash,
             diff: diff_hit,

@@ -64,6 +64,9 @@ pub struct Settings {
     pub tabs_at_bottom: bool,
     /// The touch layout (3-row padded tab bars, …): `[settings] touch_layout`; `--touch` also turns it on (`App::touch`).
     pub touch_layout: bool,
+    /// A row above each text editor with the file's path and the symbols enclosing the cursor
+    /// (`breadcrumbs`, `app/breadcrumbs.rs`): `[settings] breadcrumbs`.
+    pub breadcrumbs: bool,
     /// The terminal cursor's shape (DECSCUSR, sent by `terminal::enter` and again when it
     /// changes) and secondary cursors' look (`ui::editor`): `[settings] cursor_style`.
     pub cursor_style: CursorStyle,
@@ -213,6 +216,7 @@ impl Default for Settings {
             word_wrap: WordWrap::Off,
             tabs_at_bottom: false,
             touch_layout: false,
+            breadcrumbs: false,
             cursor_style: CursorStyle::Line,
             cursor_blinking: true,
             hex_bytes_per_line: 32,

@@ -787,6 +787,7 @@ mod tests {
                 app.code_actions.rest = Some((at, place));
             }
             Semantic => app.semantic.test_arm(0, at),
+            Breadcrumbs => app.breadcrumbs.test_arm(0, at),
             PullDiagnostics => app.pull.test_arm(0, at),
             QuickDiff => app.quick_diff.test_arm(at),
             Diff => app.diffs.test_arm(at),
@@ -811,7 +812,7 @@ mod tests {
         }
     }
 
-    /// Each of the 21 deadlines, armed alone, wakes `next_timer` with its own tag; with two
+    /// Each of the 22 deadlines, armed alone, wakes `next_timer` with its own tag; with two
     /// armed from different modules the earlier one wins.
     #[tokio::test(flavor = "multi_thread")]
     async fn next_timer_wakes_for_every_deadline_with_its_own_tag() {
@@ -820,7 +821,7 @@ mod tests {
         use super::super::Timer::*;
 
         // `arm`'s match is exhaustive, so a new variant has to be added there; add it here too.
-        const ALL: [super::super::Timer; 21] = [
+        const ALL: [super::super::Timer; 22] = [
             FsChanges,
             SearchDebounce,
             WorkspaceSymbols,
@@ -830,6 +831,7 @@ mod tests {
             Completion,
             Bulb,
             Semantic,
+            Breadcrumbs,
             PullDiagnostics,
             QuickDiff,
             Spell,

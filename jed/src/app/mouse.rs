@@ -1438,6 +1438,7 @@ impl App {
                     group.scroll_tabs(if *forward { 1 } else { -1 });
                 }
             }
+            T::Breadcrumbs(g, depth) => self.breadcrumb_click(*g, *depth),
             T::Banner(g, action) => {
                 self.focus_group(*g);
                 if let Some(a) = action {

@@ -405,6 +405,8 @@ async fn milestone_10_own_saves_are_not_changes_on_disk() {
     assert!(!app.active_buffer().unwrap().is_dirty());
 }
 
+// FLAKE: 2026-12-13, the save after Keep Mine never settled as not dirty ("saved") in one full
+// run; passed when re-run alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn milestone_10_dirty_file_changed_on_disk_shows_the_banner() {
     let (_d, root, state) = dirs();
@@ -461,7 +463,21 @@ async fn milestone_10_dirty_file_changed_on_disk_shows_the_banner() {
     assert!(buf.disk_conflict.is_none() && buf.is_dirty());
     assert!(!lines(&draw(&mut app)).iter().any(|r| r.contains("has changed on disk")));
     app.test_execute(Command::Save);
-    assert!(app.settle(|a| !a.active_buffer().unwrap().is_dirty()).await, "saved");
+    let saved = app.settle(|a| !a.active_buffer().unwrap().is_dirty()).await;
+    if !saved {
+        let buf = app.active_buffer().unwrap();
+        eprintln!(
+            "FLAKE milestone_10_dirty_file_changed_on_disk_shows_the_banner: not saved: dirty {} in flight {} \
+             conflict {:?} message {:?} prompt {} disk {:?}",
+            buf.is_dirty(),
+            buf.save_in_flight(),
+            buf.disk_conflict,
+            app.message.as_ref().map(|m| &m.text),
+            app.prompt.is_some(),
+            fs::read_to_string(&path),
+        );
+    }
+    assert!(saved, "saved (FLAKE: state dumped above)");
     assert_eq!(fs::read_to_string(&path).unwrap(), "mine one\n");
     assert!(!app.quitting(), "the refused quit isn't resumed by a later save");
 

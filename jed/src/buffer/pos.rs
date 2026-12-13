@@ -180,7 +180,6 @@ pub struct LspPos {
 }
 
 /// The LSP position of `pos`.
-#[cfg_attr(not(test), allow(dead_code))] // document sync converts many with `LspWalker`
 pub fn lsp_pos(rope: &Rope, pos: ByteIdx, encoding: PosEncoding) -> LspPos {
     LspWalker::new(rope, encoding).pos(pos)
 }

@@ -472,6 +472,10 @@ fn own_entries() -> Vec<(&'static str, Neutral)> {
         ("banner", fg_bg(0xFFFFFF, 0x04395E)),
         ("banner.icon", Neutral::new().fg(c(0xCCA700))),
         ("banner.action", fg_bg(0xFFFFFF, 0x0E639C)),
+        // The breadcrumbs row over an editor (VS Code's `breadcrumb.foreground` at Dark+'s
+        // 80 % over the editor, `breadcrumb.focusForeground` for the symbol at the cursor).
+        ("breadcrumb", fg_bg(0xA9A9A9, 0x1E1E1E)),
+        ("breadcrumb.focusForeground", Neutral::new().fg(c(0xE0E0E0))),
         ("statusBar.restricted", fg_bg(0x1E1E1E, 0xCCA700)),
         (
             "palette.highlight",

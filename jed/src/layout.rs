@@ -543,6 +543,8 @@ pub struct GroupHit {
     pub new_tab: Option<std::ops::Range<u16>>,
     /// The changed-on-disk banner above the editor, when shown.
     pub banner: Option<BannerHit>,
+    /// The breadcrumbs row above the editor (below the banner), when shown.
+    pub breadcrumbs: Option<BreadcrumbsHit>,
     /// The merge conflicts' action-row buttons drawn in the editor.
     pub merge_buttons: Vec<MergeButtonHit>,
     /// The inline blame's hash drawn in the editor, with the full commit id a click opens.
@@ -685,6 +687,13 @@ pub struct BannerHit {
     pub actions: Vec<(CellRect, crate::disk::BannerAction)>,
 }
 
+/// The breadcrumbs row: its cells and each symbol crumb (with its depth in the chain).
+#[derive(Debug, Clone, Default)]
+pub struct BreadcrumbsHit {
+    pub row: CellRect,
+    pub symbols: Vec<(CellRect, usize)>,
+}
+
 /// A tab's x range and the x range of its close/dirty target (`close_x0..close_x1`: the marker's
 /// cell, three cells wide in the touch layout).
 #[derive(Debug, Clone, Copy)]
@@ -754,6 +763,8 @@ pub enum Hit {
     NewTab(GroupId),
     /// The changed-on-disk banner over a group's editor, on a button or not.
     Banner(GroupId, Option<crate::disk::BannerAction>),
+    /// The breadcrumbs row over a group's editor, on a symbol crumb (its depth) or not.
+    Breadcrumbs(GroupId, Option<usize>),
     Editor(GroupId),
     /// A scroll bar: a group's (`GroupHit::scrollbar`), the side bar's or the panel's list's
     /// (`HitMap::side_scrollbar` / `panel_scrollbar`).
@@ -914,6 +925,12 @@ impl HitMap {
             {
                 let action = b.actions.iter().find(|(r, _)| r.contains(p)).map(|(_, a)| *a);
                 return Hit::Banner(g.id, action);
+            }
+            if let Some(b) = &g.breadcrumbs
+                && b.row.contains(p)
+            {
+                let depth = b.symbols.iter().find(|(r, _)| r.contains(p)).map(|(_, d)| *d);
+                return Hit::Breadcrumbs(g.id, depth);
             }
             if g.scrollbar.is_some_and(|s| s.track.contains(p)) {
                 return Hit::ScrollBar(ScrollTarget::Group(g.id));
@@ -1087,6 +1104,7 @@ mod tests {
                     row: CellRect::new(r.x, r.y + 1, r.width, 1),
                     actions: vec![(CellRect::new(r.x + 2, r.y + 1, 6, 1), crate::disk::BannerAction::Reload)],
                 }),
+                breadcrumbs: None,
                 diff: None,
                 merge_buttons: Vec::new(),
                 blame_hash: None,

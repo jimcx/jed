@@ -145,6 +145,10 @@ pub struct GroupGeom {
     pub banner: Option<LaidBanner>,
     /// The banner view the frontend hit-tests (cells local to the group).
     pub banner_view: Option<jed::gui::BannerView>,
+    /// The breadcrumbs row (below the banner): resolved colours and crumbs.
+    pub crumbs: Option<LaidCrumbs>,
+    /// Its symbol crumbs the frontend hit-tests (cells local to the group).
+    pub crumbs_hit: Option<jed::gui::BreadcrumbsHit>,
 }
 
 impl GroupGeom {
@@ -187,6 +191,8 @@ impl GroupGeom {
             shell: None,
             banner: None,
             banner_view: None,
+            crumbs: None,
+            crumbs_hit: None,
         }
     }
 
@@ -603,6 +609,17 @@ impl Frame {
                 .find(|(r, _)| cell_bounds(g.rect.origin, &self.metrics, *r).contains(&p))
                 .map(|(_, action)| *action);
             return MouseTarget::Banner(g.id, action);
+        }
+        // The breadcrumbs row likewise.
+        if let Some(b) = &g.crumbs_hit
+            && cell_bounds(g.rect.origin, &self.metrics, b.row).contains(&p)
+        {
+            let depth = b
+                .symbols
+                .iter()
+                .find(|(r, _)| cell_bounds(g.rect.origin, &self.metrics, *r).contains(&p))
+                .map(|(_, d)| *d);
+            return MouseTarget::Breadcrumbs(g.id, depth);
         }
         let hits = self.layouts.get(g.id);
         let mut target = app.group_content_target(g.id, hits, col, row);
@@ -1146,6 +1163,27 @@ pub struct LaidBanner {
     pub buttons: Vec<(u16, String)>,
 }
 
+/// A breadcrumbs row: its local cells and each crumb's resolved text and colours.
+#[derive(Clone)]
+pub struct LaidCrumbs {
+    pub row: CellRect,
+    pub base: Style,
+    pub trimmed: bool,
+    pub parts: Vec<LaidCrumb>,
+}
+
+/// One crumb of a `LaidCrumbs`: its column in the row, an optional icon, the text cut to its
+/// room and whether a ` › ` follows.
+#[derive(Clone)]
+pub struct LaidCrumb {
+    pub x: u16,
+    pub width: u16,
+    pub icon: Option<(char, Style)>,
+    pub text: String,
+    pub style: Style,
+    pub separator: bool,
+}
+
 /// One group as `prepaint` resolved it for `paint` (its geometry is in the `Frame`).
 struct LaidGroup {
     id: jed::gui::GroupId,
@@ -1305,8 +1343,11 @@ impl Element for EditorElement {
                 let mut editor_cells = CellRect::new(0, 0, cols, rows);
                 let mut banner = None;
                 let mut banner_view = None;
+                let mut crumbs = None;
+                let mut crumbs_hit = None;
                 if let Some(GroupContentFrame {
                     banner: b,
+                    breadcrumbs: bc,
                     find: f,
                     layout,
                     editor: cells,
@@ -1338,6 +1379,10 @@ impl Element for EditorElement {
                                 .map(|(r, a)| (r.x, format!(" {} ", a.label())))
                                 .collect(),
                         });
+                    }
+                    if let Some(bc) = bc {
+                        crumbs = Some(lay_crumbs(&root.app.theme, &bc));
+                        crumbs_hit = Some(bc.hit);
                     }
                     if let Some(GroupLayout { rows: lrows, hit, .. }) = layout {
                         let grid = hit.grid;
@@ -1388,6 +1433,8 @@ impl Element for EditorElement {
                 geom.row_shift = row_shift;
                 geom.banner = banner;
                 geom.banner_view = banner_view;
+                geom.crumbs = crumbs;
+                geom.crumbs_hit = crumbs_hit;
                 geoms.push(geom);
                 laid_groups.push(LaidGroup {
                     id,
@@ -1608,6 +1655,34 @@ impl Element for EditorElement {
                     paint_text(label, usize::from(*x), &b.button, &b.base, at, m, window, cx);
                 }
             }
+            if let Some(c) = &geom.crumbs {
+                let at = (
+                    geom.rect.origin.x,
+                    geom.rect.origin.y + m.line_height * f32::from(c.row.y),
+                );
+                window.paint_quad(fill(
+                    cell_bounds(geom.rect.origin, m, c.row),
+                    colors(&c.base, &c.base).1.unwrap_or_default(),
+                ));
+                let none = Style::new();
+                let x0 = usize::from(c.row.x);
+                if c.trimmed {
+                    paint_text("… ›", x0 + 1, &c.base, &c.base, at, m, window, cx);
+                }
+                for p in &c.parts {
+                    let col = x0 + usize::from(p.x);
+                    let mut text_at = col;
+                    if let Some((glyph, style)) = &p.icon {
+                        paint_text(&glyph.to_string(), col, style, &none, at, m, window, cx);
+                        text_at += 2;
+                    }
+                    paint_text(&p.text, text_at, &p.style, &c.base, at, m, window, cx);
+                    if p.separator {
+                        let sep = col + usize::from(p.width) + 1;
+                        paint_text("›", sep, &c.base, &c.base, at, m, window, cx);
+                    }
+                }
+            }
             // The scroll bars and marks column, over the cells the rows left for them (in the
             // editor area, below the banner and the find pad).
             if let Some(bars) = frame.layouts.get(g.id).and_then(|h| h.bars.as_ref()) {
@@ -1704,6 +1779,37 @@ impl Element for EditorElement {
         self.root.update(cx, |root, _| root.app.after_frame());
     }
 }
+/// A row's crumbs with the theme's colours: the last in `breadcrumb.focusForeground`, an icon
+/// in its kind's colour, text cut to the cells the layout gave it.
+fn lay_crumbs(theme: &jed::gui::Theme, row: &jed::gui::BreadcrumbsRow) -> LaidCrumbs {
+    let base = theme.neutral("breadcrumb");
+    let focus = base.patch(theme.neutral("breadcrumb.focusForeground"));
+    let last = row.view.parts.len().saturating_sub(1);
+    let parts = row
+        .view
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let icon_cells = if p.item.icon.is_some() { 2 } else { 0 };
+            LaidCrumb {
+                x: p.x,
+                width: p.width,
+                icon: p.item.icon.map(|(g, key)| (g, base.patch(theme.neutral(key)))),
+                text: clip_cells(&p.item.text, usize::from(p.width).saturating_sub(icon_cells)),
+                style: if i == last { focus } else { base },
+                separator: i < last,
+            }
+        })
+        .collect();
+    LaidCrumbs {
+        row: row.row,
+        base,
+        trimmed: row.view.trimmed,
+        parts,
+    }
+}
+
 fn clip_cells(text: &str, max: usize) -> String {
     let mut out = String::new();
     for g in text.graphemes(true) {

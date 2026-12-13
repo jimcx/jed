@@ -39,6 +39,22 @@
 //! - `lang_signature_one_request_per_change_and_nested_calls_stay_open`: one request per change
 //!   while shown, a nested call's `)` answered non-null keeps the popup
 //! - `lang_signature_esc_without_the_popup_keeps_the_find_widget_behaviour`: Esc still closes find
+//!
+//! and lang-d (breadcrumbs):
+//!
+//! - `lang_breadcrumbs_off_by_default_then_path_and_symbols_follow_the_cursor`: no row and no
+//!   request while the setting is off; on, `src › a.cpp › Shape › area` from the server's
+//!   `documentSymbol`, following the cursor, the editor one row lower
+//! - `lang_breadcrumbs_outline_is_asked_again_after_an_edit`: the debounced re-request, the
+//!   answer replaces the names
+//! - `lang_breadcrumbs_fall_back_to_the_parse_tree_for_rust_and_c`: a server without
+//!   `documentSymbol` (no request): `impl Foo › bar` and `make` from tree-sitter
+//! - `lang_breadcrumbs_click_lists_the_siblings_and_enter_jumps`: a click on a symbol crumb opens
+//!   the `@` list with that level, the crumb selected; Enter jumps, Esc restores; a path crumb
+//!   only focuses
+//! - `lang_breadcrumbs_turning_the_setting_off_drops_the_row`: the row and the outline go
+//! - `lang_breadcrumbs_group_content_carves_the_row_for_the_gui`: `App::group_content`'s row,
+//!   hit data and the click through `MouseTarget::Breadcrumbs`
 
 use std::path::Path;
 use std::sync::Arc;
@@ -886,4 +902,400 @@ async fn lang_signature_esc_without_the_popup_keeps_the_find_widget_behaviour() 
     e.app.ui.focus = crate::app::Focus::Editor;
     e.app.test_execute(Command::CancelSelection);
     assert!(!e.app.find.visible, "Esc closes the find widget as before");
+}
+
+// ---- lang-d: breadcrumbs
+
+const RUST_SRC: &str = "struct Foo;\nimpl Foo {\n    fn bar(&self) {\n        let x = 1;\n    }\n}\n";
+const C_SRC: &str = "int make(int n) {\n    return n;\n}\n";
+
+/// A project with `src/a.cpp` (the long file), `src/lib.rs` and `src/m.c`, `a.cpp` open and the
+/// setting on.
+async fn crumb_env(options: FakeOptions) -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(
+        dir.path(),
+        &[
+            ("src/a.cpp", &long_file()),
+            ("src/lib.rs", RUST_SRC),
+            ("src/m.c", C_SRC),
+        ],
+    );
+    let fake = FakeLauncher::new(FakeOptions { utf8: true, ..options });
+    let mut app = open_app(&root, fake.clone());
+    open_synced(&mut app, &fake, &root.join("src/a.cpp")).await;
+    let view = &mut app.group_mut().active_tab_mut().unwrap().view;
+    (view.height, view.width) = (10, 80);
+    Env {
+        _dir: dir,
+        app,
+        fake,
+        root,
+    }
+}
+
+/// The drawn row holding the path `src › `, icons left as drawn.
+fn crumb_row(app: &mut App) -> Option<String> {
+    let term = screen(app);
+    let buf = term.backend().buffer();
+    let area = buf.area;
+    (0..area.height).find_map(|y| {
+        let row: String = (0..area.width).map(|x| buf[(x, y)].symbol()).collect();
+        row.contains("src › ").then_some(row)
+    })
+}
+
+/// Whether the crumbs row shows `names` in order (icons and padding between them ignored).
+fn shows(app: &mut App, names: &[&str]) -> bool {
+    let Some(row) = crumb_row(app) else { return false };
+    let mut from = 0;
+    names.iter().all(|n| match row[from..].find(n) {
+        Some(i) => {
+            from += i + n.len();
+            true
+        }
+        None => false,
+    })
+}
+
+fn active_id(app: &App) -> crate::buffer::BufferId {
+    app.group().active_tab().unwrap().buffer
+}
+
+/// The active buffer's outline has these top-level names.
+fn outline_is(app: &App, names: &[&str]) -> bool {
+    app.breadcrumbs.test_outline(active_id(app)).as_deref()
+        == Some(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>()[..])
+}
+
+fn set_cursor(app: &mut App, at: usize) {
+    let view = &mut app.group_mut().active_tab_mut().unwrap().view;
+    view.selections =
+        crate::selection::Selections::single(crate::selection::Selection::cursor(crate::buffer::pos::ByteIdx(at)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_breadcrumbs_off_by_default_then_path_and_symbols_follow_the_cursor() {
+    let mut e = crumb_env(FakeOptions::default()).await;
+    e.fake.respond("textDocument/documentSymbol", tree());
+    assert!(!e.app.settings.breadcrumbs, "off by default");
+    at_line(&mut e.app, 31);
+    assert!(crumb_row(&mut e.app).is_none());
+    let height = |app: &mut App| {
+        screen(app);
+        app.group().active_tab().unwrap().view.height
+    };
+    let before = height(&mut e.app);
+    e.app.settle(|_| true).await;
+    assert!(
+        e.fake.requests("textDocument/documentSymbol").is_empty(),
+        "nothing asked while off"
+    );
+
+    e.app.settings.breadcrumbs = true;
+    assert!(
+        e.app.settle(|a| outline_is(a, &["Shape", "main"])).await,
+        "row: {:?}",
+        crumb_row(&mut e.app)
+    );
+    assert_eq!(height(&mut e.app), before - 1, "the editor has a row less");
+    assert_eq!(e.fake.requests("textDocument/documentSymbol").len(), 1);
+    // The cursor moves: only the symbols change, with no new request.
+    at_line(&mut e.app, 91);
+    assert!(shows(&mut e.app, &["a.cpp", "main"]));
+    assert!(!shows(&mut e.app, &["Shape"]));
+    at_line(&mut e.app, 10);
+    assert!(shows(&mut e.app, &["src", "a.cpp"]));
+    assert!(!shows(&mut e.app, &["Shape"]) && !shows(&mut e.app, &["main"]));
+    assert_eq!(e.fake.requests("textDocument/documentSymbol").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_breadcrumbs_outline_is_asked_again_after_an_edit() {
+    let mut e = crumb_env(FakeOptions::default()).await;
+    e.app.settings.breadcrumbs = true;
+    e.fake.respond("textDocument/documentSymbol", tree());
+    at_line(&mut e.app, 31);
+    assert!(e.app.settle(|a| outline_is(a, &["Shape", "main"])).await);
+    assert!(
+        shows(&mut e.app, &["Shape", "area"]),
+        "row: {:?}",
+        crumb_row(&mut e.app)
+    );
+    // The server now names them differently (its outline of the edited text).
+    e.fake.respond(
+        "textDocument/documentSymbol",
+        json!([{"name": "Renamed", "kind": 23, "range": rng(20, 0, 40, 1), "selectionRange": rng(20, 4, 20, 9),
+            "children": [{"name": "inner", "kind": 6, "range": rng(30, 0, 32, 1), "selectionRange": rng(30, 4, 30, 8)}]}]),
+    );
+    e.app.type_text("x");
+    assert!(
+        e.app.settle(|a| outline_is(a, &["Renamed"])).await,
+        "outline: {:?}",
+        e.app.breadcrumbs.test_outline(active_id(&e.app))
+    );
+    assert!(
+        shows(&mut e.app, &["Renamed", "inner"]),
+        "row: {:?}",
+        crumb_row(&mut e.app)
+    );
+    assert_eq!(
+        e.fake.requests("textDocument/documentSymbol").len(),
+        2,
+        "one request per rest"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_breadcrumbs_fall_back_to_the_parse_tree_for_rust_and_c() {
+    let mut e = crumb_env(FakeOptions {
+        no_symbols: true,
+        ..Default::default()
+    })
+    .await;
+    e.app.settings.breadcrumbs = true;
+    for (file, marker, want) in [
+        ("src/lib.rs", "let x", &["lib.rs", "impl Foo", "bar"][..]),
+        ("src/m.c", "return", &["m.c", "make"][..]),
+    ] {
+        let path = e.root.join(file);
+        open_synced(&mut e.app, &e.fake, &path).await;
+        let text = std::fs::read_to_string(&path).unwrap();
+        set_cursor(&mut e.app, text.find(marker).unwrap());
+        assert!(
+            e.app
+                .settle(|a| a.buffers.get(active_id(a)).unwrap().syntax.tree().is_some())
+                .await
+        );
+        assert!(shows(&mut e.app, want), "{file}: row {:?}", crumb_row(&mut e.app));
+    }
+    assert!(
+        e.fake.requests("textDocument/documentSymbol").is_empty(),
+        "the server isn't asked"
+    );
+    // While the tree is behind an edit the last chain stays.
+    e.app.type_text("\n");
+    assert!(shows(&mut e.app, &["m.c", "make"]));
+}
+
+/// A press and release at `at`.
+fn click_at(app: &mut App, at: (u16, u16)) {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    app.mouse(MouseEventKind::Down(MouseButton::Left), at.0, at.1);
+    app.mouse(MouseEventKind::Up(MouseButton::Left), at.0, at.1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_breadcrumbs_click_lists_the_siblings_and_enter_jumps() {
+    let mut e = crumb_env(FakeOptions::default()).await;
+    e.app.settings.breadcrumbs = true;
+    e.fake.respond("textDocument/documentSymbol", tree());
+    at_line(&mut e.app, 31);
+    assert!(e.app.settle(|a| outline_is(a, &["Shape", "main"])).await);
+    assert!(
+        shows(&mut e.app, &["Shape", "area"]),
+        "row: {:?}",
+        crumb_row(&mut e.app)
+    );
+    let before = cursor(&e.app);
+    let scroll = top(&e.app);
+
+    // A path crumb only focuses.
+    let term = screen(&mut e.app);
+    let (x, y) = find_cell(&term, "a.cpp").unwrap();
+    click_at(&mut e.app, (x, y));
+    assert!(e.app.palette.is_none());
+
+    // The `Shape` crumb: its siblings are `Shape` and `main`, `Shape` chosen.
+    let (x, y) = find_cell(&term, "Shape").unwrap();
+    click_at(&mut e.app, (x, y));
+    assert_eq!(e.app.palette.as_ref().unwrap().mode(), Mode::Symbols);
+    assert_eq!(
+        rows(&e.app),
+        [
+            ("Shape".to_string(), String::new()),
+            ("main".to_string(), String::new())
+        ]
+    );
+    assert_eq!(e.app.palette.as_ref().unwrap().selected, 0);
+    assert_eq!(cursor(&e.app), before, "opening doesn't move the cursor");
+    // Moving previews; Esc restores the scroll.
+    e.app.test_execute(Command::Palette(P::Next));
+    assert_eq!(cursor(&e.app), before);
+    assert!(top(&e.app) > scroll, "previewed");
+    e.app.test_execute(Command::Palette(P::Close));
+    assert_eq!(top(&e.app), scroll);
+    assert_eq!(
+        e.fake.requests("textDocument/documentSymbol").len(),
+        1,
+        "the list needs no request"
+    );
+
+    // The `area` crumb: the symbols inside `Shape` (just itself); Enter on `main` after a click on `Shape`.
+    let term = screen(&mut e.app);
+    let (x, y) = find_cell(&term, "area").unwrap();
+    click_at(&mut e.app, (x, y));
+    assert_eq!(rows(&e.app), [("area".to_string(), String::new())]);
+    e.app.test_execute(Command::Palette(P::Close));
+    let (x, y) = find_cell(&term, "Shape").unwrap();
+    click_at(&mut e.app, (x, y));
+    e.app.test_execute(Command::Palette(P::Next));
+    e.app.test_execute(Command::Palette(P::Accept));
+    assert!(e.app.palette.is_none());
+    assert_eq!(cursor(&e.app), line_start(&e.app, 90) + 4, "Enter jumps to main's name");
+    e.app.test_execute(Command::NavBack);
+    assert_eq!(cursor(&e.app), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_breadcrumbs_click_on_a_tree_sitter_crumb_lists_its_siblings() {
+    let mut e = crumb_env(FakeOptions {
+        no_symbols: true,
+        ..Default::default()
+    })
+    .await;
+    e.app.settings.breadcrumbs = true;
+    let path = e.root.join("src/lib.rs");
+    open_synced(&mut e.app, &e.fake, &path).await;
+    set_cursor(&mut e.app, RUST_SRC.find("let x").unwrap());
+    assert!(
+        e.app
+            .settle(|a| a.buffers.get(active_id(a)).unwrap().syntax.tree().is_some())
+            .await
+    );
+    let term = screen(&mut e.app);
+    let (x, y) = find_cell(&term, "impl Foo").unwrap();
+    click_at(&mut e.app, (x, y));
+    assert_eq!(
+        rows(&e.app).into_iter().map(|r| r.0).collect::<Vec<_>>(),
+        ["Foo", "impl Foo"]
+    );
+    assert_eq!(e.app.palette.as_ref().unwrap().selected, 1, "the crumb's own row");
+    e.app.test_execute(Command::Palette(P::Previous));
+    e.app.test_execute(Command::Palette(P::Accept));
+    assert_eq!(cursor(&e.app), 7, "the struct's name");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_breadcrumbs_ask_only_for_the_buffers_shown_in_groups() {
+    let mut e = crumb_env(FakeOptions::default()).await;
+    // m.c is open in a background tab of the group that ends up showing lib.rs.
+    e.app.test_execute(Command::SplitRight);
+    let (m, lib) = (e.root.join("src/m.c"), e.root.join("src/lib.rs"));
+    open_synced(&mut e.app, &e.fake, &m).await;
+    open_synced(&mut e.app, &e.fake, &lib).await;
+    assert_eq!(e.app.groups.ids().len(), 2);
+    e.fake.respond("textDocument/documentSymbol", tree());
+    e.app.settings.breadcrumbs = true;
+    let shown: Vec<_> = e
+        .app
+        .groups
+        .ids()
+        .into_iter()
+        .map(|g| e.app.groups.get(g).unwrap().active_tab().unwrap().buffer)
+        .collect();
+    assert_eq!(shown.len(), 2);
+    assert!(
+        e.app
+            .settle(|a| shown.iter().all(|b| a.breadcrumbs.test_outline(*b).is_some()))
+            .await,
+        "each shown buffer has its own outline"
+    );
+    let uris: std::collections::BTreeSet<String> = e
+        .fake
+        .requests("textDocument/documentSymbol")
+        .iter()
+        .map(|p| p["textDocument"]["uri"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(uris.len(), 2, "one per shown buffer: {uris:?}");
+    assert!(uris.iter().any(|u| u.ends_with("a.cpp")) && uris.iter().any(|u| u.ends_with("lib.rs")));
+    assert!(
+        e.fake.requests("textDocument/documentSymbol").len() == 2,
+        "the background tab's m.c isn't asked"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_breadcrumbs_a_hidden_buffer_loses_its_outline_and_asks_again_when_shown() {
+    let mut e = crumb_env(FakeOptions::default()).await;
+    e.app.settings.breadcrumbs = true;
+    e.fake.respond("textDocument/documentSymbol", tree());
+    let cpp = active_id(&e.app);
+    assert!(e.app.settle(|a| a.breadcrumbs.test_outline(cpp).is_some()).await);
+    let lib = e.root.join("src/lib.rs");
+    open_synced(&mut e.app, &e.fake, &lib).await;
+    let rs = active_id(&e.app);
+    assert!(e.app.settle(|a| a.breadcrumbs.test_outline(rs).is_some()).await);
+    assert!(
+        e.app.breadcrumbs.test_outline(cpp).is_none(),
+        "a.cpp is in a background tab: its outline is dropped"
+    );
+    e.app.test_execute(Command::PrevTab);
+    assert_eq!(active_id(&e.app), cpp);
+    assert!(e.app.settle(|a| a.breadcrumbs.test_outline(cpp).is_some()).await);
+    assert_eq!(e.fake.requests("textDocument/documentSymbol").len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_breadcrumbs_turning_the_setting_off_drops_the_row() {
+    let mut e = crumb_env(FakeOptions::default()).await;
+    e.app.settings.breadcrumbs = true;
+    e.fake.respond("textDocument/documentSymbol", tree());
+    at_line(&mut e.app, 31);
+    assert!(e.app.settle(|a| outline_is(a, &["Shape", "main"])).await);
+    assert!(
+        shows(&mut e.app, &["Shape", "area"]),
+        "row: {:?}",
+        crumb_row(&mut e.app)
+    );
+    e.app.settings.breadcrumbs = false;
+    e.app.settle(|_| true).await;
+    assert!(crumb_row(&mut e.app).is_none());
+    assert!(e.app.breadcrumbs.deadline().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lang_breadcrumbs_group_content_carves_the_row_for_the_gui() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    use crate::layout::CellRect;
+    use crate::mouse_target::{DragPoint, MouseTarget};
+    let mut e = crumb_env(FakeOptions::default()).await;
+    let id = e.app.groups.active;
+    let plain = e.app.group_content(id, 80, 20, 0).unwrap();
+    assert!(plain.breadcrumbs.is_none());
+    e.app.settings.breadcrumbs = true;
+    e.fake.respond("textDocument/documentSymbol", tree());
+    at_line(&mut e.app, 31);
+    assert!(e.app.settle(|a| outline_is(a, &["Shape", "main"])).await);
+    assert!(
+        shows(&mut e.app, &["Shape", "area"]),
+        "row: {:?}",
+        crumb_row(&mut e.app)
+    );
+    let frame = e.app.group_content(id, 80, 20, 0).unwrap();
+    let row = frame.breadcrumbs.expect("the row");
+    assert_eq!(row.row, CellRect::new(0, 0, 80, 1));
+    assert_eq!(frame.editor.y, plain.editor.y + 1, "the editor starts below it");
+    assert_eq!(frame.editor.height + 1, plain.editor.height);
+    let texts: Vec<&str> = row.view.parts.iter().map(|p| p.item.text.as_str()).collect();
+    assert_eq!(texts, ["src", "a.cpp", "Shape", "area"]);
+    assert_eq!(row.hit.symbols.iter().map(|(_, d)| *d).collect::<Vec<_>>(), [0, 1]);
+    // A click on the first symbol crumb, as jed-gui resolves it.
+    let (cell, depth) = row.hit.symbols[0];
+    let f = crate::gui_native_chrome_tests::test_frame(&mut e.app, 100, 30);
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        f.send(
+            &mut e.app,
+            kind,
+            (i32::from(cell.x), i32::from(cell.y)),
+            MouseTarget::Breadcrumbs(id, Some(depth)),
+            DragPoint::None,
+        );
+    }
+    assert_eq!(e.app.palette.as_ref().unwrap().mode(), Mode::Symbols);
+    assert_eq!(rows(&e.app).len(), 2);
 }

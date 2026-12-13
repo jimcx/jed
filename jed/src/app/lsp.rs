@@ -98,6 +98,10 @@ pub(super) enum Request {
     /// `textDocument/documentSymbol` for quick open's `@` mode (`app/symbol_pick.rs`): current
     /// while that list waits for it, whatever the cursor does.
     DocumentSymbols,
+    /// `textDocument/documentSymbol` of `buffer` for its breadcrumbs (`app/breadcrumbs.rs`): never
+    /// cancelled by the cursor or an edit (the outline is read in the current text); a newer one
+    /// for the buffer replaces it.
+    Breadcrumbs { buffer: BufferId },
     /// `workspace/symbol` for quick open's `#` mode (`app/workspace_symbol_pick.rs`): current
     /// while that mode's latest request has this `generation`; a newer one cancels it.
     WorkspaceSymbols { generation: u64 },
@@ -116,6 +120,7 @@ impl Request {
             (Request::CodeActions { purpose: a, .. }, Request::CodeActions { purpose: b, .. }) => a == b,
             (Request::SemanticTokens { buffer: a, .. }, Request::SemanticTokens { buffer: b, .. }) => a == b,
             (Request::Diagnostics { buffer: a, .. }, Request::Diagnostics { buffer: b, .. }) => a == b,
+            (Request::Breadcrumbs { buffer: a }, Request::Breadcrumbs { buffer: b }) => a == b,
             (Request::Claude { ask: a }, Request::Claude { ask: b }) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
@@ -156,6 +161,7 @@ impl App {
         self.claude_lsp_check();
         // Each turn: a document just opened (or a server just running) is due at once.
         self.check_semantic();
+        self.check_breadcrumbs();
         self.check_pull();
     }
 
@@ -466,7 +472,9 @@ impl App {
             Request::WorkspaceSymbols { generation } => return self.workspace_symbols_current(*generation),
             // Its own checks (`claude_lsp_check`): they answer the responder.
             Request::Claude { .. } => return true,
-            Request::SemanticTokens { buffer, .. } | Request::Diagnostics { buffer, .. } => {
+            Request::SemanticTokens { buffer, .. }
+            | Request::Diagnostics { buffer, .. }
+            | Request::Breadcrumbs { buffer } => {
                 return self.buffers.get(*buffer).is_some();
             }
             Request::CodeActions {
@@ -524,6 +532,9 @@ impl App {
                     if p.request == Request::DocumentSymbols {
                         self.symbols_failed();
                     }
+                    if let Request::Breadcrumbs { buffer } = p.request {
+                        self.breadcrumbs_failed(buffer, true);
+                    }
                     if let Request::Signature { generation } = p.request {
                         self.signature_failed(generation, true);
                     }
@@ -572,6 +583,7 @@ impl App {
                     Request::SemanticTokens { buffer, .. } => self.semantic_failed(*buffer),
                     Request::Diagnostics { .. } => tracing::debug!("pull diagnostics failed"),
                     Request::DocumentSymbols => self.symbols_failed(),
+                    Request::Breadcrumbs { buffer } => self.breadcrumbs_failed(*buffer, false),
                     Request::WorkspaceSymbols { generation } => self.workspace_symbols_failed(*generation),
                     Request::Signature { generation } => self.signature_failed(*generation, false),
                     Request::Claude { .. } => {}
@@ -601,6 +613,7 @@ impl App {
             Request::SemanticTokens { version, .. } => self.semantic_answer(&p, version, &value),
             Request::Diagnostics { version, trigger, .. } => self.pull_answer(&p, version, trigger, value),
             Request::DocumentSymbols => self.symbols_answer(&p, &value),
+            Request::Breadcrumbs { .. } => self.breadcrumbs_answer(&p, &value),
             Request::WorkspaceSymbols { generation } => self.workspace_symbols_answer(&p, generation, &value),
             Request::Signature { generation } => self.signature_answer(generation, &value),
             Request::Claude { .. } => {}

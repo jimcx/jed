@@ -190,6 +190,11 @@ const SETTINGS_KEYS: &[KeySchema] = &[
         "Dock each group's tab bar at the bottom of the group",
     ),
     key(
+        "breadcrumbs",
+        ValueKind::Bool,
+        "A row above each editor with the file's path and the symbols around the cursor",
+    ),
+    key(
         "touch_layout",
         ValueKind::Bool,
         "The touch layout: padded 3-row tab bars for a touch screen",

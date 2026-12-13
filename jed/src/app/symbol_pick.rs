@@ -59,6 +59,31 @@ impl App {
         (rows, hint)
     }
 
+    /// Opens the `@` list with `items` as its symbols (no request) and row `select` chosen: the
+    /// breadcrumbs' sibling picker. Moving previews, Enter jumps and Esc restores as ever.
+    pub(super) fn open_symbol_list(&mut self, items: Vec<FlatSymbol>, encoding: PosEncoding, select: Option<usize>) {
+        let Some(tab) = self.group().active_tab() else { return };
+        let scroll = (tab.view.top_line(), tab.view.top_row(), tab.view.left_col);
+        let buffer = tab.buffer;
+        self.end_symbol_pick(true);
+        self.end_workspace_pick();
+        self.symbol_pick = Some(SymbolPick {
+            buffer,
+            items: Some(items),
+            encoding,
+            unavailable: false,
+            scroll,
+        });
+        self.palette = Some(palette::Palette::new(palette::Picker::QuickOpen, "@"));
+        self.refresh_palette();
+        if let Some(i) = select
+            && let Some(p) = &mut self.palette
+        {
+            p.select(i);
+            self.preview_symbol();
+        }
+    }
+
     pub(super) fn active_buffer_id(&self) -> Option<BufferId> {
         self.group().active_tab().map(|t| t.buffer)
     }

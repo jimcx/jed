@@ -1635,8 +1635,19 @@ pub struct GroupContentFrame {
     /// The area the rows were laid out in: `editor` minus the bars.
     pub content_area: CellRect,
     pub banner: Option<crate::disk::BannerView>,
+    /// The breadcrumbs row (below the banner), placed in the content's cells.
+    pub breadcrumbs: Option<BreadcrumbsRow>,
     pub find: Option<FindView>,
     pub layout: Option<GroupLayout>,
+}
+
+/// A group's breadcrumbs row as `group_content` laid it out: the crumbs placed in cells
+/// (`breadcrumbs::layout`) and where the symbol crumbs are (cells of the content area).
+#[derive(Debug, Clone)]
+pub struct BreadcrumbsRow {
+    pub row: CellRect,
+    pub view: crate::breadcrumbs::View,
+    pub hit: crate::layout::BreadcrumbsHit,
 }
 
 /// One group `fill_popups` builds popups for: its id and what it shows. The anchors are mapped
@@ -1705,6 +1716,16 @@ impl App {
             editor.y += 1;
             editor.height -= 1;
         }
+        // The breadcrumbs row (the setting, a text tab) takes the next row (leaving one).
+        let mut breadcrumbs = None;
+        if self.breadcrumbs_shown(group) && editor.height >= 2 {
+            let row: CellRect = Rect { height: 1, ..editor }.into();
+            let view = crate::breadcrumbs::layout(self.group_crumbs(group), cols);
+            let hit = view.hit(row);
+            breadcrumbs = Some(BreadcrumbsRow { row, view, hit });
+            editor.y += 1;
+            editor.height -= 1;
+        }
         // The find widget over the active editor group: over a diff's top rows (no pad), or
         // above the text, which starts under it.
         let active = !crate::group::is_terminal_group(group) && group == self.groups.active;
@@ -1764,6 +1785,7 @@ impl App {
             editor: editor.into(),
             content_area: content_area.into(),
             banner,
+            breadcrumbs,
             find,
             layout,
         })

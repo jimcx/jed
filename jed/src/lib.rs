@@ -13,6 +13,7 @@ mod blame;
 #[cfg(test)]
 mod blame_stream_tests;
 mod brackets;
+mod breadcrumbs;
 mod buffer;
 mod bundle;
 mod canvas;
@@ -1076,7 +1077,7 @@ pub mod gui {
     }
     pub use crate::app::MarkdownView;
     pub use crate::app::{
-        ActivityItem, App, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent,
+        ActivityItem, App, BreadcrumbsRow, Deadline, Drag, EditorGrid, EditorPopups, EventSource, Focus, GroupContent,
         GroupContentFrame, GroupHits, GroupLayout, GroupLayouts, GroupRows, HoverPop, ListPop, ListSurface, Mode,
         PanelPoint, PeekPop, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools, TabTipPop, Wake,
     };
@@ -1103,7 +1104,7 @@ pub mod gui {
         ACTIVITY_WIDTH, CellPos, CellRect, DiffHit, HexHit, ListHit, MIN_EDITOR_HEIGHT, MIN_EDITOR_WIDTH,
         MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, PanelTab, ScrollTarget, SidePanel,
     };
-    pub use crate::layout::{BarHit, DividerId, DropSide, GroupId, NodeView, SplitDir};
+    pub use crate::layout::{BarHit, BreadcrumbsHit, DividerId, DropSide, GroupId, NodeView, SplitDir};
     pub use crate::mouse_target::*;
     pub use crate::overlay_rows::{
         CheatColumn, CheatLine, CheatView, KeysPane, KeysRowView, LabelRun, PALETTE_ROWS, PaletteRowView, PaletteView,

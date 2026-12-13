@@ -3,6 +3,7 @@
 mod backup;
 mod blame;
 mod branch_history;
+mod breadcrumbs;
 mod cheatsheet;
 mod claude;
 mod claude_log;
@@ -85,9 +86,9 @@ mod workspace_search;
 mod workspace_symbol_pick;
 
 pub use gui::{
-    ActivityItem, Deadline, EditorGrid, EventSource, GroupContent, GroupContentFrame, GroupHits, GroupLayout,
-    GroupLayouts, GroupRows, MarkdownView, PanelPoint, PopupArea, SideBar, SideExplorer, SidePoint, SideScm, SideTools,
-    Wake, WindowRequest, WindowRoots,
+    ActivityItem, BreadcrumbsRow, Deadline, EditorGrid, EventSource, GroupContent, GroupContentFrame, GroupHits,
+    GroupLayout, GroupLayouts, GroupRows, MarkdownView, PanelPoint, PopupArea, SideBar, SideExplorer, SidePoint,
+    SideScm, SideTools, Wake, WindowRequest, WindowRoots,
 };
 pub use gui_popups::{EditorPopups, HoverPop, ListPop, PeekPop, TabTipPop};
 pub use mode::Mode;
@@ -183,6 +184,8 @@ enum Timer {
     Bulb,
     /// A buffer's semantic tokens are due (`app::semantic::DELAY` after its last edit).
     Semantic,
+    /// A buffer's breadcrumbs outline is due (`app::breadcrumbs::DELAY` after its last edit).
+    Breadcrumbs,
     /// A buffer's pull diagnostics are due (`app::diagnostics_pull::DELAY` after its last edit).
     PullDiagnostics,
     /// Edited buffers' gutter markers are due (`quick_diff::DELAY`).
@@ -525,6 +528,8 @@ pub struct App {
     pub context_menu: Option<crate::context_menu::ContextMenu>,
     /// Semantic tokens per buffer: result ids, raw arrays and the debounce (`app::semantic`).
     semantic: semantic::State,
+    /// The row above each editor: outlines per buffer and the debounce (`app::breadcrumbs`).
+    pub(crate) breadcrumbs: breadcrumbs::State,
     /// Pull diagnostics per buffer: result ids and the debounce (`app::diagnostics_pull`).
     pull: diagnostics_pull::State,
     /// The Locations list (go to definition's places), while there is one.
@@ -791,6 +796,7 @@ impl App {
             code_actions: Default::default(),
             context_menu: None,
             semantic: Default::default(),
+            breadcrumbs: Default::default(),
             pull: Default::default(),
             locations: None,
             locations_generation: 0,
@@ -1101,6 +1107,7 @@ impl App {
             (self.completion.deadline(), Timer::Completion),
             (self.code_actions.deadline(), Timer::Bulb),
             (self.semantic.deadline(), Timer::Semantic),
+            (self.breadcrumbs.deadline(), Timer::Breadcrumbs),
             (self.pull.deadline(), Timer::PullDiagnostics),
             (self.quick_diff.deadline(), Timer::QuickDiff),
             (self.spell.deadline(), Timer::Spell),
@@ -1146,6 +1153,7 @@ impl App {
             Timer::Completion => self.completion_tick(Instant::now()),
             Timer::Bulb => self.bulb_tick(Instant::now()),
             Timer::Semantic => self.semantic_tick(Instant::now()),
+            Timer::Breadcrumbs => self.breadcrumbs_tick(Instant::now()),
             Timer::PullDiagnostics => self.pull_tick(Instant::now()),
             Timer::QuickDiff => self.sync_quick_diff(),
             Timer::Spell => self.sync_spell(),
@@ -1414,6 +1422,7 @@ impl App {
         self.check_hover();
         self.check_code_actions();
         self.check_semantic();
+        self.check_breadcrumbs();
         self.check_pull();
         self.check_peek();
         self.sync_terminal_focus();
@@ -2125,6 +2134,7 @@ impl App {
         self.check_hover();
         self.check_code_actions();
         self.check_semantic();
+        self.check_breadcrumbs();
         self.check_pull();
         self.check_peek();
         self.sync_terminal_focus();
@@ -2434,6 +2444,7 @@ impl App {
                     lsp::Request::ResolveAction => "resolve action",
                     lsp::Request::ExecuteCommand { .. } => "execute command",
                     lsp::Request::DocumentSymbols => "document symbols",
+                    lsp::Request::Breadcrumbs { .. } => "breadcrumbs",
                     lsp::Request::WorkspaceSymbols { .. } => "workspace symbols",
                     lsp::Request::Signature { .. } => "signature help",
                     lsp::Request::Claude { .. } => "claude query",
