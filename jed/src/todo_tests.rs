@@ -10460,8 +10460,8 @@ mod file_info_tab_menu {
         right_click_tab_w(app, i, 100)
     }
 
-    /// The tab menu's rows above its file items: Close, Close Others, Close All, a separator.
-    const CLOSE_ROWS: u16 = 4;
+    /// The tab menu's rows above its file items: Close, Close Others, Close All, Close Saved, a separator.
+    const CLOSE_ROWS: u16 = 5;
 
     /// Left-clicks the tab menu's file item row `i` (the separator counts), below the close rows.
     fn click_row(app: &mut App, i: u16) {
@@ -10529,9 +10529,9 @@ mod file_info_tab_menu {
     async fn file_info_tab_menu_reveal_runs_the_command_and_closes_the_menu() {
         let (_d, _root, _o, mut app) = setup();
         right_click_tab(&mut app, 0);
-        // Sixth item (third file item) by keys; the real file manager is skipped in tests
+        // Seventh item (third file item) by keys; the real file manager is skipped in tests
         // (`JED_TEST_REVEAL`), and its failure message is `side.rs`'s `RevealFailed` test.
-        for _ in 0..5 {
+        for _ in 0..6 {
             app.press(K::Down, M::NONE);
         }
         assert_eq!(
@@ -10917,13 +10917,13 @@ mod file_info_editor_menu {
         assert!(!under(&mut app).contains("outside.txt"));
         // Right-click a tab: the menu; the two copies reach the clipboard.
         let (x, y) = tab(0);
-        // (Its path items come after Close, Close Others, Close All and a separator.)
+        // (Its path items come after Close, Close Others, Close All, Close Saved and a separator.)
         app.mouse(MouseEventKind::Down(MouseButton::Right), x, y);
         assert!(app.context_menu.is_some());
-        click_row(&mut app, 4);
+        click_row(&mut app, 5);
         assert_eq!(app.clipboard.read().unwrap(), "src/a.rs");
         app.mouse(MouseEventKind::Down(MouseButton::Right), x, y);
-        click_row(&mut app, 5);
+        click_row(&mut app, 6);
         assert_eq!(app.clipboard.read().unwrap(), root.join("src/a.rs").to_string_lossy());
         // Right-click in the editor: the same menu, selection kept; Escape / a click outside dismiss.
         select_range(&mut app, 1, 8);
@@ -16080,5 +16080,122 @@ mod search_history {
         assert!(!app.find.visible, "Esc in the editor closed the widget");
         assert_eq!(front(&app).as_deref(), Some("delta"), "closing from the editor");
         assert_eq!(app.find.history.entries(), ["delta", "alpha", "beta", "gamma"]);
+    }
+}
+mod close_tabs_nth {
+    //! Close Saved (keeps the unsaved tabs, never asks) and go to the Nth tab of the group
+    //! (9 = the last; past the end does nothing).
+    use std::fs;
+
+    use crate::app::App;
+    use crate::buffer::Buffer;
+    use crate::command::Command;
+    use crate::workspace::trust::TrustStore;
+    use crate::workspace::{self, Workspace};
+
+    /// An app with `a.txt`..: one tab per name, the ones in `dirty` unsaved; the last is active.
+    fn open_files(files: &[&str], dirty: &[usize]) -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = workspace::normalize(dir.path());
+        let (root, state) = (base.join("proj"), base.join("state"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        let trust = TrustStore::load(state.join("trust.toml"));
+        let mut app = App::new(Workspace::load(root.clone()), trust, None, true);
+        app.test_start();
+        for file in files {
+            fs::write(root.join(file), "x\n").unwrap();
+            app.test_open(Buffer::open(&root.join(file)).unwrap());
+        }
+        for &i in dirty {
+            app.group_mut().active = i;
+            app.type_text("1");
+        }
+        app.group_mut().active = files.len() - 1;
+        (dir, app)
+    }
+
+    fn names(app: &App) -> Vec<String> {
+        app.group()
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                Some(
+                    app.buffers
+                        .get(t.buffer()?)?
+                        .path
+                        .file_name()?
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn close_saved_keeps_the_unsaved_tabs_and_asks_nothing() {
+        let (_dir, mut app) = open_files(&["a.txt", "b.txt", "c.txt", "d.txt"], &[0, 2]);
+        app.test_execute(Command::CloseSavedTabs);
+        assert!(app.prompt.is_none());
+        assert_eq!(names(&app), ["a.txt", "c.txt"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn close_saved_with_only_saved_tabs_empties_the_group() {
+        let (_dir, mut app) = open_files(&["a.txt", "b.txt"], &[]);
+        app.test_execute(Command::CloseSavedTabs);
+        assert!(app.prompt.is_none());
+        assert!(names(&app).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_tab_goes_to_the_nth_tab_and_nine_to_the_last() {
+        let (_dir, mut app) = open_files(&["a.txt", "b.txt", "c.txt"], &[]);
+        app.test_execute(Command::OpenTab(2));
+        assert_eq!(app.group().active, 1);
+        app.test_execute(Command::OpenTab(1));
+        assert_eq!(app.group().active, 0);
+        app.test_execute(Command::OpenTab(9));
+        assert_eq!(app.group().active, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_tab_past_the_end_does_nothing() {
+        let (_dir, mut app) = open_files(&["a.txt", "b.txt"], &[]);
+        app.test_execute(Command::OpenTab(1));
+        app.test_execute(Command::OpenTab(5));
+        assert_eq!(app.group().active, 0);
+        app.test_execute(Command::OpenTab(0));
+        assert_eq!(app.group().active, 0);
+        assert_eq!(names(&app), ["a.txt", "b.txt"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn close_saved_keeps_a_dirty_buffer_shown_in_another_group() {
+        let (_dir, mut app) = open_files(&["a.txt", "b.txt"], &[1]);
+        app.test_execute(Command::SplitRight);
+        app.test_execute(Command::FocusGroup(1));
+        let first = app.groups.active;
+        let b = app.group().tabs[1].buffer().unwrap();
+        assert_eq!(app.groups.tabs_showing(b), 2, "the split shows b.txt in both groups");
+        app.test_execute(Command::CloseSavedTabs);
+        assert!(app.prompt.is_none());
+        // b.txt is unsaved, so it stays here (and there); the first group is still the active one.
+        assert_eq!(app.groups.active, first, "the first group was not emptied and closed");
+        assert_eq!(names(&app), ["b.txt"]);
+        assert_eq!(app.groups.tabs_showing(b), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn close_saved_closes_a_diff_tab_as_close_all_does() {
+        let (_dir, mut app) = open_files(&["a.txt", "b.txt"], &[0]);
+        app.group_mut().active = 1;
+        app.test_execute(Command::CompareWithSaved);
+        let before = app.group().tabs.len();
+        assert_eq!(before, 3);
+        app.test_execute(Command::CloseSavedTabs);
+        assert!(app.prompt.is_none());
+        assert_eq!(names(&app), ["a.txt"]);
+        assert_eq!(app.group().tabs.len(), 1);
     }
 }

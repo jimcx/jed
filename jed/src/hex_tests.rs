@@ -503,6 +503,8 @@ async fn hex_editor_commands_leave_the_bytes_alone() {
                 | Command::CloseTab
                 | Command::CloseOtherTabs
                 | Command::CloseAllTabs
+                | Command::CloseSavedTabs
+                | Command::OpenTab(_)
                 | Command::NextTab
                 | Command::PrevTab
                 | Command::MoveTabToNextGroup

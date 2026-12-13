@@ -1783,6 +1783,8 @@ async fn milestone_10_editor_commands_on_a_diff_tab_do_nothing() {
                 | Command::CloseTab
                 | Command::CloseOtherTabs
                 | Command::CloseAllTabs
+                | Command::CloseSavedTabs
+                | Command::OpenTab(_)
                 | Command::NextTab
                 | Command::PrevTab
                 // They move the tab itself (`todo_tests::move_tabs`).

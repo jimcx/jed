@@ -581,6 +581,7 @@ Review a Gitea, GitHub or GitLab merge request (MR) on its checked-out branch (t
 | Search in workspace | Cmd+Shift+F | Ctrl+Shift+F |
 | Split editor right / down | Cmd+\ / Cmd+Alt+\ | Ctrl+\ / Ctrl+Alt+\ |
 | Focus group 1–8 | Cmd+1–8 | Ctrl+1–8 |
+| Go to tab 1–8 in the group / the last tab | Ctrl+1–8 / Ctrl+9 | Alt+1–8 / Alt+9 |
 | Move editor into next / previous group | Ctrl+Cmd+Right / Left | Ctrl+Alt+Right / Left |
 | Move editor left / right (in its group) | Cmd+Shift+PageUp / PageDown | Ctrl+Shift+PageUp / PageDown |
 | Find / replace | Cmd+F / Cmd+Alt+F | Ctrl+F / Ctrl+H |
@@ -717,7 +718,6 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - **Block comment and bracket jumps** (`block_comment_bracket`): toggle block comments per selection, and go to / select a bracket — [tasks/block_comment_bracket.md](tasks/block_comment_bracket.md)
 - **Bug reporter** (`bug_report`): write a self-contained bug report with app state — [tasks/bug_report.md](tasks/bug_report.md)
 - **Change End of Line Sequence** (`change_eol`): change a buffer's line endings to LF or CRLF — [tasks/change_eol.md](tasks/change_eol.md)
-- **Close tabs and go to the Nth tab** (`close_tabs_nth`): close all / others / saved tabs, and go to the Nth tab in a group — [tasks/close_tabs_nth.md](tasks/close_tabs_nth.md)
 - **Expand / shrink selection** (`expand_shrink_selection`): grow / shrink each selection to enclosing syntax nodes — [tasks/expand_shrink_selection.md](tasks/expand_shrink_selection.md)
 - **Feature-based end-to-end test files** (`feature_test_files`): reorganize milestone test files into per-feature files — [tasks/feature_test_files.md](tasks/feature_test_files.md)
 - **Finding merge requests** (`review_find_mr`): the Code Review panel finds a fork's merge request on the upstream repository, shows a branch's merged or closed merge request, and maps an SSH host alias to its forge — [tasks/review_find_mr.md](tasks/review_find_mr.md)
@@ -748,6 +748,7 @@ A task that adds a Cmd binding also updates `docs/terminals/` (the `terminal_doc
 - ✅ **CI** (`ci`): CI on GitHub Actions (Linux and macOS): fmt, clippy, build, test, and release tarballs — [tasks/ci.md](tasks/ci.md)
 - ✅ **Claude Code integration** (`claude_ide`): `claude` in a jed shell sees the active file, recent shell commands and output, the environment and the open merge request's review threads (queuing replies and resolves as drafts for the user to submit), via a Claude Code plugin (stdio MCP server + hooks) found by `$JED_IPC` with no state files; MCP traffic logged in the Tools view — [tasks/claude_ide.md](tasks/claude_ide.md)
 - ✅ **Clear terminal scrollback** (`clear_scrollback`): clear a shell / task tab's scrollback and screen, back to the last shell prompt mark when the integration is installed — [tasks/clear_scrollback.md](tasks/clear_scrollback.md)
+- ✅ **Close tabs and go to the Nth tab** (`close_tabs_nth`): close all / others / saved tabs, and go to the Nth tab in a group — [tasks/close_tabs_nth.md](tasks/close_tabs_nth.md)
 - ✅ **Code review** (`mr_review`): review a Gitea, GitHub or GitLab merge request in jed — changed files, inline diffs with language server navigation, comments, drafts and suggestions — [tasks/mr_review.md](tasks/mr_review.md)
 - ✅ **Code review conversation** (`review_conversation`): a merge request's description and comments in full in a conversation tab, times on every comment, merge request comments posted / edited / deleted, and Submit Review's overall summary — [tasks/review_conversation.md](tasks/review_conversation.md)
 - ✅ **Code review fixes** (`review_fixes`): the Code Review panel lists only the merge request's files, FILES collapses, shows who approved, opens threads out of their file's context in a thread tab, and places threads on a branch behind the merge request — [tasks/review_fixes.md](tasks/review_fixes.md)

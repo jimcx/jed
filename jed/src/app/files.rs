@@ -556,6 +556,26 @@ impl App {
         self.close_next_queued();
     }
 
+    /// Close Saved in `group`: closes every tab that closes without asking; a tab whose
+    /// buffer is unsaved stays (also when another group shows it too). Never prompts.
+    pub(super) fn close_saved_tabs(&mut self, group: GroupId) {
+        self.close_queue.clear();
+        let Some(n) = self.any_group(group).map(|g| g.tabs.len()) else {
+            return;
+        };
+        for i in (0..n).rev() {
+            let Some(tab) = self.any_group(group).and_then(|g| g.tabs.get(i)) else {
+                continue;
+            };
+            if !tab
+                .buffer()
+                .is_some_and(|id| self.buffers.get(id).is_some_and(Buffer::is_dirty))
+            {
+                self.discard_tab(group, i);
+            }
+        }
+    }
+
     /// The next of Close Others / Close All's unsaved tabs: closes it, or asks about it.
     pub(super) fn close_next_queued(&mut self) {
         while self.prompt.is_none()

@@ -619,6 +619,16 @@ fn defaults(platform: Platform) -> Vec<Binding> {
         (KeyCode::Char('6'), cmd, Command::FocusGroup(6)),
         (KeyCode::Char('7'), cmd, Command::FocusGroup(7)),
         (KeyCode::Char('8'), cmd, Command::FocusGroup(8)),
+        // Go to the Nth tab of the group (9 = the last): Ctrl on macOS, Alt elsewhere, as in VS Code.
+        (KeyCode::Char('1'), if mac { ctrl } else { alt }, Command::OpenTab(1)),
+        (KeyCode::Char('2'), if mac { ctrl } else { alt }, Command::OpenTab(2)),
+        (KeyCode::Char('3'), if mac { ctrl } else { alt }, Command::OpenTab(3)),
+        (KeyCode::Char('4'), if mac { ctrl } else { alt }, Command::OpenTab(4)),
+        (KeyCode::Char('5'), if mac { ctrl } else { alt }, Command::OpenTab(5)),
+        (KeyCode::Char('6'), if mac { ctrl } else { alt }, Command::OpenTab(6)),
+        (KeyCode::Char('7'), if mac { ctrl } else { alt }, Command::OpenTab(7)),
+        (KeyCode::Char('8'), if mac { ctrl } else { alt }, Command::OpenTab(8)),
+        (KeyCode::Char('9'), if mac { ctrl } else { alt }, Command::OpenTab(9)),
         // VS Code's Focus Previous / Next Editor Group: Ctrl+Shift+, / . (terminals report the
         // shifted keys as `<` / `>`, normalised in `KeyCombo::from_event`; Ctrl, so no Cmd keys).
         (KeyCode::Char(','), ctrl | shift, Command::FocusPreviousGroup),

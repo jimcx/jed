@@ -143,6 +143,11 @@ pub enum Command {
     /// "View: Close All Editors in Group": every tab of the active group (the tab context menu's
     /// Close All); unsaved files are asked about one by one.
     CloseAllTabs,
+    /// "View: Close Saved Editors in Group": every tab of the active group but those showing an
+    /// unsaved buffer (diff, hex and shell tabs close too, as in Close All); never asks.
+    CloseSavedTabs,
+    /// Go to the Nth tab of the active group (1..=9; 9 = the last).
+    OpenTab(u8),
     ReopenClosedTab,
     NextTab,
     PrevTab,
@@ -1243,6 +1248,7 @@ impl Command {
             Command::CloseTab,
             Command::CloseOtherTabs,
             Command::CloseAllTabs,
+            Command::CloseSavedTabs,
             Command::ReopenClosedTab,
             Command::NextTab,
             Command::PrevTab,
@@ -1250,6 +1256,7 @@ impl Command {
             Command::FocusExplorer,
         ]);
         all.extend((1..=PALETTE_GROUPS).map(Command::FocusGroup));
+        all.extend((1..=9).map(Command::OpenTab));
         all.extend((1..=TERMINAL_GROUPS).map(Command::FocusTerminal));
         all.extend([
             Command::FocusNextGroup,
@@ -1490,6 +1497,8 @@ impl Command {
             Command::CloseTab => "tab.close".into(),
             Command::CloseOtherTabs => "tab.closeOthers".into(),
             Command::CloseAllTabs => "tab.closeAll".into(),
+            Command::CloseSavedTabs => "tab.closeSaved".into(),
+            Command::OpenTab(n) => format!("tab.open{n}"),
             Command::ReopenClosedTab => "tab.reopenClosed".into(),
             Command::NextTab => "tab.next".into(),
             Command::PrevTab => "tab.previous".into(),
@@ -1997,6 +2006,9 @@ impl Command {
             Command::CloseTab => "View: Close Editor",
             Command::CloseOtherTabs => "View: Close Other Editors in Group",
             Command::CloseAllTabs => "View: Close All Editors in Group",
+            Command::CloseSavedTabs => "View: Close Saved Editors in Group",
+            Command::OpenTab(9) => "View: Open Last Editor in Group",
+            Command::OpenTab(n) => return format!("View: Open Editor at Index {n}"),
             Command::ReopenClosedTab => "View: Reopen Closed Editor",
             Command::NextTab => "View: Open Next Editor",
             Command::PrevTab => "View: Open Previous Editor",
@@ -2425,6 +2437,8 @@ mod tests {
             Command::CloseTab => 17,
             Command::CloseOtherTabs => 195,
             Command::CloseAllTabs => 196,
+            Command::CloseSavedTabs => 199,
+            Command::OpenTab(_) => 200,
             Command::ReopenClosedTab => 142,
             Command::NextTab => 18,
             Command::PrevTab => 19,

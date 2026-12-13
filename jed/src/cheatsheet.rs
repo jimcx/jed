@@ -170,6 +170,8 @@ fn groups() -> Vec<(&'static str, Vec<Command>)> {
                 Command::FocusGroup(6),
                 Command::FocusGroup(7),
                 Command::FocusGroup(8),
+                Command::OpenTab(1),
+                Command::OpenTab(9),
                 Command::FocusNextGroup,
                 Command::FocusPreviousGroup,
                 Command::SplitRight,

@@ -202,6 +202,7 @@ pub fn menu_for(target: MenuTarget) -> Vec<MenuItem> {
             MenuItem::new("Close", Command::CloseTab),
             MenuItem::new("Close Others", Command::CloseOtherTabs),
             MenuItem::new("Close All", Command::CloseAllTabs),
+            MenuItem::new("Close Saved", Command::CloseSavedTabs),
             MenuItem::Separator,
         ],
         _ => Vec::new(),
@@ -392,13 +393,18 @@ mod tests {
     #[test]
     fn tab_menu_is_the_close_items_then_the_editor_menu() {
         let tab = menu_for(MenuTarget::Tab { has_file: true });
-        let close: Vec<_> = tab.iter().take(3).filter_map(MenuItem::runnable).collect();
+        let close: Vec<_> = tab.iter().take(4).filter_map(MenuItem::runnable).collect();
         assert_eq!(
             close,
-            [Command::CloseTab, Command::CloseOtherTabs, Command::CloseAllTabs]
+            [
+                Command::CloseTab,
+                Command::CloseOtherTabs,
+                Command::CloseAllTabs,
+                Command::CloseSavedTabs
+            ]
         );
-        assert_eq!(tab[3], MenuItem::Separator);
-        assert_eq!(tab[4..], menu_for(MenuTarget::Editor { has_file: true }));
+        assert_eq!(tab[4], MenuItem::Separator);
+        assert_eq!(tab[5..], menu_for(MenuTarget::Editor { has_file: true }));
     }
 
     #[test]

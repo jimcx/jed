@@ -1674,6 +1674,18 @@ impl App {
                 self.close_tabs(g, Some(i))
             }
             Command::CloseAllTabs => self.close_tabs(self.tab_groups().active, None),
+            Command::CloseSavedTabs => self.close_saved_tabs(self.tab_groups().active),
+            Command::OpenTab(n) => {
+                let len = self.tab_groups().active_group().tabs.len();
+                let index = if n == 9 {
+                    len.checked_sub(1)
+                } else {
+                    usize::from(n).checked_sub(1)
+                };
+                if let Some(index) = index {
+                    self.activate_tab(index);
+                }
+            }
             Command::ReopenClosedTab => self.reopen_closed_tab(),
             Command::NextTab => self.cycle_tab(1),
             Command::PrevTab => self.cycle_tab(-1),
