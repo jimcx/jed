@@ -1,15 +1,16 @@
-//! Image viewer (image_viewer-a): an image file opened from the explorer, quick open, a location
-//! or back / forward shows in a read-only image tab (sniffed by its bytes, whatever its name)
-//! with `W × H`, the format, the file size and the zoom in the status bar; a file that claims a
-//! format but doesn't decode opens as hex with a notice; one past the limits says "image too
-//! large"; `Command::all()` edits nothing there; the zoom commands and the arrows change the
-//! status bar and the pan; a change on disk reloads the picture and a deleted file is marked;
-//! Split Right shares the frame; a session restores path and zoom (a vanished file is dropped,
-//! one that no longer decodes opens as hex); Reopen as Hex / as Image; the half blocks drawn
-//! (transparent pixels over the checkerboard). The core's unit tests are in `image_tab.rs`, the
-//! half-block downscale's in `ui/image.rs`. image_viewer-b adds the kitty path forced on: one
-//! transmission, placeholders with the id colour, nothing re-sent unchanged, re-sent on zoom or
-//! cell size, deleted on close, covered by a popup; the bytes' tests are in `ui/kitty.rs`.
+//! Image viewer (image_viewer-a): an image file opened from the explorer, quick open, a location or
+//! back / forward shows in a read-only image tab (sniffed by its bytes, whatever its name) with
+//! `W × H`, the format, the file size and the zoom in the status bar; a file that claims a format but
+//! doesn't decode opens as hex with a notice; one past the limits says "image too large";
+//! `Command::all()` edits nothing there; Copy copies the path and Cut does nothing; the zoom
+//! commands and the arrows change the status bar and the pan; a change on disk reloads the picture
+//! and a deleted file is marked; Split Right shares the frame; a session restores path and zoom (a
+//! vanished file is dropped, one that no longer decodes opens as hex); Reopen as Hex / as Image;
+//! the half blocks drawn (transparent pixels over the checkerboard). The core's unit tests are in
+//! `image_tab.rs`, the half-block downscale's in `ui/image.rs`. image_viewer-b adds the kitty path
+//! forced on: one transmission, placeholders with the id colour, nothing re-sent unchanged, re-sent
+//! on zoom or cell size, deleted on close, covered by a popup; the bytes' tests are in
+//! `ui/kitty.rs`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -243,6 +244,22 @@ async fn image_viewer_editor_commands_on_an_image_tab_do_nothing() {
     app.handle_test_event(crossterm::event::Event::Paste("pasted".into()));
     assert_eq!(fs::read(&path).unwrap(), before, "the file untouched");
     assert!(app.buffers.iter().all(|(_, b)| !b.is_dirty()));
+    assert!(app.active_image().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_viewer_copy_copies_the_path_and_cut_does_nothing() {
+    let (_d, root, _s, mut app) = image_app(false).await;
+    let path = root.join("red.png");
+    let before = fs::read(&path).unwrap();
+    open_image(&mut app, &path).await;
+    app.test_execute(Command::Copy);
+    let copied = path.display().to_string();
+    assert_eq!(app.clipboard.read().unwrap(), copied);
+    app.test_execute(Command::Cut);
+    assert_eq!(app.clipboard.read().unwrap(), copied, "cut copied nothing else");
+    assert_eq!(fs::read(&path).unwrap(), before, "the file untouched");
+    assert!(app.group().find_image(&path).is_some(), "the tab still open");
     assert!(app.active_image().is_some());
 }
 
