@@ -8331,9 +8331,11 @@ fn gui_image_viewer_converts_each_frame_once(cx: &mut TestAppContext) {
         Some(first),
         "zooming reuses the conversion"
     );
-    // The tab's closing drops it.
+    // The tab's closing drops it, a few layout passes later: ask for each one, as a pump with
+    // nothing to redraw lays out nothing.
     run(&root, &mut cx, Command::CloseTab);
     for _ in 0..4 {
+        root.update(&mut cx, |_, cx| cx.notify());
         pump_and_paint(&root, &mut cx);
     }
     assert_eq!(image_render_id(&root, &cx, g), None);
