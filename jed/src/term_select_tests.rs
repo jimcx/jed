@@ -6,7 +6,8 @@
 //! (`term_select_keep_*`: scrolled up with it, clamped / dropped at the scrollback cap, cleared
 //! when output rewrites its rows, the anchor followed mid-drag) while a resize and Clear clear it;
 //! a program that asked for the mouse still gets every event and nothing is selected, scrolled
-//! back too. The copy's normalisation and windowing are `tasks::select`'s unit tests.
+//! back too. A focused terminal is what is copied whatever tab the editor above shows
+//! (`term_select_copy_over_editor_tabs`). The copy's normalisation and windowing are `tasks::select`'s unit tests.
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::Terminal;
@@ -1328,4 +1329,102 @@ async fn term_select_resize_mid_drag_shell() {
 #[tokio::test(flavor = "multi_thread")]
 async fn term_select_resize_mid_drag_task() {
     resize_mid_drag(true).await;
+}
+
+/// With a terminal focused (the terminal area's shell, a task in the panel), copy takes its
+/// selection, or with none leaves the clipboard alone, on both platforms' keymaps and whichever kind
+/// of editor tab is active: most kinds have a copy of their own. One case per `group::Tab` variant.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_select_copy_over_editor_tabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, state) = crate::milestone12_tests::dirs(&dir);
+    std::fs::write(root.join("bytes.bin"), b"\0\x01\x02\xff").unwrap();
+    std::fs::write(root.join("notes.md"), "# Notes\n").unwrap();
+    image::RgbaImage::new(2, 2).save(root.join("dot.png")).unwrap();
+    let tasks = "[tasks.select]\ncommand = '''printf 'alpha\\n'; sleep 60'''\n";
+    let mut app = crate::milestone12_tests::open_app(&root, &state, Some(tasks));
+    app.tasks.shell = jterm::testing::fake_shell();
+    drop(draw(&mut app, 100, 60));
+    let task = app.run_task("select").unwrap();
+    app.test_execute(Command::NewShell);
+    // The task's run, else the terminal area's shell.
+    fn run(a: &App, task: Option<RunId>) -> &crate::tasks::Run {
+        match task {
+            Some(id) => a.tasks.get(id).unwrap(),
+            None => &a.terminals.active_group().active_shell().expect("a shell").run,
+        }
+    }
+    let text = |a: &App, task| run(a, task).screen().screen().contents();
+    assert!(app.settle(|a| !text(a, None).trim().is_empty()).await, "the prompt");
+    assert!(run(&app, None).write(b"printf 'alpha\\n'\n"));
+    for t in [None, Some(task)] {
+        assert!(
+            app.settle(|a| text(a, t).lines().any(|l| l.trim_end() == "alpha"))
+                .await,
+            "the command printed its line:\n{}",
+            text(&app, t)
+        );
+    }
+
+    for kind in ["text", "diff", "hex", "markdown", "image", "shell"] {
+        match kind {
+            "text" => app.test_open_file(root.join("notes.md")),
+            "diff" => app.open_diff(root.join("notes.md"), crate::diff_view::Pair::SAVED),
+            "hex" => app.test_open_file(root.join("bytes.bin")),
+            "markdown" => {
+                app.test_open_file(root.join("notes.md"));
+                assert!(app.settle(|a| a.active_buffer().is_some()).await, "notes.md is active");
+                app.test_execute(Command::OpenMarkdownPreview);
+                if app.active_markdown().is_none() {
+                    app.test_execute(Command::FocusNextGroup);
+                }
+            }
+            "image" => app.test_open_file(root.join("dot.png")),
+            _ => app.new_shell_in_editor(),
+        }
+        let shown = app
+            .settle(|a| match kind {
+                "text" => a.active_buffer().is_some(),
+                "diff" => a.group().active_diff().is_some(),
+                "hex" => a.active_hex().is_some(),
+                "markdown" => a.active_markdown().is_some(),
+                "image" => a.active_image().is_some(),
+                _ => a.group().active_shell().is_some(),
+            })
+            .await;
+        assert!(shown, "the {kind} tab is active");
+
+        for (platform, t) in [
+            (Platform::MacOs, None),
+            (Platform::MacOs, Some(task)),
+            (Platform::Linux, None),
+            (Platform::Linux, Some(task)),
+        ] {
+            let case = format!("{kind} tab, {platform:?}, task: {}", t.is_some());
+            app.keymap = Keymap::default_for(platform);
+            drop(draw(&mut app, 100, 60));
+            let row = row_of(&text(&app, t), "alpha");
+            let (area, focus) = match t {
+                Some(_) => (layout::task_area(app.hits.regions.panel.unwrap()), Focus::Panel),
+                None => (app.hits.group(app.terminals.active).unwrap().editor, Focus::Terminal),
+            };
+            drag(&mut app, area, (row, 0), (row, 5));
+            assert_eq!(app.ui.focus, focus, "{case}: the press focused the terminal");
+            keep_clipboard(&mut app);
+            press_terminal_copy(&mut app);
+            assert_eq!(app.clipboard.read().unwrap(), "alpha", "{case}");
+
+            // Nothing selected: the editor tab's own copy doesn't stand in. (Clicked away from the
+            // drag's start, where it would be a double-click.)
+            click(&mut app, area.x + 20, area.y + row);
+            assert_eq!(
+                run(&app, t).copy_selection(),
+                None,
+                "{case}: a click clears the selection"
+            );
+            keep_clipboard(&mut app);
+            app.test_execute(Command::Copy);
+            assert_eq!(app.clipboard.read().unwrap(), "keep", "{case}: no selection");
+        }
+    }
 }

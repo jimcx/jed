@@ -1973,20 +1973,21 @@ impl App {
         tracing::debug!(elapsed_us = t.elapsed().as_micros() as u64);
     }
 
-    /// Copies (or cuts) the active view's selections to the clipboard.
+    /// Copies (or cuts) the active view's selections to the clipboard: a focused terminal's first,
+    /// as the diff, hex, preview and image copies look at the active editor tab, not the focus.
     fn copy(&mut self, cut: bool) {
-        if self.composer_copy(cut) || self.diff_copy(cut) {
-            return;
-        }
-        if !cut && (self.hex_copy() || self.markdown_copy() || self.image_copy()) {
-            return;
-        }
         if !cut && self.terminal_copy() {
             return;
         }
         // Over a terminal with nothing selected (Ctrl+Shift+C on Linux), copy nothing rather
-        // than the editor's selection behind a focused task.
+        // than what the editor tab behind it would.
         if matches!(self.context(), Context::Shell | Context::Task) {
+            return;
+        }
+        if self.composer_copy(cut) || self.diff_copy(cut) {
+            return;
+        }
+        if !cut && (self.hex_copy() || self.markdown_copy() || self.image_copy()) {
             return;
         }
         if cut && !self.active_writable() {
