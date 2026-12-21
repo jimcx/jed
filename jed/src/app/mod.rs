@@ -1555,29 +1555,7 @@ impl App {
             Event::FocusGained => self.window_focused = true,
             Event::Paste(text) => {
                 tracing::trace!(target: "input", len = text.len(), "paste");
-                if self.context_menu.is_some() {
-                    // Swallowed.
-                } else if let Some(Prompt::Input(input)) = &mut self.prompt {
-                    input.insert(&text.replace(['\r', '\n'], ""));
-                } else if self.cheat_sheet.is_some() || self.keys.is_some() {
-                    // Swallowed.
-                } else if self.prompt.is_none() && self.palette.is_some() {
-                    self.palette_paste(&text);
-                } else if self.prompt.is_none() && self.inline_rename.is_some() {
-                    self.inline_rename_paste(&text);
-                } else if self.prompt.is_none() && self.ui.focus == Focus::Find {
-                    self.find_paste(&text);
-                } else if self.prompt.is_none() && self.search_focused() {
-                    self.search_paste(&text);
-                } else if self.prompt.is_none() && self.term_search_active() {
-                    self.term_search_paste(&text);
-                } else if self.prompt.is_none() && self.task_focused().is_some() {
-                    self.task_paste(&text);
-                } else if self.prompt.is_none() && self.shell_focused() {
-                    self.shell_paste(&text);
-                } else if self.prompt.is_none() && self.ui.focus == Focus::Editor {
-                    self.paste(&text);
-                }
+                self.paste_focused(&text);
             }
             // The terminal frontend: the pointer resolved to a `MouseTarget` (`mouse_hit.rs`), then
             // the shared handling (`mouse.rs`). A prompt swallows the mouse; the overlays (cheat
@@ -2023,9 +2001,39 @@ impl App {
         self.notify(Level::Info, format!("Copied path: {text}"));
     }
 
+    /// `Command::Paste`: the clipboard to whatever has the keys, as a terminal's own paste.
     fn paste_clipboard(&mut self) {
         if let Some(text) = self.read_clipboard() {
-            self.paste(&text);
+            self.paste_focused(&text);
+        }
+    }
+
+    /// Pastes where the keys go: an open overlay's field, the focused field or terminal, or the
+    /// active editor tab. Anything else (the Explorer, Problems, a prompt without a field, ...)
+    /// swallows it, so nothing edits a file that doesn't have the focus.
+    fn paste_focused(&mut self, text: &str) {
+        if self.context_menu.is_some() {
+            // Swallowed.
+        } else if let Some(Prompt::Input(input)) = &mut self.prompt {
+            input.insert(&text.replace(['\r', '\n'], ""));
+        } else if self.cheat_sheet.is_some() || self.keys.is_some() {
+            // Swallowed.
+        } else if self.prompt.is_none() && self.palette.is_some() {
+            self.palette_paste(text);
+        } else if self.prompt.is_none() && self.inline_rename.is_some() {
+            self.inline_rename_paste(text);
+        } else if self.prompt.is_none() && self.ui.focus == Focus::Find {
+            self.find_paste(text);
+        } else if self.prompt.is_none() && self.search_focused() {
+            self.search_paste(text);
+        } else if self.prompt.is_none() && self.term_search_active() {
+            self.term_search_paste(text);
+        } else if self.prompt.is_none() && self.task_focused().is_some() {
+            self.task_paste(text);
+        } else if self.prompt.is_none() && self.shell_focused() {
+            self.shell_paste(text);
+        } else if self.prompt.is_none() && self.ui.focus == Focus::Editor {
+            self.paste(text);
         }
     }
 

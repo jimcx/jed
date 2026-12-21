@@ -1059,6 +1059,69 @@ async fn shell_keys_and_pastes_go_to_the_shell() {
     assert!(app.palette.is_some(), "the palette opens from a shell tab");
 }
 
+/// `Command::Paste` (jed-gui's Edit > Paste, the palette) goes where a terminal's own paste does:
+/// the focused terminal area's shell, task or editor-group shell tab, else the focused field;
+/// never the file behind them. With the Explorer focused it does nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn shell_paste_command_follows_the_focus() {
+    let (_d, root, state) = dirs();
+    std::fs::write(root.join("a.txt"), "text\n").unwrap();
+    let tasks = "[tasks.echo]\ncommand = 'cat'\n";
+    let mut app = crate::milestone12_tests::open_app(&root, &state, Some(tasks));
+    app.tasks.shell = "/bin/cat".into();
+    app.test_open_file(root.join("a.txt"));
+    assert!(app.settle(|a| a.active_buffer().is_some()).await, "a.txt is open");
+    let file = |a: &App| a.active_buffer().unwrap().rope.to_string();
+    let paste = |a: &mut App, text: &str| {
+        a.clipboard.write(crate::clipboard::Copied {
+            text: text.into(),
+            ..Default::default()
+        });
+        a.test_execute(Command::Paste);
+    };
+
+    app.test_execute(Command::NewShell);
+    assert_eq!(app.ui.focus, Focus::Terminal);
+    paste(&mut app, "inshell");
+    let area = |a: &App| {
+        let shell = a.terminals.active_group().active_shell().unwrap();
+        shell.run.screen().screen().contents()
+    };
+    assert_eq!(file(&app), "text\n", "the shell had the focus");
+    assert!(app.settle(|a| area(a).contains("inshell")).await, "{}", area(&app));
+
+    let id = app.run_task("echo").unwrap();
+    app.ui.focus = Focus::Panel;
+    paste(&mut app, "intask");
+    let task = |a: &App| a.tasks.get(id).unwrap().screen().screen().contents();
+    assert_eq!(file(&app), "text\n", "the task had the focus");
+    assert!(app.settle(|a| task(a).contains("intask")).await, "{}", task(&app));
+
+    app.ui.focus = Focus::SidePanel;
+    paste(&mut app, "nowhere");
+    assert_eq!(file(&app), "text\n", "the Explorer had the focus");
+
+    app.ui.focus = Focus::Editor;
+    paste(&mut app, "infile ");
+    assert_eq!(file(&app), "infile text\n", "the editor had the focus");
+
+    app.test_execute(Command::OpenFind);
+    paste(&mut app, "infind");
+    assert_eq!(file(&app), "infile text\n", "the find widget had the focus");
+    assert!(app.find.query.text.contains("infind"), "{}", app.find.query.text);
+
+    app.ui.focus = Focus::Editor;
+    app.new_shell_in_editor();
+    paste(&mut app, "intab");
+    assert!(
+        app.settle(|a| shell_text(a).contains("intab")).await,
+        "{}",
+        shell_text(&app)
+    );
+    assert!(!area(&app).contains("intab"), "only the focused shell got it");
+    quit_shells(&mut app).await;
+}
+
 /// `shell_key` / `shell_paste` are gated by the shell's focus: with the focus on the side panel,
 /// keys and pastes no longer reach the shell (`cat` would echo them).
 #[tokio::test(flavor = "multi_thread")]
